@@ -70,15 +70,18 @@ with OpenCode v2; the bridge does not implement another authentication system.
   leaves the turn alone, then prompts the parent with its notice. That notice,
   and no other prompt to the parent, ends the hold, so the parent wakes to OmO's
   notice with OpenCode's report right behind it. A notice that names only other
-  tasks leaves the child held for its own. If OmO does not abort the child
-  within 1 second of that idle, or does not prompt the parent within 3 seconds
-  of the abort, the turn ends as usual. OmO reads the idle of a task younger
-  than 5 seconds only once the task is 5 seconds old, so for such a task the 1
-  second starts then. Input that reaches the held child continues the same turn,
-  and the child reports busy again. A child with an active `/goal` is not held,
-  because the goal can continue its turn. Without OpenCode's goal plugin,
-  children are held as usual. A child whose goal cannot be read is not held,
-  and omsago logs the first of such failures in a row.
+  tasks leaves the child held for its own. omsago tells tasks apart by the id
+  OmO's tools report for the child, or name in a retry notice, and otherwise by
+  the description in the child's title; a child titled without one goes with
+  any notice. If OmO does not abort the child within 1 second of that idle, or
+  does not prompt the parent within 3 seconds of the abort, the turn ends as
+  usual. OmO reads the idle of a task younger than 5 seconds only once the task
+  is 5 seconds old, so for such a task the 1 second starts then. Input that
+  reaches the held child continues the same turn, and the child reports busy
+  again. A child with an active `/goal` is not held, because the goal can
+  continue its turn. Without OpenCode's goal plugin, children are held as usual.
+  A child whose goal cannot be read is not held, and omsago logs the first of
+  such failures in a row.
 - When OmO aborts a child it created while the child's root parent is busy, the
   parent reports `idle` to OmO until OmO's last notice reaches it, the one OmO
   sends once none of the parent's tasks still runs, for up to 3 seconds. Other
@@ -97,6 +100,7 @@ with OpenCode v2; the bridge does not implement another authentication system.
   one still waiting in OpenCode's inbox only wakes the parent, and one the
   parent answered, or is answering in a running turn, is left out of the new
   prompt. A notice whose turn ended without an answer is recorded again.
+  omsago remembers notices for 10 minutes, well past OmO's last resend.
 - OpenCode also reports the children of OmO's synchronous `task` and `look_at`,
   whose tool result already gave the parent the child's answer. omsago leaves
   such a report out of the parent's model requests, unless it alone started the
