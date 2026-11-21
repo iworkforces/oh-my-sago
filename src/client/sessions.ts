@@ -3,6 +3,7 @@ import type { SessionInfo } from "@opencode/client";
 import type { SessionIdle } from "@opencode/plugin/promise/session";
 import type { Session, SessionStatus } from "@opencode-ai/sdk";
 import { SessionStatusKind } from "../enums.js";
+import { concerns, isLastNotice, isNotice } from "./notices.js";
 
 export function legacySession(session: SessionInfo, version: string): Session {
   return {
@@ -95,14 +96,10 @@ export interface IdleHoldBounds {
 
 const defaultIdleHoldBounds: IdleHoldBounds = { claimMs: 1_000, notifyMs: 3_000, minTaskMs: 5_000 };
 
-/** A header line of OmO's background task notice, such as `[BACKGROUND TASK RESULT READY]`. */
-const noticeHeader = /^\[(?:ALL )?BACKGROUND TASKS? [^\]\n]+\]$/m;
-/** The header line of OmO's last notice to a parent, sent once none of its tasks still runs. */
-const lastNoticeHeader = /^\[ALL BACKGROUND TASKS (?:COMPLETE|FINISHED[^\]\n]*)\]$/m;
-
 interface Adoption {
   readonly parentID: string;
   readonly created: number;
+  readonly title: string | undefined;
 }
 
 interface Hold extends Adoption {
@@ -139,8 +136,8 @@ export class IdleHolds {
   }
 
   /** Records a child created through this bridge; only such a child's idle is held. */
-  adopt(sessionID: string, parentID: string): void {
-    this.#adopted.set(sessionID, { parentID, created: Date.now() });
+  adopt(sessionID: string, parentID: string, title: string | undefined): void {
+    this.#adopted.set(sessionID, { parentID, created: Date.now(), title });
   }
   parentOf(sessionID: string): string | undefined {
     return this.#adopted.get(sessionID)?.parentID;
@@ -198,20 +195,22 @@ export class IdleHolds {
     timer.unref();
     this.#notices.set(parentID, timer);
   }
+  /** Whether a prompt to the session releases a child whose report then wakes the session. */
+  reports(sessionID: string, text: string): boolean {
+    return this.#notified(sessionID, text).length > 0;
+  }
   /**
    * Releases the hold of a session a prompt reached, whose turn runs on with the prompt. OmO's
-   * background notice to a parent also releases the children OmO claimed, and OmO's last notice,
-   * sent once none of the parent's tasks still runs, ends the parent's notice wait. Any other
-   * prompt, or a notice of one task while another runs, leaves that wait for a later notice.
+   * background notice to a parent also releases the children OmO claimed whose task it names, and
+   * OmO's last notice, sent once none of the parent's tasks still runs, ends the parent's notice
+   * wait. Any other prompt leaves both for a later notice, so a child OmO claimed while it notified
+   * the parent of a sibling still reports after its own notice.
    */
   prompted(sessionID: string, text: string): void {
-    if (noticeHeader.test(text)) {
-      for (const [childID, hold] of this.#holds)
-        if (hold.parentID === sessionID && hold.claimed) this.release(childID);
-      if (lastNoticeHeader.test(text)) {
-        clearTimeout(this.#notices.get(sessionID));
-        this.#notices.delete(sessionID);
-      }
+    for (const childID of this.#notified(sessionID, text)) this.release(childID);
+    if (isLastNotice(text)) {
+      clearTimeout(this.#notices.get(sessionID));
+      this.#notices.delete(sessionID);
     }
     this.release(sessionID);
   }
@@ -260,6 +259,13 @@ export class IdleHolds {
     return this.#holds.has(session.id) || this.#notices.has(session.id)
       ? { type: SessionStatusKind.Idle }
       : status;
+  }
+  /** The claimed children of a parent that OmO's notice in this prompt concerns. */
+  #notified(parentID: string, text: string): string[] {
+    if (!isNotice(text)) return [];
+    return [...this.#holds].flatMap(([childID, hold]) =>
+      hold.parentID === parentID && hold.claimed && concerns(text, hold.title) ? [childID] : [],
+    );
   }
   /** OmO reads an idle no sooner than `minTaskMs` after creating the child, then claims it. */
   #awaitClaim(sessionID: string, hold: Hold): void {
