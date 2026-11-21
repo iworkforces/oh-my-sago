@@ -29,6 +29,8 @@ test("the legacy client preserves discovery envelopes, session lifecycle, pagina
     idleHoldGoalless: "passed",
     parentNotice: "passed",
     repeatedNotice: "passed",
+    noticeWake: "passed",
+    siblingNotice: "passed",
     toasts: "passed",
     toastSessions: "passed",
     retry: "passed",
