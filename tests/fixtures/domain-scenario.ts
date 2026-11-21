@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { OpenCode } from "@opencode/client";
 import { z } from "zod";
 import {
@@ -138,6 +139,11 @@ assert.equal(result?.type, PartKind.Tool);
 assert.equal(result.state?.status, ToolStateStatus.Completed);
 assert.deepEqual(result.state.content, [{ type: PartKind.Text, text: "hello before after" }]);
 assert.equal(result.state.metadata?.["owner"], "legacy");
+const observed = (await Bun.file(join(directory, "tool-metadata.jsonl")).text())
+  .trim()
+  .split("\n")
+  .map((line) => z.object({ sessionID: z.string() }).parse(JSON.parse(line)).sessionID);
+assert.ok(observed.includes(allowed.id), JSON.stringify(observed));
 
 const denied = await session(PermissionEffect.Deny);
 await host.request(`/api/session/${denied.id}/prompt`, { text: "Attempt the denied tool." });

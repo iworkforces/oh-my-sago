@@ -1,3 +1,5 @@
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Hooks } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
 import type { Config } from "@opencode-ai/sdk";
@@ -288,7 +290,14 @@ export default Plugin.define({
         "bridge-no-definition": { enabled: true },
       },
     });
-    const dispose = await registerDomains(context, hooks, config, () => undefined);
+    // Records the sessions whose echo progress reached the observer, for the scenario to read.
+    const dispose = await registerDomains(context, hooks, config, (sessionID, metadata) => {
+      if (metadata["seen"] === true)
+        appendFileSync(
+          join(context.location.directory, "tool-metadata.jsonl"),
+          `${JSON.stringify({ sessionID })}\n`,
+        );
+    });
     scope.defer(dispose);
     scope.defer(
       (
