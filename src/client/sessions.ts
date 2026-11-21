@@ -3,7 +3,7 @@ import type { SessionInfo } from "@opencode/client";
 import type { SessionIdle } from "@opencode/plugin/promise/session";
 import type { Session, SessionStatus } from "@opencode-ai/sdk";
 import { SessionStatusKind } from "../enums.js";
-import { concerns, isLastNotice, isNotice } from "./notices.js";
+import { concerns, isLastNotice, isNotice, retrySessions } from "./notices.js";
 
 export function legacySession(session: SessionInfo, version: string): Session {
   return {
@@ -124,6 +124,8 @@ interface Hold extends Adoption {
 export class IdleHolds {
   readonly #bounds: IdleHoldBounds;
   readonly #adopted = new Map<string, Adoption>();
+  /** The background tasks OmO reported an adopted child runs, which its notices name by id. */
+  readonly #tasks = new Map<string, Set<string>>();
   readonly #holds = new Map<string, Hold>();
   /** Sessions whose idle the event loop announced before their turn ended. */
   readonly #announced = new Set<string>();
@@ -141,6 +143,13 @@ export class IdleHolds {
   }
   parentOf(sessionID: string): string | undefined {
     return this.#adopted.get(sessionID)?.parentID;
+  }
+  /** Records that an adopted child runs OmO's background task. */
+  link(sessionID: string, taskID: string): void {
+    if (!this.#adopted.has(sessionID)) return;
+    const tasks = this.#tasks.get(sessionID) ?? new Set<string>();
+    tasks.add(taskID);
+    this.#tasks.set(sessionID, tasks);
   }
   /** Holds an adopted child's turn until a release or the claim bound; never rejects. */
   park(sessionID: string): Promise<void> {
@@ -207,6 +216,7 @@ export class IdleHolds {
    * the parent of a sibling still reports after its own notice.
    */
   prompted(sessionID: string, text: string): void {
+    for (const retry of retrySessions(text)) this.link(retry.sessionID, retry.taskID);
     for (const childID of this.#notified(sessionID, text)) this.release(childID);
     if (isLastNotice(text)) {
       clearTimeout(this.#notices.get(sessionID));
@@ -239,6 +249,7 @@ export class IdleHolds {
     this.release(sessionID);
     this.#announced.delete(sessionID);
     this.#adopted.delete(sessionID);
+    this.#tasks.delete(sessionID);
     clearTimeout(this.#notices.get(sessionID));
     this.#notices.delete(sessionID);
   }
@@ -250,6 +261,7 @@ export class IdleHolds {
     this.#notices.clear();
     this.#announced.clear();
     this.#adopted.clear();
+    this.#tasks.clear();
   }
   /**
    * A held session has finished its work, and a parent awaiting OmO's notice must look idle to
@@ -264,7 +276,11 @@ export class IdleHolds {
   #notified(parentID: string, text: string): string[] {
     if (!isNotice(text)) return [];
     return [...this.#holds].flatMap(([childID, hold]) =>
-      hold.parentID === parentID && hold.claimed && concerns(text, hold.title) ? [childID] : [],
+      hold.parentID === parentID &&
+      hold.claimed &&
+      concerns(text, hold.title, this.#tasks.get(childID))
+        ? [childID]
+        : [],
     );
   }
   /** OmO reads an idle no sooner than `minTaskMs` after creating the child, then claims it. */

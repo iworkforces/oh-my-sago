@@ -288,7 +288,7 @@ export default Plugin.define({
         "bridge-no-definition": { enabled: true },
       },
     });
-    const dispose = await registerDomains(context, hooks, config);
+    const dispose = await registerDomains(context, hooks, config, () => undefined);
     scope.defer(dispose);
     scope.defer(
       (

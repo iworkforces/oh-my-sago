@@ -4,6 +4,7 @@ import type { PluginInput, WorkspaceAdapter } from "@opencode-ai/plugin";
 import { createOpencodeClient } from "@opencode-ai/sdk";
 import { createOpencodeClient as createSkillClient } from "@opencode-ai/sdk/v2";
 import { z } from "zod";
+import type { ToolMetadataObserver } from "../domains/tools.js";
 import { type ToastEmitter, toast } from "../toast.js";
 import { currentProject, discoveryRoute } from "./discovery.js";
 import { BridgeError, errorResponse, unsupported } from "./errors.js";
@@ -23,6 +24,11 @@ export type ClientBridge = {
     };
   };
   readonly sessionState: ClientSessionState;
+  /**
+   * Takes the metadata an OmO tool call publishes, which pairs a background task with its session
+   * when the call starts, continues or reads the task.
+   */
+  readonly toolMetadata: ToolMetadataObserver;
   readonly start: (hooks: LegacyEventSink) => Promise<void>;
   /** Stops event delivery while the legacy client keeps answering requests. */
   readonly stop: () => Promise<void>;
@@ -42,6 +48,9 @@ export type ClientBridgeOptions = {
 };
 
 type Route = (request: Request) => Promise<Response>;
+
+/** The ids in the metadata of an OmO tool call that starts, continues or reads a background task. */
+const backgroundTask = z.object({ sessionId: z.string(), backgroundTaskId: z.string() });
 
 /**
  * Open bridges by directory. The host closes a plugin before its reload finishes setup, and OmO work
@@ -307,6 +316,10 @@ export function createClientBridge(
   return {
     input,
     sessionState,
+    toolMetadata: (metadata) => {
+      const task = backgroundTask.safeParse(metadata);
+      if (task.success) holds.link(task.data.sessionId, task.data.backgroundTaskId);
+    },
     start: (hooks: LegacyEventSink) => events.start(hooks),
     stop: async () => {
       await events.stop();

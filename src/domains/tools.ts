@@ -18,6 +18,8 @@ import { ToolContentKind, ToolStateStatus } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
 
 type ToolArgs = NonNullable<Hooks["tool"]>[string]["args"];
+/** Sees the metadata a legacy tool publishes while it runs. */
+export type ToolMetadataObserver = (metadata: Readonly<Record<string, unknown>>) => void;
 
 function describedInput(args: ToolArgs) {
   const descriptionArgs = Object.fromEntries(
@@ -35,6 +37,7 @@ function describedInput(args: ToolArgs) {
 export async function prepareTools(
   context: Plugin.Context,
   hooks: Hooks,
+  observe: ToolMetadataObserver,
 ): Promise<readonly Info[]> {
   const tools: Info[] = [];
   for (const [name, definition] of Object.entries(hooks.tool ?? {})) {
@@ -69,6 +72,7 @@ export async function prepareTools(
             worktree: context.location.project.directory,
             abort: call.signal,
             metadata(update) {
+              observe(update.metadata ?? {});
               progress.push(
                 call.progress(
                   degradedMetadata({ ...update.metadata, title: update.title }, `${name} progress`),

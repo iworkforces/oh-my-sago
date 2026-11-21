@@ -7,7 +7,7 @@ import { forSession } from "../client/toast-session.js";
 import { registerAgents } from "./agents.js";
 import { registerCommands } from "./commands.js";
 import { registerMcp } from "./mcp.js";
-import { prepareTools, registerTools } from "./tools.js";
+import { type ToolMetadataObserver, prepareTools, registerTools } from "./tools.js";
 import { errorMessage, legacyName } from "./value.js";
 
 const effect = z.enum(permissionEffects);
@@ -30,13 +30,16 @@ export async function registerDomains(
   context: Plugin.Context,
   hooks: Hooks,
   config: Config,
+  observeToolMetadata: ToolMetadataObserver,
 ): Promise<() => Promise<void>> {
   await using scope = new AsyncDisposableStack();
   await hooks.config?.(config);
   scope.defer((await registerAgents(context, config)).dispose);
   scope.defer((await registerCommands(context, hooks, config)).dispose);
   scope.defer((await registerMcp(context, config)).dispose);
-  scope.defer(await registerTools(context, hooks, await prepareTools(context, hooks)));
+  scope.defer(
+    await registerTools(context, hooks, await prepareTools(context, hooks, observeToolMetadata)),
+  );
   scope.defer(
     (
       await context.shell.hook("create.before", async (event) => {

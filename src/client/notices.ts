@@ -12,6 +12,13 @@ const taskTitle = /^(.+) \(@[^()\n]+ subagent\)$/;
 const taskCategory = /^\[[^\]\n]*\] (.+)$/;
 /** The lines naming a task in OmO's notices: `**Description:** d` and `- \`bg_id\`: d [STATUS]`. */
 const taskLine = /^(?:\*\*Description:\*\* |- `[^`\n]+`: )(.+)$/;
+/** The same lines' task ids: `**ID:** \`bg_id\`` and `- \`bg_id\`: d`. */
+const taskIDLine = /^(?:\*\*ID:\*\* |- )`([^`\n]+)`/;
+/** A title stem naming no description, which OmO's notices then name by the task's id. */
+const nameless = /^(?:\[[^\]\n]*\])?\s*$/;
+const retryHeader = /^\[BACKGROUND TASK RETRY SESSION READY\]$/m;
+const retryTask = /^\*\*ID:\*\* `([^`\n]+)`$/m;
+const retrySession = /^\*\*Retry session:\*\* `([^`\n]+)`$/m;
 
 export function isNotice(text: string): boolean {
   return noticeHeader.test(text);
@@ -36,16 +43,34 @@ export function noticeBlocks(text: string): string[] | undefined {
   return blocks.every(isNotice) ? blocks : undefined;
 }
 
+/** The retry sessions OmO's notices in a prompt name, with the task each runs again. */
+export function retrySessions(text: string): { sessionID: string; taskID: string }[] {
+  return (text.match(reminderBlock) ?? []).flatMap((block) => {
+    const taskID = retryHeader.test(block) ? retryTask.exec(block)?.[1] : undefined;
+    const sessionID = retrySession.exec(block)?.[1];
+    return taskID === undefined || sessionID === undefined ? [] : [{ sessionID, taskID }];
+  });
+}
+
 /**
- * Whether a notice may concern the background task whose session has this title. OmO names the
- * task's description in its notices; a session OmO did not title may run any task.
+ * Whether a notice may concern the background task of a session with this title, running one of
+ * these tasks if OmO reported which. OmO names a task in its notices by its id and description,
+ * which also titles the task's session. A session of unknown tasks whose title names no
+ * description may run any task.
  */
-export function concerns(notice: string, title: string | undefined): boolean {
+export function concerns(
+  notice: string,
+  title: string | undefined,
+  taskIDs: ReadonlySet<string> | undefined,
+): boolean {
+  const lines = notice.split("\n");
+  if (taskIDs !== undefined)
+    return lines.some((line) => taskIDs.has(taskIDLine.exec(line)?.[1] ?? ""));
   const stem = title === undefined ? undefined : taskTitle.exec(title)?.[1];
-  if (stem === undefined) return true;
+  if (stem === undefined || nameless.test(stem)) return true;
   const uncategorized = taskCategory.exec(stem)?.[1];
   const descriptions = uncategorized === undefined ? [stem] : [stem, uncategorized];
-  return notice.split("\n").some((line) => {
+  return lines.some((line) => {
     const named = taskLine.exec(line)?.[1];
     return (
       named !== undefined &&
