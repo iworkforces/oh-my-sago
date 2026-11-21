@@ -9,6 +9,7 @@ import { type ToastEmitter, toast } from "../toast.js";
 import { currentProject, discoveryRoute } from "./discovery.js";
 import { BridgeError, errorResponse, unsupported } from "./errors.js";
 import { type LegacyEventSink, clientEvents } from "./events.js";
+import { taskTitles } from "./notices.js";
 import { body } from "./requests.js";
 import { BackgroundWaits, type IdleHoldBounds, IdleHolds, SessionRetries } from "./sessions.js";
 import { sessionRoutes } from "./session-routes.js";
@@ -25,8 +26,9 @@ export type ClientBridge = {
   };
   readonly sessionState: ClientSessionState;
   /**
-   * Takes the metadata an OmO tool call publishes, which pairs a background task with its session
-   * when the call starts, continues or reads the task.
+   * Takes the metadata an OmO tool call in a session publishes, which pairs a background task with
+   * its session when the call starts, continues or reads the task, or names a task OmO launched
+   * from the session without starting it yet. A closed bridge passes it to the open one.
    */
   readonly toolMetadata: ToolMetadataObserver;
   readonly start: (hooks: LegacyEventSink) => Promise<void>;
@@ -51,6 +53,13 @@ type Route = (request: Request) => Promise<Response>;
 
 /** The ids in the metadata of an OmO tool call that starts, continues or reads a background task. */
 const backgroundTask = z.object({ sessionId: z.string(), backgroundTaskId: z.string() });
+/** The same metadata of a task OmO launched but has not started, which names no session yet. */
+const launchedTask = z.object({
+  backgroundTaskId: z.string(),
+  agent: z.string(),
+  description: z.string(),
+  category: z.string().nullish(),
+});
 
 /**
  * Open bridges by directory. The host closes a plugin before its reload finishes setup, and OmO work
@@ -62,6 +71,12 @@ const backgroundTask = z.object({ sessionId: z.string(), backgroundTaskId: z.str
  * this one keeps sending it.
  */
 const routesKey = Symbol.for("omsago.bridge.routes.v1");
+/**
+ * Open bridges' tool metadata observers by directory, kept like the routes. A closed instance's tool
+ * call reports its background task to the open bridge, which adopted the task's session. Every
+ * version that keeps one here calls it with the session of the tool call and the metadata.
+ */
+const observersKey = Symbol.for("omsago.bridge.observers.v1");
 /** The session loopback each directory's bridges share; see `leaseLoopback`. */
 const loopbacksKey = Symbol.for("omsago.bridge.loopbacks.v1");
 const successorPollMs = 50;
@@ -78,6 +93,10 @@ function isRoute(value: unknown): value is Route {
   return typeof value === "function";
 }
 
+function isObserver(value: unknown): value is ToolMetadataObserver {
+  return typeof value === "function";
+}
+
 function sharedRegistry(key: symbol): Map<unknown, unknown> {
   const found: unknown = Reflect.get(globalThis, key);
   if (isMap(found)) return found;
@@ -86,27 +105,29 @@ function sharedRegistry(key: symbol): Map<unknown, unknown> {
   return registry;
 }
 
-function routeRegistry(): Map<unknown, unknown> {
-  return sharedRegistry(routesKey);
-}
-
-function register(directory: string, route: Route): () => void {
-  const registry = routeRegistry();
+function register(key: symbol, directory: string, entry: unknown): () => void {
+  const registry = sharedRegistry(key);
   const existing = registry.get(directory);
-  const routes = isSet(existing) ? existing : new Set<unknown>();
-  routes.add(route);
-  registry.set(directory, routes);
+  const entries = isSet(existing) ? existing : new Set<unknown>();
+  entries.add(entry);
+  registry.set(directory, entries);
   return () => {
-    routes.delete(route);
-    if (routes.size === 0 && registry.get(directory) === routes) registry.delete(directory);
+    entries.delete(entry);
+    if (entries.size === 0 && registry.get(directory) === entries) registry.delete(directory);
   };
 }
 
-function successor(directory: string, own: Route): Route | undefined {
-  const routes = routeRegistry().get(directory);
-  if (!isSet(routes)) return undefined;
-  let found: Route | undefined;
-  for (const route of routes) if (route !== own && isRoute(route)) found = route;
+/** The latest open bridge's entry in a directory's registry, other than the closed bridge's own. */
+function successor<T>(
+  key: symbol,
+  directory: string,
+  own: T,
+  isEntry: (value: unknown) => value is T,
+): T | undefined {
+  const entries = sharedRegistry(key).get(directory);
+  if (!isSet(entries)) return undefined;
+  let found: T | undefined;
+  for (const entry of entries) if (entry !== own && isEntry(entry)) found = entry;
   return found;
 }
 
@@ -261,7 +282,7 @@ export function createClientBridge(
   const handOff = async (request: Request): Promise<Response> => {
     const deadline = Date.now() + successorMs;
     for (;;) {
-      const next = successor(directory, forward);
+      const next = successor(routesKey, directory, forward, isRoute);
       if (next !== undefined) return await next(request);
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new BridgeError(503, "The client bridge is closed");
@@ -271,7 +292,27 @@ export function createClientBridge(
   // The caller stops waiting while the route runs on; only POST /session/:id/abort interrupts.
   const forward: Route = (request) =>
     closed ? handOff(request) : raceAbort(request.signal, route(request));
-  const unregister = register(directory, forward);
+  const unregister = register(routesKey, directory, forward);
+  const observe: ToolMetadataObserver = (sessionID, metadata) => {
+    const task = backgroundTask.safeParse(metadata);
+    if (task.success) {
+      holds.link(task.data.sessionId, task.data.backgroundTaskId);
+      return;
+    }
+    const launch = launchedTask.safeParse(metadata);
+    if (!launch.success) return;
+    const { backgroundTaskId, agent, description, category } = launch.data;
+    holds.launched(
+      sessionID,
+      backgroundTaskId,
+      taskTitles(agent, description, category ?? undefined),
+    );
+  };
+  const toolMetadata: ToolMetadataObserver = (sessionID, metadata) => {
+    if (closed) successor(observersKey, directory, toolMetadata, isObserver)?.(sessionID, metadata);
+    else observe(sessionID, metadata);
+  };
+  const unobserve = register(observersKey, directory, toolMetadata);
   const transport = async (
     input: string | Request | URL,
     init?: RequestInit,
@@ -316,10 +357,7 @@ export function createClientBridge(
   return {
     input,
     sessionState,
-    toolMetadata: (metadata) => {
-      const task = backgroundTask.safeParse(metadata);
-      if (task.success) holds.link(task.data.sessionId, task.data.backgroundTaskId);
-    },
+    toolMetadata,
     start: (hooks: LegacyEventSink) => events.start(hooks),
     stop: async () => {
       await events.stop();
@@ -330,6 +368,7 @@ export function createClientBridge(
     close: async () => {
       closed = true;
       unregister();
+      unobserve();
       await loopback.release(successorMs);
       await events.stop();
       retries.stop();

@@ -7,13 +7,16 @@ const lastNoticeHeader = /^\[ALL BACKGROUND TASKS (?:COMPLETE|FINISHED[^\]\n]*)\
 /** A header line of a notice OmO wants the parent to answer: its last one, or a task's failure. */
 const replyHeader =
   /^\[(?:ALL BACKGROUND TASKS (?:COMPLETE|FINISHED[^\]\n]*)|BACKGROUND TASK (?:ERROR|CANCELLED|INTERRUPTED))\]$/m;
+/** The header line of OmO's notices that it runs a task again, in a new session. */
+const rerunHeader = /^\[BACKGROUND TASK RETRY(?:ING| SESSION READY)\]$/m;
 /** OmO's title for a background task's session: `[category] description (@agent subagent)`. */
 const taskTitle = /^(.+) \(@[^()\n]+ subagent\)$/;
 const taskCategory = /^\[[^\]\n]*\] (.+)$/;
-/** The lines naming a task in OmO's notices: `**Description:** d` and `- \`bg_id\`: d [STATUS]`. */
-const taskLine = /^(?:\*\*Description:\*\* |- `[^`\n]+`: )(.+)$/;
-/** The same lines' task ids: `**ID:** \`bg_id\`` and `- \`bg_id\`: d`. */
-const taskIDLine = /^(?:\*\*ID:\*\* |- )`([^`\n]+)`/;
+/** A task the summary in OmO's last notice lists: `- \`bg_id\`: description [STATUS]`. */
+const listedTask = /^- `([^`\n]+)`: (.+)$/gm;
+/** The task a notice of one task names: `**ID:** \`bg_id\`` and `**Description:** description`. */
+const noticeTaskID = /^\*\*ID:\*\* `([^`\n]+)`/m;
+const noticeTaskDescription = /^\*\*Description:\*\* (.+)$/m;
 /** A title stem naming no description, which OmO's notices then name by the task's id. */
 const nameless = /^(?:\[[^\]\n]*\])?\s*$/;
 const retryHeader = /^\[BACKGROUND TASK RETRY SESSION READY\]$/m;
@@ -52,31 +55,70 @@ export function retrySessions(text: string): { sessionID: string; taskID: string
   });
 }
 
+interface NoticeTask {
+  readonly id: string | undefined;
+  /** The task's description, which the last notice's summary follows with a status. */
+  readonly named: string | undefined;
+}
+
+/** The tasks OmO's notices name, each one `<system-reminder>` block. */
+function noticeTasks(text: string): NoticeTask[] {
+  return (text.match(reminderBlock) ?? [text]).flatMap((block) => {
+    const listed = [...block.matchAll(listedTask)].map(([, id, named]) => ({ id, named }));
+    const id = noticeTaskID.exec(block)?.[1];
+    const named = noticeTaskDescription.exec(block)?.[1];
+    return id === undefined && named === undefined ? listed : [...listed, { id, named }];
+  });
+}
+
+/** The tasks OmO's notices in a prompt report done, which OmO starts no session for anymore. */
+export function finishedTasks(text: string): string[] {
+  return (text.match(reminderBlock) ?? []).flatMap((block) =>
+    isNotice(block) && !rerunHeader.test(block)
+      ? noticeTasks(block).flatMap(({ id }) => (id === undefined ? [] : [id]))
+      : [],
+  );
+}
+
+/**
+ * The titles OmO may give the session of a task it launched with this agent, description and
+ * category; a task the model left undescribed is titled by its agent.
+ */
+export function taskTitles(
+  agent: string,
+  description: string,
+  category: string | undefined,
+): string[] {
+  const prefix = category === undefined || category === "" ? "" : `[${category}] `;
+  return [description, `${agent} background task`].map(
+    (named) => `${prefix}${named} (@${agent} subagent)`,
+  );
+}
+
 /**
  * Whether a notice may concern the background task of a session with this title, running one of
  * these tasks if OmO reported which. OmO names a task in its notices by its id and description,
- * which also titles the task's session. A session of unknown tasks whose title names no
- * description may run any task.
+ * which also titles the task's session. A session of unknown tasks goes by its description, or
+ * with any notice if its title names none, but never with the tasks OmO reported others run.
  */
 export function concerns(
   notice: string,
   title: string | undefined,
   taskIDs: ReadonlySet<string> | undefined,
+  others: ReadonlySet<string>,
 ): boolean {
-  const lines = notice.split("\n");
-  if (taskIDs !== undefined)
-    return lines.some((line) => taskIDs.has(taskIDLine.exec(line)?.[1] ?? ""));
+  const tasks = noticeTasks(notice);
+  if (taskIDs !== undefined) return tasks.some(({ id }) => id !== undefined && taskIDs.has(id));
+  const open = tasks.filter(({ id }) => id === undefined || !others.has(id));
   const stem = title === undefined ? undefined : taskTitle.exec(title)?.[1];
-  if (stem === undefined || nameless.test(stem)) return true;
+  if (stem === undefined || nameless.test(stem)) return tasks.length === 0 || open.length > 0;
   const uncategorized = taskCategory.exec(stem)?.[1];
   const descriptions = uncategorized === undefined ? [stem] : [stem, uncategorized];
-  return lines.some((line) => {
-    const named = taskLine.exec(line)?.[1];
-    return (
+  return open.some(
+    ({ named }) =>
       named !== undefined &&
       descriptions.some(
         (description) => named === description || named.startsWith(`${description} [`),
-      )
-    );
-  });
+      ),
+  );
 }

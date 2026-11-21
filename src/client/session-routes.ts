@@ -34,7 +34,7 @@ export function sessionRoutes(
     if (parentID === undefined || parentID === caller) return;
     try {
       const parent = await context.session.get({ sessionID: parentID }, { signal: request.signal });
-      if (parent.parentID === undefined) holds.notice(parentID);
+      if (parent.parentID === undefined) holds.notice(parentID, sessionID);
     } catch (error) {
       if (request.signal.aborted) throw error;
       console.error("Client bridge could not prepare a parent for OmO's notice", {
