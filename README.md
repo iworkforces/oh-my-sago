@@ -67,9 +67,10 @@ with OpenCode v2; the bridge does not implement another authentication system.
   session that OmO created goes idle while its parent is idle, omsago sends OmO
   the child's `session.idle` and `idle` status first and holds the child's turn
   open. OmO completes the task by aborting the child, which answers `false` and
-  leaves the turn alone, then prompts the parent with its notice. That prompt,
+  leaves the turn alone, then prompts the parent with its notice. That notice,
   and no other prompt to the parent, ends the hold, so the parent wakes to OmO's
-  notice with OpenCode's report right behind it. If OmO does not abort the child
+  notice with OpenCode's report right behind it. A notice that names only other
+  tasks leaves the child held for its own. If OmO does not abort the child
   within 1 second of that idle, or does not prompt the parent within 3 seconds
   of the abort, the turn ends as usual. OmO reads the idle of a task younger
   than 5 seconds only once the task is 5 seconds old, so for such a task the 1
@@ -88,11 +89,14 @@ with OpenCode v2; the bridge does not implement another authentication system.
   child's report. An abort from the parent's own work, such as a synchronous
   `task` collecting its result, leaves the parent's status alone, and a parent
   still running its own background work keeps reporting busy.
-- OmO records a background notice without a reply while the parent looks busy,
-  then sends the same notice again to wake the parent, possibly after other
-  prompts without a reply. OpenCode keeps each such prompt in the session inbox
-  until the session wakes, so omsago wakes the parent for the waiting notice
-  instead of admitting a second copy, and the notice is recorded once.
+- OmO records a background notice without a reply when the parent was active
+  moments ago, then sends it again a few seconds later to wake the parent,
+  alone or merged with newer notices. When OmO wants the notice answered,
+  omsago wakes the parent for it at once, unless OpenCode's report of a child
+  the notice releases is about to. Each notice is recorded once: a repeat of
+  one still waiting in OpenCode's inbox only wakes the parent, and one the
+  parent answered, or is answering in a running turn, is left out of the new
+  prompt. A notice whose turn ended without an answer is recorded again.
 - OpenCode also reports the children of OmO's synchronous `task` and `look_at`,
   whose tool result already gave the parent the child's answer. omsago leaves
   such a report out of the parent's model requests, unless it alone started the

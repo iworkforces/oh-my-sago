@@ -315,7 +315,7 @@ function answerCalls(
   return splitTurns(messages).flatMap((entries) => answerTurn(entries, fallback));
 }
 
-const reminderBlock = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+export const reminderBlock: RegExp = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 /** OpenCode's report of a child's answer, without a note of work the child still runs. */
 const childReport =
   /^<subagent sessionID="[^"]+" state="completed" description="([^\n]*)">\n([\s\S]*)\n<\/subagent>$/;

@@ -75,7 +75,8 @@ export function sessionRoutes(
           },
           options,
         );
-        if (session.parentID !== undefined) holds.adopt(session.id, session.parentID);
+        if (session.parentID !== undefined)
+          holds.adopt(session.id, session.parentID, session.title);
         return Response.json(legacySession(session, context.app.version));
       }
     }

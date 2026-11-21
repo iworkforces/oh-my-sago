@@ -48,7 +48,9 @@ type Scenario =
   | "idleHoldYoung"
   | "idleHoldGoalless"
   | "parentNotice"
-  | "repeatedNotice";
+  | "repeatedNotice"
+  | "noticeWake"
+  | "siblingNotice";
 
 /**
  * Relays a subscription, slipping in a `session.compaction.ended` that no compaction of ours
@@ -803,47 +805,105 @@ export async function verifyTurns(
   );
   assert.equal((await reports(busy)).length, 1);
 
-  // OmO records a notice without a reply while the parent looks busy, then sends it again to wake
-  // the parent, possibly after another prompt without a reply. The repeat wakes the parent for the
-  // waiting notice, which is recorded once.
+  // OmO records a notice it wants answered without a reply while the parent was active moments
+  // ago, and the parent wakes for it at once. Sent again once answered, it is not recorded twice.
   const repeated = await create();
-  const noticeRecords = async () =>
-    (await context.session.context({ sessionID: repeated.id })).filter(
-      (record) => record.type === RecordType.User && record.text.includes("CLIENT_NOTICE"),
-    ).length;
-  const repeating = log.mark();
-  for (const [noReply, promptText] of [
-    [true, notice],
-    [true, "CLIENT_MONITOR"],
-    [false, notice],
-  ] as const) {
+  const sendNotices = async (noReply: boolean, ...notices: string[]) => {
     const sent = await client.session.promptAsync({
       path: { id: repeated.id },
-      body: { noReply, parts: text(promptText) },
+      body: { noReply, parts: text(notices.join("\n\n")) },
     });
     assert.equal(sent.response.status, 204);
-  }
-  await log.until(idleOf(repeated.id), "the parent's turn on a repeated notice", repeating);
-  assert.equal(await noticeRecords(), 1);
-  // A notice another wake already took in comes again as a new prompt, which runs a new turn.
-  const rewoken = log.mark();
+  };
+  const recorded = async (marker: string) =>
+    (await context.session.context({ sessionID: repeated.id })).filter(
+      (record) => record.type === RecordType.User && record.text.includes(marker),
+    ).length;
+  const progress = (description: string) =>
+    `<system-reminder>\n[BACKGROUND TASK RESULT READY]\n**ID:** \`bg_client\`\n**Description:** ${description}\n\n**1 task still in progress.**\n</system-reminder>`;
+  const failedTask = (description: string) =>
+    `<system-reminder>\n[BACKGROUND TASK ERROR]\n**ID:** \`bg_client\`\n**Description:** ${description}\n\n**0 tasks still in progress.**\n</system-reminder>`;
+  const waking = log.mark();
+  await sendNotices(true, notice);
+  await log.until(idleOf(repeated.id), "the parent's turn on a notice without a reply", waking);
+  await sendNotices(false, notice);
+  assert.equal(await recorded("CLIENT_NOTICE"), 1);
+
+  // A notice OmO does not want answered waits in the inbox until OmO sends it again to wake the
+  // parent, also after other prompts without a reply, and is recorded once.
+  await sendNotices(true, progress("CLIENT_WAITING"));
+  assert.equal(await recorded("CLIENT_WAITING"), 0);
   await client.session.promptAsync({
     path: { id: repeated.id },
-    body: { noReply: true, parts: text(notice) },
+    body: { noReply: true, parts: text("CLIENT_MONITOR") },
   });
-  await context.session.prompt({ sessionID: repeated.id, text: "CLIENT_WAKE" });
-  await log.until(idleOf(repeated.id), "the parent's turn on another wake", rewoken);
-  const resent = log.mark();
-  await client.session.promptAsync({ path: { id: repeated.id }, body: { parts: text(notice) } });
-  await log.until(idleOf(repeated.id), "the parent's turn on a notice sent again", resent);
-  assert.equal(await noticeRecords(), 3);
+  const waited = log.mark();
+  await sendNotices(false, progress("CLIENT_WAITING"));
+  await log.until(idleOf(repeated.id), "the parent's turn on a waiting notice", waited);
+  assert.equal(await recorded("CLIENT_WAITING"), 1);
+  assert.equal(await recorded("CLIENT_NOTICE"), 1);
+
+  // While a step runs on, a waiting notice stays the one OmO repeats, also after a prompt with a
+  // reply reached the parent.
+  const stalled = model.hold();
+  const stalling = log.mark();
+  await client.session.promptAsync({
+    path: { id: repeated.id },
+    body: { parts: text("CLIENT_HOLD stalled step") },
+  });
+  await stalled.entered;
+  await sendNotices(true, progress("CLIENT_STALLED"));
+  await client.session.promptAsync({
+    path: { id: repeated.id },
+    body: { parts: text("CLIENT_OTHER") },
+  });
+  await sendNotices(false, progress("CLIENT_STALLED"));
+  stalled.release();
+  await log.until(idleOf(repeated.id), "the parent's turn after a stalled step", stalling);
+  assert.equal(await recorded("CLIENT_STALLED"), 1);
+
+  // Merged with a newer notice, an answered one is left out and the newer one recorded.
+  const merging = log.mark();
+  await sendNotices(false, notice, failedTask("CLIENT_NEWER"));
+  await log.until(idleOf(repeated.id), "the parent's turn on merged notices", merging);
+  assert.equal(await recorded("CLIENT_NOTICE"), 1);
+  assert.equal(await recorded("CLIENT_NEWER"), 1);
+
+  // A notice whose turn ended without an answer is recorded again when OmO sends it again.
+  for (const attempt of [1, 2]) {
+    const failing = log.mark();
+    await sendNotices(false, failedTask("CLIENT_FAIL_ONCE"));
+    await log.until(idleOf(repeated.id), "the parent's failed turn on a notice", failing);
+    assert.equal(await recorded("CLIENT_FAIL_ONCE"), attempt);
+  }
+
+  // OmO's notice of a sibling's task leaves a claimed child held until its own notice.
+  const sibling = await family("[quick] sibling task (@explore subagent)");
+  const siblingTurn = log.mark();
+  await client.session.promptAsync({
+    path: { id: sibling.child },
+    body: { parts: text("CLIENT_IDLE_HOLD") },
+  });
+  await log.until(idleOf(sibling.child), "a sibling child's held idle", siblingTurn);
+  assert.equal((await client.session.abort({ path: { id: sibling.child } })).data, false);
+  await client.session.promptAsync({
+    path: { id: sibling.parent },
+    body: { noReply: true, parts: text(progress("other task")) },
+  });
+  assert.ok(isBusy(await context.session.get({ sessionID: sibling.child })), "held past a sibling");
+  await client.session.promptAsync({
+    path: { id: sibling.parent },
+    body: { noReply: true, parts: text(progress("sibling task")) },
+  });
+  await log.until(idleOf(sibling.parent), "the parent's turn on its child's notice", siblingTurn);
+  assert.equal((await reports(sibling)).length, 1);
 
   // Without OmO's claim or notice, a held turn ends at its bound.
   const bounded = new IdleHolds({ claimMs: 1, notifyMs: 1, minTaskMs: 0 });
-  bounded.adopt("unclaimed", "parent");
+  bounded.adopt("unclaimed", "parent", undefined);
   await bounded.park("unclaimed");
   assert.equal(bounded.parked("unclaimed"), false);
-  bounded.adopt("claimed", "parent");
+  bounded.adopt("claimed", "parent", undefined);
   const claimed = bounded.park("claimed");
   assert.equal(bounded.claim("claimed"), true);
   await claimed;
@@ -855,9 +915,37 @@ export async function verifyTurns(
   // OmO reads a young child's idle only once the child is `minTaskMs` old; the claim bound follows.
   const young = new IdleHolds({ claimMs: 20, notifyMs: 1, minTaskMs: 50 });
   const adopted = Date.now();
-  young.adopt("young", "parent");
+  young.adopt("young", "parent", undefined);
   await young.park("young");
   assert.ok(Date.now() - adopted >= 50, "the young child's hold lasted until OmO reads its idle");
+
+  // OmO's notice releases the claimed children whose task it names, and a child OmO did not title
+  // with any notice.
+  const siblings = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0 });
+  const titles = {
+    first: "first task (@explore subagent)",
+    second: "[quick] second task (@explore subagent)",
+    untitled: "client child",
+  };
+  const parkedSiblings = Object.entries(titles).map(([id, title]) => {
+    siblings.adopt(id, "parent", title);
+    const parking = siblings.park(id);
+    assert.equal(siblings.claim(id), true);
+    return parking;
+  });
+  assert.equal(siblings.reports("parent", "CLIENT_MONITOR"), false);
+  assert.equal(siblings.reports("parent", progress("first task")), true);
+  siblings.prompted("parent", progress("first task"));
+  assert.deepEqual(
+    Object.keys(titles).filter((id) => siblings.parked(id)),
+    ["second"],
+  );
+  siblings.prompted(
+    "parent",
+    "<system-reminder>\n[BACKGROUND TASK COMPLETED]\n[ALL BACKGROUND TASKS COMPLETE]\n\n**Completed:**\n- `bg_first`: first task\n- `bg_second`: second task\n</system-reminder>",
+  );
+  assert.equal(siblings.parked("second"), false);
+  await Promise.all(parkedSiblings);
   return {
     turns: "passed",
     errors: "passed",
@@ -882,5 +970,7 @@ export async function verifyTurns(
     idleHoldGoalless: "passed",
     parentNotice: "passed",
     repeatedNotice: "passed",
+    noticeWake: "passed",
+    siblingNotice: "passed",
   } as const;
 }
