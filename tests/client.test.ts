@@ -31,6 +31,8 @@ test("the legacy client preserves discovery envelopes, session lifecycle, pagina
     repeatedNotice: "passed",
     noticeWake: "passed",
     siblingNotice: "passed",
+    taskNotice: "passed",
+    noticeMemory: "passed",
     toasts: "passed",
     toastSessions: "passed",
     retry: "passed",

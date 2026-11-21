@@ -5,7 +5,7 @@ import type { Rpc } from "@opencode/schema/rpc";
 import type { LegacyEvent } from "../../../src/client/events.js";
 import { createClientBridge } from "../../../src/client/index.js";
 import { IdleHolds, isBusy } from "../../../src/client/sessions.js";
-import { clientMetadata } from "../../../src/client/state.js";
+import { ClientSessionState, clientMetadata } from "../../../src/client/state.js";
 import { forSession } from "../../../src/client/toast-session.js";
 import {
   CompactionStatus,
@@ -50,7 +50,9 @@ type Scenario =
   | "parentNotice"
   | "repeatedNotice"
   | "noticeWake"
-  | "siblingNotice";
+  | "siblingNotice"
+  | "taskNotice"
+  | "noticeMemory";
 
 /**
  * Relays a subscription, slipping in a `session.compaction.ended` that no compaction of ours
@@ -819,8 +821,8 @@ export async function verifyTurns(
     (await context.session.context({ sessionID: repeated.id })).filter(
       (record) => record.type === RecordType.User && record.text.includes(marker),
     ).length;
-  const progress = (description: string) =>
-    `<system-reminder>\n[BACKGROUND TASK RESULT READY]\n**ID:** \`bg_client\`\n**Description:** ${description}\n\n**1 task still in progress.**\n</system-reminder>`;
+  const progress = (description: string, id = "bg_client") =>
+    `<system-reminder>\n[BACKGROUND TASK RESULT READY]\n**ID:** \`${id}\`\n**Description:** ${description}\n\n**1 task still in progress.**\n</system-reminder>`;
   const failedTask = (description: string) =>
     `<system-reminder>\n[BACKGROUND TASK ERROR]\n**ID:** \`bg_client\`\n**Description:** ${description}\n\n**0 tasks still in progress.**\n</system-reminder>`;
   const waking = log.mark();
@@ -877,8 +879,10 @@ export async function verifyTurns(
     assert.equal(await recorded("CLIENT_FAIL_ONCE"), attempt);
   }
 
-  // OmO's notice of a sibling's task leaves a claimed child held until its own notice.
+  // OmO's notice of a sibling's task, even one with the same description, leaves a claimed child
+  // held until its own notice, which names the task OmO's tool reported the child runs.
   const sibling = await family("[quick] sibling task (@explore subagent)");
+  bridge.toolMetadata({ sessionId: sibling.child, backgroundTaskId: "bg_sibling" });
   const siblingTurn = log.mark();
   await client.session.promptAsync({
     path: { id: sibling.child },
@@ -888,12 +892,12 @@ export async function verifyTurns(
   assert.equal((await client.session.abort({ path: { id: sibling.child } })).data, false);
   await client.session.promptAsync({
     path: { id: sibling.parent },
-    body: { noReply: true, parts: text(progress("other task")) },
+    body: { noReply: true, parts: text(progress("sibling task")) },
   });
   assert.ok(isBusy(await context.session.get({ sessionID: sibling.child })), "held past a sibling");
   await client.session.promptAsync({
     path: { id: sibling.parent },
-    body: { noReply: true, parts: text(progress("sibling task")) },
+    body: { noReply: true, parts: text(progress("sibling task", "bg_sibling")) },
   });
   await log.until(idleOf(sibling.parent), "the parent's turn on its child's notice", siblingTurn);
   assert.equal((await reports(sibling)).length, 1);
@@ -946,6 +950,48 @@ export async function verifyTurns(
   );
   assert.equal(siblings.parked("second"), false);
   await Promise.all(parkedSiblings);
+
+  // A child runs the tasks OmO reported, including a retry OmO's notice names, and a notice of
+  // another task leaves it held whatever its description. A child OmO titled without a description
+  // goes with any notice.
+  const twins = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0 });
+  const twinTitle = "[quick] twin task (@explore subagent)";
+  const twinTitles = {
+    one: twinTitle,
+    two: twinTitle,
+    retried: twinTitle,
+    blank: "[quick]  (@explore subagent)",
+  };
+  for (const [id, title] of Object.entries(twinTitles)) twins.adopt(id, "parent", title);
+  twins.link("one", "bg_one");
+  twins.link("two", "bg_two");
+  twins.prompted(
+    "parent",
+    "<system-reminder>\n[BACKGROUND TASK RETRY SESSION READY]\n**ID:** `bg_three`\n**Description:** twin task\n**Retry attempt:** 2\n**Retry session:** `retried`\n</system-reminder>",
+  );
+  const parkedTwins = Object.keys(twinTitles).map((id) => {
+    const parking = twins.park(id);
+    assert.equal(twins.claim(id), true);
+    return parking;
+  });
+  const heldTwins = () => Object.keys(twinTitles).filter((id) => twins.parked(id));
+  twins.prompted("parent", progress("twin task", "bg_one"));
+  assert.deepEqual(heldTwins(), ["two", "retried"]);
+  twins.prompted("parent", progress("twin task", "bg_three"));
+  assert.deepEqual(heldTwins(), ["two"]);
+  twins.prompted(
+    "parent",
+    "<system-reminder>\n[BACKGROUND TASK COMPLETED]\n[ALL BACKGROUND TASKS COMPLETE]\n\n**Completed:**\n- `bg_two`: twin task\n</system-reminder>",
+  );
+  assert.deepEqual(heldTwins(), []);
+  await Promise.all(parkedTwins);
+
+  // OmO sends a notice again within minutes, so the bridge forgets older ones.
+  const remembering = new ClientSessionState();
+  const forgetting = new ClientSessionState(0);
+  for (const memory of [remembering, forgetting]) memory.noticed("parent", [notice], "admission");
+  assert.equal(remembering.noticeID("parent", notice), "admission");
+  assert.equal(forgetting.noticeID("parent", notice), undefined);
   return {
     turns: "passed",
     errors: "passed",
@@ -972,5 +1018,7 @@ export async function verifyTurns(
     repeatedNotice: "passed",
     noticeWake: "passed",
     siblingNotice: "passed",
+    taskNotice: "passed",
+    noticeMemory: "passed",
   } as const;
 }
