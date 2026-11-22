@@ -10,6 +10,7 @@ import { currentProject, discoveryRoute } from "./discovery.js";
 import { BridgeError, errorResponse, unsupported } from "./errors.js";
 import { type LegacyEventSink, clientEvents } from "./events.js";
 import { cancelledTasks, taskTitles } from "./notices.js";
+import { stoppedSince } from "./omo-files.js";
 import { body } from "./requests.js";
 import { BackgroundWaits, type IdleHoldBounds, IdleHolds, SessionRetries } from "./sessions.js";
 import { sessionRoutes } from "./session-routes.js";
@@ -32,7 +33,7 @@ export type ClientBridge = {
    * what it sees to the open one.
    */
   readonly observer: LegacyObserver;
-  readonly start: (hooks: LegacyEventSink) => Promise<void>;
+  readonly start: (hooks: LegacyEventSink, omo?: OmoSetup) => Promise<void>;
   /** Stops event delivery while the legacy client keeps answering requests. */
   readonly stop: () => Promise<void>;
   /**
@@ -41,6 +42,15 @@ export type ClientBridge = {
    * with 503 when none opens.
    */
   readonly close: () => Promise<void>;
+};
+
+/** What of OmO's setup the bridge follows. */
+export type OmoSetup = {
+  /**
+   * Whether OmO notifies a parent of its background tasks. Without its notices the bridge holds no
+   * child's idle and pairs no launch, which serve only to place a notice.
+   */
+  readonly notices: boolean;
 };
 
 export type ClientBridgeOptions = {
@@ -327,16 +337,18 @@ export function createClientBridge(
         prompt,
       );
     },
-    toolCall(sessionID, tool, args) {
+    toolCall(sessionID, tool, args, since) {
       const skill = tool === "skill" ? skillCall.safeParse(args) : undefined;
-      if (skill?.success === true) observed.command(sessionID, skill.data.name.replace(/^\//, ""));
+      if (skill?.success === true)
+        observed.command(sessionID, skill.data.name.replace(/^\//, ""), since);
     },
     toolResult(_sessionID, tool, output) {
       if (tool === "background_cancel") holds.cancelled(cancelledTasks(output));
     },
-    command(sessionID, name) {
-      // OmO cancels the session's background tasks, and its children's, without a notice.
-      if (name.toLowerCase() === "stop-continuation") holds.stopped(sessionID);
+    command(sessionID, name, since) {
+      // OmO's stop guard, unless disabled, cancels the session's background tasks without a notice.
+      if (name.toLowerCase() === "stop-continuation" && stoppedSince(directory, sessionID, since))
+        holds.stopped(sessionID);
     },
   };
   const live = (): LegacyObserver | undefined =>
@@ -345,14 +357,14 @@ export function createClientBridge(
     toolMetadata(sessionID, metadata) {
       live()?.toolMetadata(sessionID, metadata);
     },
-    toolCall(sessionID, tool, args) {
-      live()?.toolCall(sessionID, tool, args);
+    toolCall(sessionID, tool, args, since) {
+      live()?.toolCall(sessionID, tool, args, since);
     },
     toolResult(sessionID, tool, output) {
       live()?.toolResult(sessionID, tool, output);
     },
-    command(sessionID, name) {
-      live()?.command(sessionID, name);
+    command(sessionID, name, since) {
+      live()?.command(sessionID, name, since);
     },
   };
   const unobserve = register(observersKey, directory, observer);
@@ -401,7 +413,10 @@ export function createClientBridge(
     input,
     sessionState,
     observer,
-    start: (hooks: LegacyEventSink) => events.start(hooks),
+    start: async (hooks, omo = { notices: true }) => {
+      if (!omo.notices) holds.stop();
+      await events.start(hooks);
+    },
     stop: async () => {
       await events.stop();
       retries.stop();
