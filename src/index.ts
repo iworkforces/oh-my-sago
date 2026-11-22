@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin";
 import { omoPlugin } from "oh-my-openagent";
 import { createClientBridge } from "./client/index.js";
+import { disabledOmoHooks } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
 import { registerSessions } from "./session/index.js";
 import { toastRpc } from "./toast.js";
@@ -25,7 +26,9 @@ const plugin: Plugin.Plugin = Plugin.define({
     config.data.command = { ...discovery.commands, ...config.data.command };
     stack.defer(await registerDomains(context, hooks, config.data, bridge.observer));
     stack.defer(await registerSessions(context, hooks, bridge.sessionState, bridge.observer));
-    await bridge.start(hooks);
+    // OmO read its config as it set up, once it had moved older config files into place.
+    const disabled = disabledOmoHooks(context.location.directory, process.env);
+    await bridge.start(hooks, { notices: !disabled.has("background-notification") });
     const owned = stack.move();
     return () => owned.disposeAsync();
   },

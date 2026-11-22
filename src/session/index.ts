@@ -55,8 +55,12 @@ export async function registerSessions(
       await context.session.hook("prompt", (event) =>
         forSession(event.sessionID, async () => {
           const command = slashCommand.exec(event.prompt.text.replace(codeBlock, "").trim())?.[1];
-          await transformPrompt(context, event, hooks);
-          if (command !== undefined) observer.command(event.sessionID, command);
+          const since = Date.now();
+          try {
+            await transformPrompt(context, event, hooks);
+          } finally {
+            if (command !== undefined) observer.command(event.sessionID, command, since);
+          }
           const { text, markers } = hideMarkers(event.prompt.text);
           if (markers.length === 0) return;
           event.prompt.text = text;

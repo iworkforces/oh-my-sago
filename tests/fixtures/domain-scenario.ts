@@ -297,9 +297,24 @@ assert.ok(
       message.type === RecordType.User && message.text === "Argument: example command hook",
   ),
 );
+// A command or tool call whose legacy hook fails still reaches the observer.
+await assert.rejects(
+  host.request(`/api/session/${command.id}/command`, { name: "bridge-failing", text: "" }),
+  /fixture command hook failure/,
+);
 assert.deepEqual(
   (await observed()).filter((entry) => entry.kind === "command"),
-  [{ kind: "command", sessionID: command.id, name: "bridge-command" }],
+  [
+    { kind: "command", sessionID: command.id, name: "bridge-command" },
+    { kind: "command", sessionID: command.id, name: "bridge-failing" },
+  ],
+);
+const refused = await session(PermissionEffect.Allow, "bridge_probe");
+await host.request(`/api/session/${refused.id}/prompt`, { text: "Probe throw-before." });
+await host.request(`/api/session/${refused.id}/command`, { name: "fixture-wait", text: "" });
+assert.deepEqual(
+  (await observed()).filter((entry) => entry.sessionID === refused.id),
+  [{ kind: "call", sessionID: refused.id, args: { mode: "throw-before" } }],
 );
 
 // A command whose agent or model is rejected changes nothing and sends no prompt.

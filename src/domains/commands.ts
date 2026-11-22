@@ -59,13 +59,17 @@ export async function registerCommands(
               },
             ],
           };
-          await forSession(event.sessionID, async () => {
-            await hooks["command.execute.before"]?.(
-              { command: name, sessionID: event.sessionID, arguments: argumentsText },
-              output,
-            );
-          });
-          observer.command(event.sessionID, name);
+          const since = Date.now();
+          try {
+            await forSession(event.sessionID, async () => {
+              await hooks["command.execute.before"]?.(
+                { command: name, sessionID: event.sessionID, arguments: argumentsText },
+                output,
+              );
+            });
+          } finally {
+            observer.command(event.sessionID, name, since);
+          }
           const text = output.parts
             .map((part) => {
               if (part.type !== PartKind.Text)

@@ -91,6 +91,8 @@ const hooks: Hooks = {
       const args = z.object({ message: z.string() }).parse(output.args);
       output.args = { message: `${args.message} before` };
     }
+    if (event.tool === "bridge_probe" && probeArgs.parse(output.args).mode === "throw-before")
+      throw new Error("fixture before hook failure");
   },
   async "tool.execute.after"(event, output) {
     if (event.tool === "bridge_echo") output.output += " after";
@@ -114,7 +116,8 @@ const hooks: Hooks = {
     output.env["OMSAGO_FIXTURE_ENV"] = "partial";
     throw new Error("fixture shell.env failure");
   },
-  async "command.execute.before"(_event, output) {
+  async "command.execute.before"(event, output) {
+    if (event.command === "bridge-failing") throw new Error("fixture command hook failure");
     for (const part of output.parts) if (part.type === PartKind.Text) part.text += " command hook";
   },
 };
@@ -268,6 +271,7 @@ export default Plugin.define({
       },
       command: {
         "bridge-command": { template: "Argument: $ARGUMENTS" },
+        "bridge-failing": { template: "Failing: $ARGUMENTS" },
         // Each switches to a valid agent first, which a rejected model must not leave behind.
         "bridge-unlisted-model": {
           template: "Unlisted: $ARGUMENTS",
@@ -302,7 +306,8 @@ export default Plugin.define({
         if (metadata["seen"] === true) observed({ kind: "metadata", sessionID });
       },
       toolCall(sessionID, called, args) {
-        if (called === "bridge_echo") observed({ kind: "call", sessionID, args });
+        if (called === "bridge_echo" || called === "bridge_probe")
+          observed({ kind: "call", sessionID, args });
       },
       toolResult(sessionID, called, output) {
         if (called === "bridge_echo") observed({ kind: "result", sessionID, output });

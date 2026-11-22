@@ -22,12 +22,18 @@ type ToolArgs = NonNullable<Hooks["tool"]>[string]["args"];
 export interface LegacyObserver {
   /** Metadata a legacy tool publishes while it runs. */
   toolMetadata(sessionID: string, metadata: Readonly<Record<string, unknown>>): void;
-  /** A tool call about to run, with the arguments legacy hooks left it. */
-  toolCall(sessionID: string, tool: string, args: unknown): void;
+  /**
+   * A tool call legacy hooks handled since then, with the arguments they left it, also when a hook
+   * failed and the call does not run.
+   */
+  toolCall(sessionID: string, tool: string, args: unknown, since: number): void;
   /** The text a tool call returned, before legacy hooks change it. */
   toolResult(sessionID: string, tool: string, output: string): void;
-  /** A command that runs in the session, named without its slash. */
-  command(sessionID: string, name: string): void;
+  /**
+   * A command, named without its slash, that legacy hooks handled in the session since then, also
+   * when a hook failed.
+   */
+  command(sessionID: string, name: string, since: number): void;
 }
 
 function describedInput(args: ToolArgs) {
@@ -179,13 +185,17 @@ export async function registerTools(
   const before = await context.tool.hook("execute.before", async (event) => {
     const name = event.tool;
     const output = { args: legacyArguments(name, event.input) };
-    await forSession(event.sessionID, async () => {
-      await hooks["tool.execute.before"]?.(
-        { tool: legacyName(name), sessionID: event.sessionID, callID: event.id },
-        output,
-      );
-    });
-    observer.toolCall(event.sessionID, legacyName(name), output.args);
+    const since = Date.now();
+    try {
+      await forSession(event.sessionID, async () => {
+        await hooks["tool.execute.before"]?.(
+          { tool: legacyName(name), sessionID: event.sessionID, callID: event.id },
+          output,
+        );
+      });
+    } finally {
+      observer.toolCall(event.sessionID, legacyName(name), output.args, since);
+    }
     event.input = nativeArguments(name, output.args);
   });
   scope.defer(before.dispose);
