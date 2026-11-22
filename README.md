@@ -38,6 +38,17 @@ literal `[opencode]` key. For example:
 Select a model available in your OpenCode v2 installation. Provider credentials stay
 with OpenCode v2; the bridge does not implement another authentication system.
 
+## OpenCode sidebar
+
+To enable the sidebar and toasts, also add the same `omsago` plugin spec to the
+`plugins` array in your OpenCode `tui.json` (normally
+`~/.config/opencode/tui.json`). In OpenCode's session sidebar, **Subagents**
+appears below **Todo** when the open session has active subagents at any depth.
+Their status, current model, and reasoning variant update about once a second.
+Each row disappears when its own work ends, even if its descendants are still
+active. `default` means OpenCode did not select a named reasoning variant.
+This works when running OpenCode inside tmux; no tmux configuration is needed.
+
 ## Implemented server behavior
 
 - The public OmO `omoPlugin` factory supplies agents, commands, MCP configuration,
@@ -166,8 +177,8 @@ manager confirms generic idle errors over multiple observations.
 
 ## Compatibility boundaries
 
-There is no OmO TUI/sidebar export. Optional integrations such as workspace
-adapters, tmux attachment, and UI notifications are not ported by this milestone.
+omsago does not start OmO's own TUI or manage tmux panes. The sidebar and toasts
+use OpenCode's native TUI. OmO workspace adapters are not ported.
 
 The client facade is deliberately limited to implemented routes. Unsupported
 legacy calls return an error, usually HTTP 501, rather than an empty successful
