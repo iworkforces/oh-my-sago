@@ -73,7 +73,14 @@ with OpenCode v2; the bridge does not implement another authentication system.
   tasks leaves the child held for its own. omsago tells tasks apart by the id
   OmO's tools report for the child, or name in a retry notice, and otherwise by
   the description in the child's title. A task OmO launched before it could
-  start goes to the next child OmO titles for it, oldest launch first. A child
+  start goes to the child OmO later starts with that task's title and prompt,
+  oldest launch first, so tasks that start out of launch order still find their
+  own children. A retry session that took another task's launch gives it back,
+  with every launch taken after it, once OmO's notice names the session. A
+  child that runs a synchronous `task` takes no launch. A launch is dropped
+  once OmO's notice names its task finished, once `background_cancel` or
+  `/stop-continuation` cancels the task without a notice, or after 30 minutes,
+  when OmO fails a task that is still waiting to start. A child
   known only by its title never goes with a task OmO reported for another
   child, and one titled without a description goes with any other task's
   notice. A tool call still running when the plugin reloads reports to the
