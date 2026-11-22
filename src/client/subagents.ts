@@ -1,0 +1,94 @@
+import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
+import { RecordType, SessionStatusKind } from "../enums.js";
+import type { Subagent, SubagentStatus } from "../subagents.js";
+import { type BackgroundWaits, type IdleHolds, type SessionRetries, isBusy } from "./sessions.js";
+
+export type SubagentSnapshot = {
+  readonly session: SessionInfo;
+  readonly model?: Subagent["model"];
+};
+
+/** Native assistant records carry the resolved step model, not the session's selection. */
+export function subagentSnapshot(
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[] = [],
+): SubagentSnapshot {
+  const { busy, idle } = session.time;
+  if (session.parentID === undefined || busy === undefined) return { session };
+
+  // Context is in native message order. A waiting child has one terminal marker to skip:
+  // the model belongs to the execution that parked it, not one before that execution.
+  const end =
+    idle === undefined || isBusy(session)
+      ? records.length
+      : records.findLastIndex(
+          (record) => record.type === RecordType.Idle && record.time.created <= idle,
+        );
+  const latest = records.findLast(
+    (record, index) =>
+      index < end && (record.type === RecordType.Assistant || record.type === RecordType.Idle),
+  );
+  const resolved =
+    latest?.type === RecordType.Assistant && latest.time.created >= busy ? latest.model : undefined;
+  return { session, model: resolved ?? session.model };
+}
+
+/** What the bridge already tracks per session; `sessions` holds only this location's. */
+type SubagentSources = {
+  readonly sessions: ReadonlyMap<string, SubagentSnapshot>;
+  readonly retries: SessionRetries;
+  readonly waits: BackgroundWaits;
+  readonly holds: IdleHolds;
+};
+
+/**
+ * Running work wins over a recorded wait, which only a session that went idle with its own work
+ * still running keeps: a later execution's start does not clear it.
+ */
+function statusOf(
+  session: SessionInfo,
+  { retries, waits }: SubagentSources,
+): SubagentStatus | undefined {
+  if (isBusy(session))
+    return retries.status(session).type === SessionStatusKind.Retry ? "retrying" : "running";
+  return waits.has(session.id) ? "waiting" : undefined;
+}
+
+/**
+ * A session's descendants doing work now, oldest first. A parked child's turn is done until it
+ * resumes, though OpenCode still reports it busy.
+ */
+export function activeSubagents(sources: SubagentSources, parentID: string): Subagent[] {
+  if (!sources.sessions.has(parentID)) return [];
+  const children = Map.groupBy(sources.sessions.values(), ({ session }) => session.parentID);
+  const pending = [parentID];
+  const seen = new Set(pending);
+  const active: (SubagentSnapshot & { readonly status: SubagentStatus })[] = [];
+  for (let ancestor = pending.pop(); ancestor !== undefined; ancestor = pending.pop()) {
+    for (const snapshot of children.get(ancestor) ?? []) {
+      const { session } = snapshot;
+      if (seen.has(session.id)) continue;
+      seen.add(session.id);
+      // A finished intermediate session can still have active subagents of its own.
+      pending.push(session.id);
+      if (session.time.archived !== undefined || sources.holds.parked(session.id)) continue;
+      const status = statusOf(session, sources);
+      if (status !== undefined) active.push({ ...snapshot, status });
+    }
+  }
+  return active
+    .toSorted(
+      (a, b) =>
+        a.session.time.created - b.session.time.created ||
+        Number(a.session.id > b.session.id) - Number(a.session.id < b.session.id),
+    )
+    .map(({ session, status, model }) => ({
+      id: session.id,
+      title:
+        session.title === undefined || session.title === ""
+          ? (session.agent ?? "Subagent")
+          : session.title,
+      status,
+      ...(model === undefined ? {} : { model }),
+    }));
+}

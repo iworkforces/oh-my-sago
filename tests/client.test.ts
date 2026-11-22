@@ -56,6 +56,7 @@ test("the legacy client preserves discovery envelopes, session lifecycle, pagina
     deletedByRoute: "passed",
     retryAfterStop: "passed",
     locationScope: "passed",
+    subagents: "passed",
     systemMetadata: "passed",
   });
 }, 90_000);

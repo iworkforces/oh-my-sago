@@ -4,6 +4,7 @@ import { createClientBridge } from "./client/index.js";
 import { readOmoConfig } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
 import { registerSessions } from "./session/index.js";
+import { subagentsRpc } from "./subagents.js";
 import { toastRpc } from "./toast.js";
 import { registerUserDiscovery } from "./user-discovery.js";
 
@@ -22,6 +23,10 @@ const plugin: Plugin.Plugin = Plugin.define({
     // OmO aborts its child sessions through the legacy client while it shuts down, so events stop
     // before its dispose and the transport closes only after it.
     stack.defer(bridge.stop);
+    const subagents = await context.rpc.register(subagentsRpc, {
+      list: async ({ sessionID }) => bridge.subagents(sessionID),
+    });
+    stack.defer(subagents.dispose);
     const config = await bridge.input.client.config.get({ throwOnError: true });
     config.data.command = { ...discovery.commands, ...config.data.command };
     stack.defer(await registerDomains(context, hooks, config.data, bridge.observer));

@@ -5,6 +5,7 @@ import { createOpencodeClient } from "@opencode-ai/sdk";
 import { createOpencodeClient as createSkillClient } from "@opencode-ai/sdk/v2";
 import { z } from "zod";
 import type { LegacyObserver } from "../domains/tools.js";
+import type { Subagent } from "../subagents.js";
 import { type ToastEmitter, toast } from "../toast.js";
 import { currentProject, discoveryRoute } from "./discovery.js";
 import { BridgeError, errorResponse, unsupported } from "./errors.js";
@@ -33,6 +34,8 @@ export type ClientBridge = {
    * what it sees to the open one.
    */
   readonly observer: LegacyObserver;
+  /** A session's descendants doing work now, oldest first; empty for none. */
+  readonly subagents: (parentID: string) => Subagent[];
   readonly start: (hooks: LegacyEventSink, omo?: OmoSetup) => Promise<void>;
   /** Stops event delivery while the legacy client keeps answering requests. */
   readonly stop: () => Promise<void>;
@@ -415,6 +418,7 @@ export function createClientBridge(
     input,
     sessionState,
     observer,
+    subagents: (parentID) => events.subagents(parentID),
     start: async (hooks, omo = { notices: true }) => {
       if (!omo.notices) holds.stop();
       if (omo.taskTtlMs !== undefined) holds.expireLaunchesAfter(omo.taskTtlMs);
