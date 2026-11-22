@@ -1400,7 +1400,8 @@ export async function verifyTurns(
 
   // OmO fails a task that waited past its limit only as it checks its queue, every 3 seconds while
   // one of its background tasks runs, so a launch that old goes to no child once a child running a
-  // task OmO reported ran long enough after the launch's wait.
+  // task OmO reported ran long enough after the launch's wait, in its first execution and until OmO
+  // completed the task.
   const keepsLaunch = async (
     launchMs: number,
     pollMs: number,
@@ -1429,6 +1430,25 @@ export async function verifyTurns(
       holds.running("runner", true);
       if (ends) holds.running("runner", false);
     };
+  const runnerParks: Promise<void>[] = [];
+  const reportedRunner = (holds: IdleHolds): number => {
+    holds.adopt("runner", "elsewhere", undefined);
+    holds.link("runner", "bg_runner");
+    const now = Date.now();
+    holds.running("runner", true, now - 10_000);
+    return now;
+  };
+  const ranAgain = (holds: IdleHolds): void => {
+    const now = reportedRunner(holds);
+    holds.running("runner", false, now - 5_000);
+    holds.running("runner", true, now - 4_000);
+  };
+  const ranPastClaim = (holds: IdleHolds): void => {
+    const now = reportedRunner(holds);
+    runnerParks.push(holds.park("runner"));
+    assert.equal(holds.claim("runner"), true);
+    holds.running("runner", false, now + 60_000);
+  };
   const launchChecks: [string, number, number, (holds: IdleHolds) => void, boolean][] = [
     ["no task of OmO's ran", 0, 0, () => undefined, true],
     ["only a synchronous task ran", 0, 0, runTask(false, true), true],
@@ -1436,9 +1456,12 @@ export async function verifyTurns(
     ["OmO checked within the launch's wait", 60_000, 0, runTask(true, true), true],
     ["OmO's task runs", 0, 0, runTask(true, false), false],
     ["OmO's task ran", 0, 0, runTask(true, true), false],
+    ["the child of OmO's task ran again", 0, 0, ranAgain, true],
+    ["the child of OmO's task ran on past its claim", 0, 5_000, ranPastClaim, true],
   ];
   for (const [label, launchMs, pollMs, run, kept] of launchChecks)
     assert.equal(await keepsLaunch(launchMs, pollMs, run), kept, label);
+  await Promise.all(runnerParks);
 
   // OmO may report a launch it stopped waiting for as its session starts, which still takes it.
   const tardy = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0 });
