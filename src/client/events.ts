@@ -13,7 +13,7 @@ import {
   SessionStatusKind,
   goalStatuses,
 } from "../enums.js";
-import type { Subagent } from "../subagents.js";
+import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
 import { BridgeError, assertNever } from "./errors.js";
 import { legacyError, legacyMessages } from "./messages.js";
 import {
@@ -26,7 +26,13 @@ import {
 } from "./sessions.js";
 import { abortedBy, raceAbort } from "./signal.js";
 import type { ClientSessionState } from "./state.js";
-import { activeSubagents, subagentSnapshot, type SubagentSnapshot } from "./subagents.js";
+import { SubagentWatch } from "./subagent-watch.js";
+import {
+  activeSubagents,
+  addSubagentScopes,
+  subagentSnapshot,
+  type SubagentSnapshot,
+} from "./subagents.js";
 import { forSession } from "./toast-session.js";
 import { recordTodos } from "./todos.js";
 
@@ -142,6 +148,7 @@ export interface ClientEvents {
   stop(): Promise<void>;
   /** A session's descendants doing work now, from the snapshots of this location's sessions. */
   subagents(parentID: string): Subagent[];
+  watchSubagents(input: SubagentWatchInput, signal: AbortSignal): Promise<SubagentWatchSnapshot>;
 }
 
 export function clientEvents(
@@ -155,6 +162,10 @@ export function clientEvents(
   const { startMs, stopMs } = { ...defaultBounds, ...bounds };
   const controller = new AbortController();
   const sessions = new Map<string, SubagentSnapshot>();
+  const subagents = (parentID: string) =>
+    activeSubagents({ sessions, retries, waits, holds }, parentID);
+  const watches = new SubagentWatch(subagents);
+  const seeded = Promise.withResolvers<void>();
   const messages = new Map<string, SessionMessagesResponse>();
   /** The latest `time.idle` per session that OmO has been told about, so a resync can spot missed turns. */
   const settled = new Map<string, number | undefined>();
@@ -300,6 +311,11 @@ export function clientEvents(
           { session: SessionInfo; records: SessionMessageInfo[]; diffed: boolean }
         >();
         const groups = Map.groupBy(events, (event) => event.data.sessionID);
+        const scopes = new Set<string>();
+        const changed = [...groups].filter(([, group]) =>
+          group.some((event) => !passive.has(event.type)),
+        );
+        for (const [sessionID] of changed) addSubagentScopes(scopes, sessions, sessionID);
         await Promise.all(
           Array.from(groups, async ([sessionID, group]) => {
             if (group.some((event) => event.type === SessionEventType.Deleted)) return;
@@ -507,6 +523,8 @@ export function clientEvents(
           }
         }
         await flush();
+        for (const [sessionID] of changed) addSubagentScopes(scopes, sessions, sessionID);
+        watches.refresh(scopes);
         for (const sessionID of groups.keys()) await diff(sessionID);
       };
 
@@ -558,6 +576,9 @@ export function clientEvents(
           if (!holds.parked(sessionID)) return;
           const ranOn = holds.announce(sessionID);
           sessions.set(sessionID, subagentSnapshot(session, records));
+          const scopes = new Set<string>();
+          addSubagentScopes(scopes, sessions, sessionID);
+          watches.refresh(scopes);
           if (ranOn) await emit(sessionID, status(sessionID, SessionStatusKind.Busy));
           await emitMessages(session, records);
           await emit(sessionID, status(sessionID, SessionStatusKind.Idle));
@@ -688,11 +709,13 @@ export function clientEvents(
                   ready.reject(error);
                   return;
                 }
+                seeded.resolve();
                 ready.resolve();
               } else if ("connection" in item) {
                 await deliver(events.splice(0));
                 try {
                   await reconcile(true);
+                  watches.refresh();
                   item.connection.synced = true;
                 } catch (error) {
                   if (stopped(error)) throw error;
@@ -803,6 +826,11 @@ export function clientEvents(
       stopping ??= halt();
       return stopping;
     },
-    subagents: (parentID) => activeSubagents({ sessions, retries, waits, holds }, parentID),
+    subagents,
+    async watchSubagents(input, signal) {
+      const live = AbortSignal.any([signal, controller.signal]);
+      await raceAbort(live, seeded.promise);
+      return await watches.read(input, live);
+    },
   };
 }
