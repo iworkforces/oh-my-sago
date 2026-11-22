@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { OpenCodeEvent } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
 import type { Rpc } from "@opencode/schema/rpc";
@@ -25,6 +27,17 @@ import {
 } from "../../../src/enums.js";
 import { EventLog, compactionOf, idleOf } from "./events.js";
 import { backgroundRelease, type ClientModel } from "./model.js";
+
+/** Notes a stop in a session's continuation marker, as OmO's stop guard does before it cancels. */
+export function stopContinuation(directory: string, sessionID: string): void {
+  const markers = join(directory, ".omo", "run-continuation");
+  const updatedAt = new Date().toISOString();
+  mkdirSync(markers, { recursive: true });
+  writeFileSync(
+    join(markers, `${sessionID}.json`),
+    JSON.stringify({ sessionID, updatedAt, sources: { stop: { state: "stopped", updatedAt } } }),
+  );
+}
 
 type Scenario =
   | "turns"
@@ -744,6 +757,43 @@ export async function verifyTurns(
     await goalless.close();
   }
 
+  // Without OmO's notices nothing would place one, so a child's idle is not held.
+  const unnotified = createClientBridge(
+    context,
+    { emit: () => Promise.resolve() },
+    { idleHold: { claimMs: 60_000, notifyMs: 60_000 } },
+  );
+  const unnotifiedLog = new EventLog();
+  await unnotified.start(unnotifiedLog.sink, { notices: false });
+  try {
+    const unnotifiedClient = unnotified.input.client;
+    const quietParent = await unnotifiedClient.session.create({
+      body: { title: "client unnotified parent" },
+    });
+    assert.ok(quietParent.data, JSON.stringify(quietParent.error));
+    const quietChild = await unnotifiedClient.session.create({
+      body: { parentID: quietParent.data.id, title: "client unnotified child" },
+    });
+    assert.ok(quietChild.data, JSON.stringify(quietChild.error));
+    const quiet = unnotifiedLog.mark();
+    await unnotifiedClient.session.promptAsync({
+      path: { id: quietChild.data.id },
+      body: { parts: text("CLIENT_IDLE_HOLD") },
+    });
+    await unnotifiedLog.until(idleOf(quietChild.data.id), "an idle without OmO's notices", quiet);
+    assert.ok(
+      !isBusy(await context.session.get({ sessionID: quietChild.data.id })),
+      "a child held without OmO's notices",
+    );
+    await unnotifiedLog.until(
+      idleOf(quietParent.data.id),
+      "the parent's turn on its report",
+      quiet,
+    );
+  } finally {
+    await unnotified.close();
+  }
+
   // A child OmO did not create ends its turn as usual, and OpenCode's report wakes the parent.
   const stranger = await create();
   const { id: strayChild } = await context.session.create({
@@ -966,15 +1016,28 @@ export async function verifyTurns(
       );
     },
     (parentID) => {
-      bridge.observer.command(parentID, "stop-continuation");
+      const since = Date.now();
+      stopContinuation(context.location.directory, parentID);
+      bridge.observer.command(parentID, "stop-continuation", since);
     },
     (parentID) => {
-      bridge.observer.toolCall(parentID, "skill", { name: "/stop-continuation" });
+      const since = Date.now();
+      stopContinuation(context.location.directory, parentID);
+      bridge.observer.toolCall(parentID, "skill", { name: "/stop-continuation" }, since);
     },
     async (parentID) => {
       const halting = log.mark();
       await context.session.prompt({ sessionID: parentID, text: "/stop-continuation" });
       await log.until(idleOf(parentID), "a parent's turn that stops continuation", halting);
+    },
+    async (parentID) => {
+      await assert.rejects(
+        context.session.prompt({
+          sessionID: parentID,
+          text: "/stop-continuation CLIENT_STOP_FAILS",
+        }),
+        /fixture stop hook failure/,
+      );
     },
     (parentID, childID) => {
       bridge.observer.toolMetadata(parentID, { sync: true, sessionId: childID, taskId: childID });
@@ -1010,6 +1073,55 @@ export async function verifyTurns(
       });
       await log.until(idleOf(forgotten.parent), "the parent's turn on a twin's notice", twinTurn);
       assert.equal((await reports(forgotten)).length, 1, taskID);
+    }),
+  );
+
+  // A stop OmO's guard did not note, as when OmO's config disables the guard, or one it noted for
+  // an earlier stop, leaves the launch to the child OmO starts for it.
+  const keeps: ((parentID: string) => void)[] = [
+    (parentID) => {
+      bridge.observer.command(parentID, "stop-continuation", Date.now());
+    },
+    (parentID) => {
+      stopContinuation(context.location.directory, parentID);
+      bridge.observer.command(parentID, "stop-continuation", Date.now() + 1);
+    },
+  ];
+  await Promise.all(
+    keeps.map(async (keep, index) => {
+      const taskID = `bg_kept_${index}`;
+      const parent = await create();
+      bridge.observer.toolMetadata(parent.id, {
+        backgroundTaskId: taskID,
+        agent: "explore",
+        category: "quick",
+        description: "kept task",
+        prompt: "CLIENT_IDLE_HOLD",
+      });
+      const created = await client.session.create({
+        body: { parentID: parent.id, title: "[quick] kept task (@explore subagent)" },
+      });
+      assert.ok(created.data, JSON.stringify(created.error));
+      const kept = { parent: parent.id, child: created.data.id };
+      keep(kept.parent);
+      const keptTurn = log.mark();
+      await client.session.promptAsync({
+        path: { id: kept.child },
+        body: { parts: text("CLIENT_IDLE_HOLD") },
+      });
+      await log.until(idleOf(kept.child), "a held idle with its launch", keptTurn);
+      assert.equal((await client.session.abort({ path: { id: kept.child } })).data, false);
+      await client.session.promptAsync({
+        path: { id: kept.parent },
+        body: { noReply: true, parts: text(progress("kept task", `bg_twin_kept_${index}`)) },
+      });
+      assert.ok(isBusy(await context.session.get({ sessionID: kept.child })), taskID);
+      await client.session.promptAsync({
+        path: { id: kept.parent },
+        body: { noReply: true, parts: text(progress("kept task", taskID)) },
+      });
+      await log.until(idleOf(kept.parent), "the parent's turn on its child's notice", keptTurn);
+      assert.equal((await reports(kept)).length, 1, taskID);
     }),
   );
 
@@ -1186,39 +1298,6 @@ export async function verifyTurns(
   }
   await Promise.all(parkedClones);
 
-  // A launch a child took no longer waits on OmO, so one given back late still goes to a child.
-  const regiven = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0, launchMs: 50 });
-  for (const id of ["bg_r1", "bg_r2"]) regiven.launched("parent", id, queuedTitles, "Clone it.");
-  for (const id of ["regivenRetry", "regivenOne"]) {
-    regiven.adopt(id, "parent", launchTitle);
-    regiven.prompted(id, initiated("Clone it."));
-  }
-  await new Promise((resolve) => {
-    setTimeout(resolve, 100);
-  });
-  regiven.prompted(
-    "parent",
-    "<system-reminder>\n[BACKGROUND TASK RETRY SESSION READY]\n**ID:** `bg_failed`\n**Description:** queued task\n**Retry attempt:** 2\n**Retry session:** `regivenRetry`\n</system-reminder>",
-  );
-  const regivenOne = regiven.park("regivenOne");
-  assert.equal(regiven.claim("regivenOne"), true);
-  regiven.prompted("parent", progress("queued task", "bg_other"));
-  assert.ok(regiven.parked("regivenOne"), "a launch given back late went to no child");
-  regiven.prompted("parent", progress("queued task", "bg_r1"));
-  assert.equal(regiven.parked("regivenOne"), false);
-  await regivenOne;
-
-  // OmO fails a task that waited for its session too long, so no child takes its launch then.
-  const expiring = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0, launchMs: 0 });
-  expiring.launched("parent", "bg_expired", queuedTitles, "Wait long.");
-  expiring.adopt("late", "parent", launchTitle);
-  expiring.prompted("late", initiated("Wait long."));
-  const late = expiring.park("late");
-  assert.equal(expiring.claim("late"), true);
-  expiring.prompted("parent", progress("queued task", "bg_other"));
-  assert.equal(expiring.parked("late"), false, "an expired launch went to a child");
-  await late;
-
   // OmO may report a launch it stopped waiting for as its session starts, which still takes it.
   const tardy = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0 });
   tardy.adopt("early", "parent", launchTitle);
@@ -1231,6 +1310,32 @@ export async function verifyTurns(
   tardy.prompted("parent", progress("queued task", "bg_tardy"));
   assert.equal(tardy.parked("early"), false);
   await early;
+
+  // OmO stops the tasks below a session through each task's session, so a stop drops the launches
+  // of a child running a task OmO reported with the session's, and leaves those of other children.
+  const tree = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0 });
+  tree.adopt("task", "root", launchTitle);
+  tree.link("task", "bg_task");
+  tree.adopt("sync", "root", launchTitle);
+  tree.synchronous("sync");
+  const branches = ["root", "task", "sync"];
+  for (const branch of branches)
+    tree.launched(branch, `bg_${branch}_queued`, queuedTitles, "Stop it.");
+  tree.stopped("root");
+  const leaves = branches.map((branch) => {
+    tree.adopt(`${branch}Leaf`, branch, launchTitle);
+    tree.prompted(`${branch}Leaf`, initiated("Stop it."));
+    const parking = tree.park(`${branch}Leaf`);
+    assert.equal(tree.claim(`${branch}Leaf`), true);
+    return parking;
+  });
+  for (const branch of branches) tree.prompted(branch, progress("queued task", "bg_other"));
+  assert.deepEqual(
+    branches.filter((branch) => tree.parked(`${branch}Leaf`)),
+    ["sync"],
+  );
+  tree.prompted("sync", progress("queued task", "bg_sync_queued"));
+  await Promise.all(leaves);
 
   // A busy parent reports idle until OmO's notices name every child OmO claimed under it.
   const owedParent = await context.session.get({ sessionID: (await create()).id });

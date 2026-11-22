@@ -105,19 +105,9 @@ export interface IdleHoldBounds {
    * `MIN_IDLE_TIME_MS`); a younger child's claim bound runs from that point.
    */
   readonly minTaskMs: number;
-  /**
-   * How long a task OmO launched without starting it may wait for its session (OmO's
-   * `TASK_TTL_MS`), after which OmO fails the task instead of starting it.
-   */
-  readonly launchMs: number;
 }
 
-const defaultIdleHoldBounds: IdleHoldBounds = {
-  claimMs: 1_000,
-  notifyMs: 6_000,
-  minTaskMs: 5_000,
-  launchMs: 30 * 60_000,
-};
+const defaultIdleHoldBounds: IdleHoldBounds = { claimMs: 1_000, notifyMs: 6_000, minTaskMs: 5_000 };
 
 interface Adoption {
   readonly parentID: string;
@@ -133,8 +123,6 @@ interface Launch {
   readonly prompt: string;
   /** Where the launch falls in the order the bridge learned of launches. */
   readonly order: number;
-  /** When the bridge learned of the launch, or a child that took it gave it back. */
-  readonly recorded: number;
 }
 
 /** A launch a child took, and where that falls in the order children took launches. */
@@ -197,6 +185,7 @@ export class IdleHolds {
 
   /** Records a child created through this bridge; only such a child's idle is held. */
   adopt(sessionID: string, parentID: string, title: string | undefined): void {
+    if (this.#stopped) return;
     this.#adopted.set(sessionID, { parentID, created: Date.now(), title });
   }
   parentOf(sessionID: string): string | undefined {
@@ -222,13 +211,7 @@ export class IdleHolds {
     if (this.#stopped || [...this.#tasks.values()].some((tasks) => tasks.has(taskID))) return;
     const launches = this.#queue(parentID);
     if (!launches.some((launch) => launch.taskID === taskID))
-      launches.push({
-        taskID,
-        titles,
-        prompt: taskPrompt(prompt),
-        order: this.#next(),
-        recorded: Date.now(),
-      });
+      launches.push({ taskID, titles, prompt: taskPrompt(prompt), order: this.#next() });
     this.#store(parentID, launches);
     this.#pair(parentID);
   }
@@ -246,15 +229,18 @@ export class IdleHolds {
       for (const taskID of taskIDs) this.#forgetLaunch(parentID, taskID);
   }
   /**
-   * Drops the launches of a session and its adopted descendants, whose tasks OmO cancels without a
-   * notice as continuation stops in the session.
+   * Drops the launches OmO cancels without a notice as it stops continuation in a session: those of
+   * the session's tasks and of the tasks below them, which OmO finds through each task's session.
+   * A child running no task OmO reported, as one running a task in its parent's tool call, is not
+   * one of them, so its own launches stay.
    */
   stopped(sessionID: string): void {
     const sessions = [sessionID];
-    for (const stopped of sessions)
+    for (const stopped of sessions) {
+      this.#launches.delete(stopped);
       for (const [childID, { parentID }] of this.#adopted)
-        if (parentID === stopped && !sessions.includes(childID)) sessions.push(childID);
-    for (const stopped of sessions) this.#launches.delete(stopped);
+        if (parentID === stopped && this.#tasks.has(childID)) sessions.push(childID);
+    }
   }
   /** Holds an adopted child's turn until a release or the claim bound; never rejects. */
   park(sessionID: string): Promise<void> {
@@ -377,7 +363,10 @@ export class IdleHolds {
     for (const [parentID, wait] of this.#notices)
       if (wait.owed.delete(sessionID) && wait.owed.size === 0) this.#endWait(parentID);
   }
-  /** Releases every hold and notice and ignores later ones, since no event loop announces them. */
+  /**
+   * Releases every hold and notice and ignores later ones, since no event loop announces them, or
+   * OmO sends no notice for them.
+   */
   stop(): void {
     this.#stopped = true;
     for (const sessionID of [...this.#holds.keys()]) this.release(sessionID);
@@ -441,16 +430,11 @@ export class IdleHolds {
     }
     this.#store(parentID, launches);
   }
-  /**
-   * Returns the launch a child took, with those its parent's children took after it, to the queue.
-   * Their sessions had started, so OmO no longer fails their tasks for waiting, and each such launch
-   * waits again from now.
-   */
+  /** Returns the launch a child took, with those its parent's children took after it, to the queue. */
   #giveBack(sessionID: string): void {
     const assignment = this.#assigned.get(sessionID);
     const parentID = this.#adopted.get(sessionID)?.parentID;
     if (assignment === undefined || parentID === undefined) return;
-    const recorded = Date.now();
     const returned: Launch[] = [];
     for (const [childID, taken] of this.#assigned) {
       if (this.#adopted.get(childID)?.parentID !== parentID || taken.order < assignment.order)
@@ -459,17 +443,19 @@ export class IdleHolds {
       const tasks = this.#tasks.get(childID);
       tasks?.delete(taken.launch.taskID);
       if (tasks?.size === 0) this.#tasks.delete(childID);
-      returned.push({ ...taken.launch, recorded });
+      returned.push(taken.launch);
     }
     this.#store(
       parentID,
       [...this.#queue(parentID), ...returned].sort((one, other) => one.order - other.order),
     );
   }
-  /** A parent's launches OmO may still start, oldest first. */
+  /**
+   * A parent's launches OmO may still start, oldest first. OmO names a task it ends in a notice,
+   * including one it fails for waiting too long, so a launch needs no expiry of its own.
+   */
   #queue(parentID: string): Launch[] {
-    const expired = Date.now() - this.#bounds.launchMs;
-    return (this.#launches.get(parentID) ?? []).filter((launch) => launch.recorded > expired);
+    return [...(this.#launches.get(parentID) ?? [])];
   }
   #store(parentID: string, launches: Launch[]): void {
     if (launches.length === 0) this.#launches.delete(parentID);

@@ -78,9 +78,13 @@ with OpenCode v2; the bridge does not implement another authentication system.
   own children. A retry session that took another task's launch gives it back,
   with every launch taken after it, once OmO's notice names the session. A
   child that runs a synchronous `task` takes no launch. A launch is dropped
-  once OmO's notice names its task finished, once `background_cancel` or
-  `/stop-continuation` cancels the task without a notice, or after 30 minutes,
-  when OmO fails a task that is still waiting to start. A child
+  once OmO's notice names its task as ended, including a task OmO fails for
+  waiting too long to start, or once `background_cancel` or
+  `/stop-continuation` cancels the task without a notice. `/stop-continuation`
+  counts only when OmO's stop guard notes the stop in the session's
+  continuation marker, also when a later hook fails, and then drops the
+  launches of the session and of the tasks OmO runs below it, but not those of
+  a child that runs a synchronous `task`. A child
   known only by its title never goes with a task OmO reported for another
   child, and one titled without a description goes with any other task's
   notice. A tool call still running when the plugin reloads reports to the
@@ -94,7 +98,9 @@ with OpenCode v2; the bridge does not implement another authentication system.
   same turn, and the child reports busy again. A child with an active `/goal` is
   not held, because the goal can continue its turn. Without OpenCode's goal
   plugin, children are held as usual. A child whose goal cannot be read is not
-  held, and omsago logs the first of such failures in a row.
+  held, and omsago logs the first of such failures in a row. When OmO's config
+  disables its `background-notification` hook, OmO sends no notices, so omsago
+  holds no child's idle.
 - When OmO aborts a child it created while the child's root parent is busy, the
   parent reports `idle` to OmO until OmO's notices have named every child it
   aborted this way, or its last notice arrives, the one OmO sends once none of

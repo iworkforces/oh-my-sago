@@ -15,7 +15,7 @@ import {
 import { systemPrefix, systemProbe } from "./system.js";
 import { toastProbe, toastPrompt } from "./toasts.js";
 import { verifyRestoredTodos, verifyTodos } from "./todos.js";
-import { verifyTurns } from "./turns.js";
+import { stopContinuation, verifyTurns } from "./turns.js";
 import { registerSessions } from "../../../src/session/index.js";
 
 const model = clientModel();
@@ -55,6 +55,11 @@ export default Plugin.define({
           async "chat.message"(input, output) {
             for (const part of output.parts) {
               if (part.type !== PartKind.Text) continue;
+              if (part.text.startsWith("/stop-continuation")) {
+                stopContinuation(context.location.directory, input.sessionID);
+                if (part.text.includes("CLIENT_STOP_FAILS"))
+                  throw new Error("fixture stop hook failure");
+              }
               if (part.text.includes(toastPrompt)) toastsProbe.request(bridge.input.client);
               if (part.text.includes("CLIENT_THINK"))
                 Object.assign(output.message, { variant: "high" });
