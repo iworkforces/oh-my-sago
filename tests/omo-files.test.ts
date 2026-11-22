@@ -2,33 +2,54 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { disabledOmoHooks, stoppedSince } from "../src/client/omo-files.js";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import { omoTaskTtlMs, readOmoConfig, stoppedSince } from "../src/client/omo-files.js";
+
+interface ConfigCase {
+  readonly directory: string;
+  readonly env: Readonly<Record<string, string>>;
+}
+
+const omoReads = z.object({
+  taskTtlMs: z.number(),
+  reads: z.array(
+    z.object({ disabledHooks: z.array(z.string()), taskTtlMs: z.number().nullable() }),
+  ),
+});
 
 function writeConfig(directory: string, name: string, config: string): void {
   mkdirSync(join(directory, ".omo"), { recursive: true });
   writeFileSync(join(directory, ".omo", name), config);
 }
 
-test("OmO's disabled hooks add up across its config files' opencode blocks and the profile's", () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "omsago-omo-config-")));
+function disabledHooks(directory: string, env: Readonly<Record<string, string>>): string[] {
+  return [...readOmoConfig(directory, env).disabledHooks].sort();
+}
+
+/** The user's config file and projects' across profiles, with a symlinked one OmO leaves out. */
+function nestedConfigs(root: string): { home: string; outer: string; inner: string } {
   const home = join(root, "home");
   const outer = join(root, "projects", "outer");
   const inner = join(outer, "inner");
   writeConfig(
     home,
     "omo.jsonc",
-    '\uFEFF{\n  // the user\'s\n  "[opencode]": { "disabled_hooks": ["user-hook", 1,] },\n  "disabled_hooks": ["root-hook"],\n}',
+    '\uFEFF{\n  // the user\'s\n  "[opencode]": { "disabled_hooks": ["user-hook", 1,], "background_task": { "taskTtlMs": 600000 } },\n  "disabled_hooks": ["root-hook"],\n}',
   );
   writeConfig(
     outer,
     "omo.json",
     JSON.stringify({
-      "[opencode]": { disabled_hooks: ["opencode-hook"] },
+      "[opencode]": { disabled_hooks: ["opencode-hook"], background_task: { taskTtlMs: "slow" } },
       "[codex]": { disabled_hooks: ["codex-hook"] },
       profiles: {
         work: {
           disabled_hooks: ["profile-root-hook"],
-          "[opencode]": { disabled_hooks: ["profile-opencode-hook"] },
+          "[opencode]": {
+            disabled_hooks: ["profile-opencode-hook"],
+            background_task: { taskTtlMs: 7_200_000 },
+          },
         },
         other: { "[opencode]": { disabled_hooks: ["other-hook"] } },
       },
@@ -47,23 +68,143 @@ test("OmO's disabled hooks add up across its config files' opencode blocks and t
   );
   mkdirSync(inner, { recursive: true });
   symlinkSync(join(linked, ".omo"), join(inner, ".omo"));
+  return { home, outer, inner };
+}
 
-  expect([...disabledOmoHooks(inner, { HOME: home, OMO_PROFILE: "work" })].sort()).toEqual([
-    "above-hook",
-    "opencode-hook",
-    "profile-opencode-hook",
-    "user-hook",
-  ]);
+/** Config files OmO's parser rejects though Bun's reads them, and one too far up for OmO. */
+function brokenConfigs(root: string): { home: string; deep: string } {
+  const hooks = (hook: string) => JSON.stringify({ "[opencode]": { disabled_hooks: [hook] } });
+  const home = join(root, "home");
+  const top = join(root, "top");
+  const first = join(top, "d");
+  const deep = join(first, ...Array.from({ length: 255 }, () => "d"));
+  writeConfig(home, "omo.jsonc", '{ "[opencode]": { "disabled_hooks": [\'quoted-hook\'] } }');
+  writeConfig(top, "omo.json", hooks("far-hook"));
+  writeConfig(first, "omo.json", hooks("kept-hook"));
+  writeConfig(
+    join(first, "d"),
+    "omo.jsonc",
+    '{ "[opencode]": { "disabled_hooks": ["hex-hook"] }, "size": 0x10 }',
+  );
+  writeConfig(deep, "omo.json", `${hooks("extra-hook")}}`);
+  return { home, deep };
+}
+
+/** A queue wait a later file drops, beside settings OmO drops as invalid. */
+function mixedConfigs(root: string): { home: string; project: string } {
+  const home = join(root, "home");
+  const outer = join(root, "outer");
+  const project = join(outer, "project");
+  writeConfig(
+    home,
+    "omo.json",
+    JSON.stringify({
+      "[opencode]": { disabled_hooks: ["user-hook"], background_task: { taskTtlMs: 7_200_000 } },
+    }),
+  );
+  writeConfig(
+    outer,
+    "omo.json",
+    JSON.stringify({
+      categories: 5,
+      "[opencode]": {
+        disabled_hooks: ["sibling-hook"],
+        background_task: { defaultConcurrency: 2, taskTtlMs: 1000 },
+      },
+      profiles: { work: 5 },
+    }),
+  );
+  writeConfig(
+    project,
+    "omo.json",
+    JSON.stringify({
+      "[opencode]": { disabled_hooks: "solo-hook" },
+      profiles: { work: { "[opencode]": ["listed-hook"] } },
+    }),
+  );
+  return { home, project };
+}
+
+test("OmO's disabled hooks add up across its config files' opencode blocks and the profile's", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "omsago-omo-config-")));
+  const { home, outer, inner } = nestedConfigs(root);
+
+  expect(readOmoConfig(inner, { HOME: home, OMO_PROFILE: "work" })).toEqual({
+    disabledHooks: new Set(["user-hook", "above-hook", "opencode-hook", "profile-opencode-hook"]),
+    taskTtlMs: 7_200_000,
+  });
   const otherProfile = { HOME: home, OPENCODE_CONFIG_DIR: join(root, "profiles", "other") };
-  expect([...disabledOmoHooks(inner, otherProfile)].sort()).toEqual([
+  expect(disabledHooks(inner, otherProfile)).toEqual([
     "above-hook",
     "opencode-hook",
     "other-hook",
     "user-hook",
   ]);
+  // OmO's own wait applies unless a config file sets a longer one.
+  expect(readOmoConfig(inner, otherProfile).taskTtlMs).toBe(omoTaskTtlMs);
   // OmO reads the home directory's file as the user's, and looks for no project's above it.
-  expect([...disabledOmoHooks(inner, { HOME: outer })]).toEqual(["opencode-hook"]);
+  expect(disabledHooks(inner, { HOME: outer })).toEqual(["opencode-hook"]);
 });
+
+test("OmO skips a config file its parser rejects, and looks for a project's 256 directories up", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "omsago-omo-broken-")));
+  const { home, deep } = brokenConfigs(root);
+
+  expect(disabledHooks(deep, { HOME: home })).toEqual(["kept-hook"]);
+});
+
+test("omsago reads OmO's config files as the installed OmO does", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "omsago-omo-reader-")));
+  const nested = nestedConfigs(join(root, "nested"));
+  const broken = brokenConfigs(join(root, "broken"));
+  const mixed = mixedConfigs(join(root, "mixed"));
+  const cases: ConfigCase[] = [
+    { directory: nested.inner, env: { HOME: nested.home } },
+    { directory: nested.inner, env: { HOME: nested.home, OMO_PROFILE: "work" } },
+    { directory: nested.inner, env: { HOME: nested.home, OCX_PROFILE: "work" } },
+    {
+      directory: nested.inner,
+      env: { HOME: nested.home, OPENCODE_CONFIG_DIR: join(root, "profiles", "other") },
+    },
+    { directory: nested.inner, env: { HOME: nested.outer } },
+    { directory: broken.deep, env: { HOME: broken.home } },
+    { directory: mixed.project, env: { HOME: mixed.home, OMO_PROFILE: "work" } },
+  ];
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "run",
+      fileURLToPath(new URL("./fixtures/omo-config-scenario.ts", import.meta.url)),
+    ],
+    {
+      cwd: fileURLToPath(new URL("../", import.meta.url)),
+      env: { PATH: process.env["PATH"] ?? "", HOME: root, TMPDIR: root },
+      stdin: new Blob([JSON.stringify(cases)]),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 60_000,
+    },
+  );
+  const [exitCode, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  expect(exitCode, stderr).toBe(0);
+  const { taskTtlMs: omoDefault, reads: theirs } = omoReads.parse(JSON.parse(stdout));
+  const ours = cases.map(({ directory, env }) => readOmoConfig(directory, env));
+
+  expect(ours.map((config) => [...config.disabledHooks].sort())).toEqual(
+    theirs.map((config) => config.disabledHooks),
+  );
+  expect(theirs.map((config) => config.taskTtlMs)).toContain(7_200_000);
+  // omsago may let a launch wait longer than OmO lets its task wait, never shorter.
+  const waits = ours.map((config, index) => ({
+    ours: config.taskTtlMs,
+    omo: theirs[index]?.taskTtlMs ?? omoDefault,
+  }));
+  expect(waits.filter((wait) => wait.ours < wait.omo)).toEqual([]);
+}, 60_000);
 
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "omsago-omo-marker-")));
