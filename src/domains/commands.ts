@@ -42,10 +42,23 @@ export async function registerCommands(
           });
           const argumentsText = event.prompt.text;
           const argumentsList = argumentsText.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+          let argumentsAt: number | undefined;
+          let argumentBlocks = 0;
+          let delta = 0;
           const template = definition.template.replace(
             /\$ARGUMENTS|\$(\d+)/g,
-            (match, position: string | undefined) =>
-              match === "$ARGUMENTS" ? argumentsText : (argumentsList[Number(position) - 1] ?? ""),
+            (match, position: string | undefined, offset: number) => {
+              const whole = match === "$ARGUMENTS";
+              if (whole) {
+                argumentsAt = offset + delta;
+                argumentBlocks++;
+              }
+              const replacement = whole
+                ? argumentsText
+                : (argumentsList[Number(position) - 1] ?? "");
+              delta += replacement.length - match.length;
+              return replacement;
+            },
           );
           const id = crypto.randomUUID();
           const output: { parts: Part[] } = {
@@ -80,8 +93,11 @@ export async function registerCommands(
           await applySwitch(context, event.sessionID, switching);
           await context.session.prompt({
             sessionID: event.sessionID,
-            ...promptInput(event.prompt),
-            text,
+            ...promptInput(
+              event.prompt,
+              { text: template, argumentsAt: argumentBlocks === 1 ? argumentsAt : undefined },
+              text,
+            ),
             delivery: event.delivery,
           });
         },
