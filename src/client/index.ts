@@ -51,6 +51,8 @@ export type OmoSetup = {
    * child's idle and pairs no launch, which serve only to place a notice.
    */
   readonly notices: boolean;
+  /** How long OmO may let a task it launched wait to start; OmO's 30 minutes by default. */
+  readonly taskTtlMs?: number;
 };
 
 export type ClientBridgeOptions = {
@@ -415,6 +417,7 @@ export function createClientBridge(
     observer,
     start: async (hooks, omo = { notices: true }) => {
       if (!omo.notices) holds.stop();
+      if (omo.taskTtlMs !== undefined) holds.expireLaunchesAfter(omo.taskTtlMs);
       await events.start(hooks);
     },
     stop: async () => {
