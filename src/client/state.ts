@@ -52,32 +52,52 @@ function storedOverrides(metadata: Readonly<Record<string, unknown>> | undefined
 /** The prompt overrides one primary request resolved; `undefined` when its user record had none. */
 export type Turn = { readonly overrides: PromptOverrides | undefined };
 
+type Admission = { readonly id: string; readonly at: number };
+
 /**
  * Hands each primary request the prompt overrides stored on the latest user record that existed
  * when its model was resolved. `experimental.model.resolve` records them and the same request's
  * `context` hook takes them, so no turn outlives the request that read it. Parent session hooks
  * apply them after their own legacy transformations. Also keeps the prompt each of OmO's notices
- * to a session came in, which OmO may send again.
+ * to a session came in, which OmO may send again, for `noticeMs`.
  */
 export class ClientSessionState {
   readonly #resolved = new Map<string, Turn>();
-  readonly #notices = new Map<string, Map<string, string>>();
+  readonly #notices = new Map<string, Map<string, Admission>>();
+  readonly #noticeMs: number;
+
+  /**
+   * OmO sends a notice again within minutes at most: it defers waking a busy parent for up to a
+   * minute, and dispatches a wake once more when no answer follows.
+   */
+  constructor(noticeMs: number = 10 * 60_000) {
+    this.#noticeMs = noticeMs;
+  }
 
   delete(sessionID: string): void {
     this.#resolved.delete(sessionID);
     this.#notices.delete(sessionID);
   }
 
-  /** Records the id of the prompt that brought these notices to the session. */
+  /** Records the id of the prompt that brought these notices to the session, forgetting old ones. */
   noticed(sessionID: string, notices: readonly string[], id: string): void {
-    const admitted = this.#notices.get(sessionID) ?? new Map<string, string>();
-    for (const notice of notices) admitted.set(notice, id);
+    const at = Date.now();
+    for (const [session, admitted] of this.#notices) {
+      for (const [notice, earlier] of admitted)
+        if (at - earlier.at >= this.#noticeMs) admitted.delete(notice);
+      if (admitted.size === 0) this.#notices.delete(session);
+    }
+    const admitted = this.#notices.get(sessionID) ?? new Map<string, Admission>();
+    for (const notice of notices) admitted.set(notice, { id, at });
     this.#notices.set(sessionID, admitted);
   }
 
-  /** The id of the prompt that brought this notice to the session, if any did. */
+  /** The id of the prompt that brought this notice to the session within `noticeMs`, if any. */
   noticeID(sessionID: string, notice: string): string | undefined {
-    return this.#notices.get(sessionID)?.get(notice);
+    const admitted = this.#notices.get(sessionID)?.get(notice);
+    return admitted === undefined || Date.now() - admitted.at >= this.#noticeMs
+      ? undefined
+      : admitted.id;
   }
 
   /** Reads the latest user record for a primary request and keeps its overrides for `take`. */

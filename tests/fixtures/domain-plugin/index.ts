@@ -1,3 +1,5 @@
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Hooks } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
 import type { Config } from "@opencode-ai/sdk";
@@ -288,7 +290,27 @@ export default Plugin.define({
         "bridge-no-definition": { enabled: true },
       },
     });
-    const dispose = await registerDomains(context, hooks, config);
+    // Records what of the echo and commands reached the observer, for the scenario to read.
+    const observed = (entry: Record<string, unknown>) => {
+      appendFileSync(
+        join(context.location.directory, "observed.jsonl"),
+        `${JSON.stringify(entry)}\n`,
+      );
+    };
+    const dispose = await registerDomains(context, hooks, config, {
+      toolMetadata(sessionID, metadata) {
+        if (metadata["seen"] === true) observed({ kind: "metadata", sessionID });
+      },
+      toolCall(sessionID, called, args) {
+        if (called === "bridge_echo") observed({ kind: "call", sessionID, args });
+      },
+      toolResult(sessionID, called, output) {
+        if (called === "bridge_echo") observed({ kind: "result", sessionID, output });
+      },
+      command(sessionID, name) {
+        observed({ kind: "command", sessionID, name });
+      },
+    });
     scope.defer(dispose);
     scope.defer(
       (

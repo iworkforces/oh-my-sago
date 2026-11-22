@@ -23,8 +23,8 @@ const plugin: Plugin.Plugin = Plugin.define({
     stack.defer(bridge.stop);
     const config = await bridge.input.client.config.get({ throwOnError: true });
     config.data.command = { ...discovery.commands, ...config.data.command };
-    stack.defer(await registerDomains(context, hooks, config.data));
-    stack.defer(await registerSessions(context, hooks, bridge.sessionState));
+    stack.defer(await registerDomains(context, hooks, config.data, bridge.observer));
+    stack.defer(await registerSessions(context, hooks, bridge.sessionState, bridge.observer));
     await bridge.start(hooks);
     const owned = stack.move();
     return () => owned.disposeAsync();

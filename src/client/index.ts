@@ -4,10 +4,12 @@ import type { PluginInput, WorkspaceAdapter } from "@opencode-ai/plugin";
 import { createOpencodeClient } from "@opencode-ai/sdk";
 import { createOpencodeClient as createSkillClient } from "@opencode-ai/sdk/v2";
 import { z } from "zod";
+import type { LegacyObserver } from "../domains/tools.js";
 import { type ToastEmitter, toast } from "../toast.js";
 import { currentProject, discoveryRoute } from "./discovery.js";
 import { BridgeError, errorResponse, unsupported } from "./errors.js";
 import { type LegacyEventSink, clientEvents } from "./events.js";
+import { cancelledTasks, taskTitles } from "./notices.js";
 import { body } from "./requests.js";
 import { BackgroundWaits, type IdleHoldBounds, IdleHolds, SessionRetries } from "./sessions.js";
 import { sessionRoutes } from "./session-routes.js";
@@ -23,6 +25,13 @@ export type ClientBridge = {
     };
   };
   readonly sessionState: ClientSessionState;
+  /**
+   * Sees OmO's tools and commands: the metadata that pairs a background task with its session, or
+   * names a task OmO launched without starting it or runs in a session within the call, the tasks
+   * `background_cancel` cancelled, and continuation stopping in a session. A closed bridge passes
+   * what it sees to the open one.
+   */
+  readonly observer: LegacyObserver;
   readonly start: (hooks: LegacyEventSink) => Promise<void>;
   /** Stops event delivery while the legacy client keeps answering requests. */
   readonly stop: () => Promise<void>;
@@ -43,6 +52,21 @@ export type ClientBridgeOptions = {
 
 type Route = (request: Request) => Promise<Response>;
 
+/** The ids in the metadata of an OmO tool call that starts, continues or reads a background task. */
+const backgroundTask = z.object({ sessionId: z.string(), backgroundTaskId: z.string() });
+/** The same metadata of a task OmO launched but has not started, which names no session yet. */
+const launchedTask = z.object({
+  backgroundTaskId: z.string(),
+  agent: z.string(),
+  description: z.string(),
+  category: z.string().nullish(),
+  prompt: z.string(),
+});
+/** The metadata of a task OmO's tool call runs within the call, in a session of its own. */
+const syncTask = z.object({ sync: z.literal(true), sessionId: z.string() });
+/** OmO's `skill` tool runs a command by its name, with or without the slash. */
+const skillCall = z.object({ name: z.string() });
+
 /**
  * Open bridges by directory. The host closes a plugin before its reload finishes setup, and OmO work
  * from the closed instance, such as a tool call in a turn that started before the reload, still uses
@@ -53,6 +77,12 @@ type Route = (request: Request) => Promise<Response>;
  * this one keeps sending it.
  */
 const routesKey = Symbol.for("omsago.bridge.routes.v1");
+/**
+ * Open bridges' observers of OmO's tools and commands by directory, kept like the routes. A closed
+ * instance's tool call reports its background task to the open bridge, which adopted the task's
+ * session. Every version that keeps one here gives it the methods of `LegacyObserver`.
+ */
+const observersKey = Symbol.for("omsago.bridge.observers.v1");
 /** The session loopback each directory's bridges share; see `leaseLoopback`. */
 const loopbacksKey = Symbol.for("omsago.bridge.loopbacks.v1");
 const successorPollMs = 50;
@@ -69,6 +99,16 @@ function isRoute(value: unknown): value is Route {
   return typeof value === "function";
 }
 
+function isObserver(value: unknown): value is LegacyObserver {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    ["toolMetadata", "toolCall", "toolResult", "command"].every(
+      (method) => typeof Reflect.get(value, method) === "function",
+    )
+  );
+}
+
 function sharedRegistry(key: symbol): Map<unknown, unknown> {
   const found: unknown = Reflect.get(globalThis, key);
   if (isMap(found)) return found;
@@ -77,27 +117,29 @@ function sharedRegistry(key: symbol): Map<unknown, unknown> {
   return registry;
 }
 
-function routeRegistry(): Map<unknown, unknown> {
-  return sharedRegistry(routesKey);
-}
-
-function register(directory: string, route: Route): () => void {
-  const registry = routeRegistry();
+function register(key: symbol, directory: string, entry: unknown): () => void {
+  const registry = sharedRegistry(key);
   const existing = registry.get(directory);
-  const routes = isSet(existing) ? existing : new Set<unknown>();
-  routes.add(route);
-  registry.set(directory, routes);
+  const entries = isSet(existing) ? existing : new Set<unknown>();
+  entries.add(entry);
+  registry.set(directory, entries);
   return () => {
-    routes.delete(route);
-    if (routes.size === 0 && registry.get(directory) === routes) registry.delete(directory);
+    entries.delete(entry);
+    if (entries.size === 0 && registry.get(directory) === entries) registry.delete(directory);
   };
 }
 
-function successor(directory: string, own: Route): Route | undefined {
-  const routes = routeRegistry().get(directory);
-  if (!isSet(routes)) return undefined;
-  let found: Route | undefined;
-  for (const route of routes) if (route !== own && isRoute(route)) found = route;
+/** The latest open bridge's entry in a directory's registry, other than the closed bridge's own. */
+function successor<T>(
+  key: symbol,
+  directory: string,
+  own: T,
+  isEntry: (value: unknown) => value is T,
+): T | undefined {
+  const entries = sharedRegistry(key).get(directory);
+  if (!isSet(entries)) return undefined;
+  let found: T | undefined;
+  for (const entry of entries) if (entry !== own && isEntry(entry)) found = entry;
   return found;
 }
 
@@ -252,7 +294,7 @@ export function createClientBridge(
   const handOff = async (request: Request): Promise<Response> => {
     const deadline = Date.now() + successorMs;
     for (;;) {
-      const next = successor(directory, forward);
+      const next = successor(routesKey, directory, forward, isRoute);
       if (next !== undefined) return await next(request);
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new BridgeError(503, "The client bridge is closed");
@@ -262,7 +304,58 @@ export function createClientBridge(
   // The caller stops waiting while the route runs on; only POST /session/:id/abort interrupts.
   const forward: Route = (request) =>
     closed ? handOff(request) : raceAbort(request.signal, route(request));
-  const unregister = register(directory, forward);
+  const unregister = register(routesKey, directory, forward);
+  const observed: LegacyObserver = {
+    toolMetadata(sessionID, metadata) {
+      const task = backgroundTask.safeParse(metadata);
+      if (task.success) {
+        holds.link(task.data.sessionId, task.data.backgroundTaskId);
+        return;
+      }
+      const sync = syncTask.safeParse(metadata);
+      if (sync.success) {
+        holds.synchronous(sync.data.sessionId);
+        return;
+      }
+      const launch = launchedTask.safeParse(metadata);
+      if (!launch.success) return;
+      const { backgroundTaskId, agent, description, category, prompt } = launch.data;
+      holds.launched(
+        sessionID,
+        backgroundTaskId,
+        taskTitles(agent, description, category ?? undefined),
+        prompt,
+      );
+    },
+    toolCall(sessionID, tool, args) {
+      const skill = tool === "skill" ? skillCall.safeParse(args) : undefined;
+      if (skill?.success === true) observed.command(sessionID, skill.data.name.replace(/^\//, ""));
+    },
+    toolResult(_sessionID, tool, output) {
+      if (tool === "background_cancel") holds.cancelled(cancelledTasks(output));
+    },
+    command(sessionID, name) {
+      // OmO cancels the session's background tasks, and its children's, without a notice.
+      if (name.toLowerCase() === "stop-continuation") holds.stopped(sessionID);
+    },
+  };
+  const live = (): LegacyObserver | undefined =>
+    closed ? successor(observersKey, directory, observer, isObserver) : observed;
+  const observer: LegacyObserver = {
+    toolMetadata(sessionID, metadata) {
+      live()?.toolMetadata(sessionID, metadata);
+    },
+    toolCall(sessionID, tool, args) {
+      live()?.toolCall(sessionID, tool, args);
+    },
+    toolResult(sessionID, tool, output) {
+      live()?.toolResult(sessionID, tool, output);
+    },
+    command(sessionID, name) {
+      live()?.command(sessionID, name);
+    },
+  };
+  const unobserve = register(observersKey, directory, observer);
   const transport = async (
     input: string | Request | URL,
     init?: RequestInit,
@@ -307,6 +400,7 @@ export function createClientBridge(
   return {
     input,
     sessionState,
+    observer,
     start: (hooks: LegacyEventSink) => events.start(hooks),
     stop: async () => {
       await events.stop();
@@ -317,6 +411,7 @@ export function createClientBridge(
     close: async () => {
       closed = true;
       unregister();
+      unobserve();
       await loopback.release(successorMs);
       await events.stop();
       retries.stop();

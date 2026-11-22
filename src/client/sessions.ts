@@ -3,7 +3,15 @@ import type { SessionInfo } from "@opencode/client";
 import type { SessionIdle } from "@opencode/plugin/promise/session";
 import type { Session, SessionStatus } from "@opencode-ai/sdk";
 import { SessionStatusKind } from "../enums.js";
-import { concerns, isLastNotice, isNotice } from "./notices.js";
+import {
+  concerns,
+  finishedTasks,
+  isLastNotice,
+  isNotice,
+  retrySessions,
+  startsTask,
+  taskPrompt,
+} from "./notices.js";
 
 export function legacySession(session: SessionInfo, version: string): Session {
   return {
@@ -85,21 +93,60 @@ export class BackgroundWaits {
 export interface IdleHoldBounds {
   /** From the child's idle until OmO claims its task by aborting the session. */
   readonly claimMs: number;
-  /** From that claim until OmO's notice reaches the parent, which reports idle that long for it. */
+  /**
+   * From that claim, or OmO's latest notice to the parent, until OmO's notice reaches the parent,
+   * which reports idle that long for it. OmO holds a parent's prompts for 2 seconds after each one
+   * it sends and tries a held notice again 2 seconds later, so a notice can trail the one before it
+   * by over 4 seconds.
+   */
   readonly notifyMs: number;
   /**
    * How long after a child's creation OmO ignores its idle, reading it again only then (OmO's
    * `MIN_IDLE_TIME_MS`); a younger child's claim bound runs from that point.
    */
   readonly minTaskMs: number;
+  /**
+   * How long a task OmO launched without starting it may wait for its session (OmO's
+   * `TASK_TTL_MS`), after which OmO fails the task instead of starting it.
+   */
+  readonly launchMs: number;
 }
 
-const defaultIdleHoldBounds: IdleHoldBounds = { claimMs: 1_000, notifyMs: 3_000, minTaskMs: 5_000 };
+const defaultIdleHoldBounds: IdleHoldBounds = {
+  claimMs: 1_000,
+  notifyMs: 6_000,
+  minTaskMs: 5_000,
+  launchMs: 30 * 60_000,
+};
 
 interface Adoption {
   readonly parentID: string;
   readonly created: number;
   readonly title: string | undefined;
+}
+
+/** A background task OmO launched but did not start, with the titles OmO may give its session. */
+interface Launch {
+  readonly taskID: string;
+  readonly titles: readonly string[];
+  /** The task's prompt, as `taskPrompt` gives it, which starts the first prompt of its session. */
+  readonly prompt: string;
+  /** Where the launch falls in the order the bridge learned of launches. */
+  readonly order: number;
+  /** When the bridge learned of the launch, or a child that took it gave it back. */
+  readonly recorded: number;
+}
+
+/** A launch a child took, and where that falls in the order children took launches. */
+interface Assignment {
+  readonly launch: Launch;
+  readonly order: number;
+}
+
+/** A parent awaiting OmO's notice of the children OmO claimed. */
+interface NoticeWait {
+  readonly owed: Set<string>;
+  timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 interface Hold extends Adoption {
@@ -116,19 +163,32 @@ interface Hold extends Adoption {
  * a minute. So when a child OmO created goes idle under an idle parent, its idle reaches OmO while
  * the turn waits: OmO completes the task by aborting the child, which claims the hold, and prompts
  * the parent, which releases it. The parent then wakes to OmO's notice with OpenCode's report
- * behind it. A busy root parent of a child OmO aborts reports idle until OmO's last notice reaches
- * it, which OpenCode then steers into the running turn. Each wait is bounded, after which the turn
- * ends, or the parent reports busy, as usual. Shared by one bridge's event loop, which holds and
- * announces the idle, and its routes.
+ * behind it. A busy root parent of a child OmO aborts reports idle until OmO's notices name every
+ * child it aborted, or its last notice arrives, and OpenCode steers each notice into the running
+ * turn. Each wait is bounded, after which the turn ends, or the parent reports busy, as usual.
+ * Shared by one bridge's event loop, which holds and announces the idle, and its routes.
  */
 export class IdleHolds {
   readonly #bounds: IdleHoldBounds;
   readonly #adopted = new Map<string, Adoption>();
+  /** The background tasks OmO reported an adopted child runs, which its notices name by id. */
+  readonly #tasks = new Map<string, Set<string>>();
+  /** The tasks OmO launched from a session but could not start yet, oldest first. */
+  readonly #launches = new Map<string, Launch[]>();
+  /** The launch each adopted child took, until OmO reports the task the child runs. */
+  readonly #assigned = new Map<string, Assignment>();
+  /**
+   * Each started adopted child's first prompt, as `taskPrompt` gives it, in the order children
+   * started; `undefined` once the child can take no launch, as OmO reported its task or it runs a
+   * task in its parent's tool call.
+   */
+  readonly #firstPrompts = new Map<string, string | undefined>();
+  #order = 0;
   readonly #holds = new Map<string, Hold>();
   /** Sessions whose idle the event loop announced before their turn ended. */
   readonly #announced = new Set<string>();
-  /** Parents awaiting OmO's notice, by the timer that ends the wait. */
-  readonly #notices = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Parents awaiting OmO's notice. */
+  readonly #notices = new Map<string, NoticeWait>();
   #stopped = false;
 
   constructor(bounds: Partial<IdleHoldBounds> = {}) {
@@ -141,6 +201,60 @@ export class IdleHolds {
   }
   parentOf(sessionID: string): string | undefined {
     return this.#adopted.get(sessionID)?.parentID;
+  }
+  /**
+   * Records that an adopted child runs OmO's background task, as OmO reported. A launch the child
+   * took for another task goes back with the launches its parent's children took after it, each of
+   * which the child before it may have started.
+   */
+  link(sessionID: string, taskID: string): void {
+    const parentID = this.#adopted.get(sessionID)?.parentID;
+    if (parentID === undefined) return;
+    if (this.#assigned.get(sessionID)?.launch.taskID === taskID) this.#assigned.delete(sessionID);
+    else this.#giveBack(sessionID);
+    this.#tasks.set(sessionID, (this.#tasks.get(sessionID) ?? new Set<string>()).add(taskID));
+    this.#firstPrompts.set(sessionID, undefined);
+    this.#forgetLaunch(parentID, taskID);
+    this.#pair(parentID);
+  }
+  /** Records a task OmO launched from a session without starting it, for the child it starts. */
+  launched(parentID: string, taskID: string, titles: readonly string[], prompt: string): void {
+    if (this.#stopped || [...this.#tasks.values()].some((tasks) => tasks.has(taskID))) return;
+    const launches = this.#queue(parentID);
+    if (!launches.some((launch) => launch.taskID === taskID))
+      launches.push({
+        taskID,
+        titles,
+        prompt: taskPrompt(prompt),
+        order: this.#next(),
+        recorded: Date.now(),
+      });
+    this.#store(parentID, launches);
+    this.#pair(parentID);
+  }
+  /** Records that an adopted child runs a task in its parent's tool call, which OmO never queues. */
+  synchronous(sessionID: string): void {
+    const parentID = this.#adopted.get(sessionID)?.parentID;
+    if (parentID === undefined) return;
+    this.#giveBack(sessionID);
+    this.#firstPrompts.set(sessionID, undefined);
+    this.#pair(parentID);
+  }
+  /** Drops the launches of tasks OmO cancelled, which it does without a notice. */
+  cancelled(taskIDs: readonly string[]): void {
+    for (const parentID of [...this.#launches.keys()])
+      for (const taskID of taskIDs) this.#forgetLaunch(parentID, taskID);
+  }
+  /**
+   * Drops the launches of a session and its adopted descendants, whose tasks OmO cancels without a
+   * notice as continuation stops in the session.
+   */
+  stopped(sessionID: string): void {
+    const sessions = [sessionID];
+    for (const stopped of sessions)
+      for (const [childID, { parentID }] of this.#adopted)
+        if (parentID === stopped && !sessions.includes(childID)) sessions.push(childID);
+    for (const stopped of sessions) this.#launches.delete(stopped);
   }
   /** Holds an adopted child's turn until a release or the claim bound; never rejects. */
   park(sessionID: string): Promise<void> {
@@ -185,15 +299,13 @@ export class IdleHolds {
     }
     return true;
   }
-  /** Reports the parent idle until OmO's notice reaches it or the notice bound passes. */
-  notice(parentID: string): void {
+  /** Reports the parent idle until OmO's notice of this child reaches it, within the bound. */
+  notice(parentID: string, childID: string): void {
     if (this.#stopped) return;
-    clearTimeout(this.#notices.get(parentID));
-    const timer = setTimeout(() => {
-      this.#notices.delete(parentID);
-    }, this.#bounds.notifyMs);
-    timer.unref();
-    this.#notices.set(parentID, timer);
+    const wait = this.#notices.get(parentID) ?? { owed: new Set<string>(), timer: undefined };
+    wait.owed.add(childID);
+    this.#notices.set(parentID, wait);
+    this.#awaitNotice(parentID, wait);
   }
   /** Whether a prompt to the session releases a child whose report then wakes the session. */
   reports(sessionID: string, text: string): boolean {
@@ -202,15 +314,33 @@ export class IdleHolds {
   /**
    * Releases the hold of a session a prompt reached, whose turn runs on with the prompt. OmO's
    * background notice to a parent also releases the children OmO claimed whose task it names, and
-   * OmO's last notice, sent once none of the parent's tasks still runs, ends the parent's notice
-   * wait. Any other prompt leaves both for a later notice, so a child OmO claimed while it notified
-   * the parent of a sibling still reports after its own notice.
+   * ends the parent's wait for them, or for all once OmO's last notice says none of the parent's
+   * tasks still runs. OmO sends a parent its notices in turn, each held back by the one before, so
+   * a notice restarts the bounds of the claimed children and the wait it leaves. Any other prompt
+   * leaves both, so a child OmO claimed while it notified the parent of a sibling still reports
+   * after its own notice. A notice drops the launches of the tasks it names as finished. An adopted
+   * child's first prompt is the prompt of the task OmO started in it, which pairs it with a launch.
    */
   prompted(sessionID: string, text: string): void {
-    for (const childID of this.#notified(sessionID, text)) this.release(childID);
-    if (isLastNotice(text)) {
-      clearTimeout(this.#notices.get(sessionID));
-      this.#notices.delete(sessionID);
+    const parentID = this.#adopted.get(sessionID)?.parentID;
+    if (parentID !== undefined && !this.#firstPrompts.has(sessionID)) {
+      this.#firstPrompts.set(sessionID, taskPrompt(text));
+      this.#pair(parentID);
+    }
+    for (const retry of retrySessions(text)) this.link(retry.sessionID, retry.taskID);
+    if (isNotice(text)) {
+      for (const taskID of finishedTasks(text)) this.#forgetLaunch(sessionID, taskID);
+      for (const childID of this.#notified(sessionID, text)) this.release(childID);
+      for (const [childID, hold] of this.#holds)
+        if (hold.parentID === sessionID && hold.claimed)
+          this.#wait(childID, hold, this.#bounds.notifyMs);
+      const wait = this.#notices.get(sessionID);
+      if (wait !== undefined) {
+        for (const childID of wait.owed)
+          if (this.#concerns(childID, text)) wait.owed.delete(childID);
+        if (isLastNotice(text) || wait.owed.size === 0) this.#endWait(sessionID);
+        else this.#awaitNotice(sessionID, wait);
+      }
     }
     this.release(sessionID);
   }
@@ -239,17 +369,26 @@ export class IdleHolds {
     this.release(sessionID);
     this.#announced.delete(sessionID);
     this.#adopted.delete(sessionID);
-    clearTimeout(this.#notices.get(sessionID));
-    this.#notices.delete(sessionID);
+    this.#tasks.delete(sessionID);
+    this.#assigned.delete(sessionID);
+    this.#firstPrompts.delete(sessionID);
+    this.#launches.delete(sessionID);
+    this.#endWait(sessionID);
+    for (const [parentID, wait] of this.#notices)
+      if (wait.owed.delete(sessionID) && wait.owed.size === 0) this.#endWait(parentID);
   }
   /** Releases every hold and notice and ignores later ones, since no event loop announces them. */
   stop(): void {
     this.#stopped = true;
     for (const sessionID of [...this.#holds.keys()]) this.release(sessionID);
-    for (const timer of this.#notices.values()) clearTimeout(timer);
+    for (const wait of this.#notices.values()) clearTimeout(wait.timer);
     this.#notices.clear();
     this.#announced.clear();
     this.#adopted.clear();
+    this.#tasks.clear();
+    this.#launches.clear();
+    this.#assigned.clear();
+    this.#firstPrompts.clear();
   }
   /**
    * A held session has finished its work, and a parent awaiting OmO's notice must look idle to
@@ -264,8 +403,98 @@ export class IdleHolds {
   #notified(parentID: string, text: string): string[] {
     if (!isNotice(text)) return [];
     return [...this.#holds].flatMap(([childID, hold]) =>
-      hold.parentID === parentID && hold.claimed && concerns(text, hold.title) ? [childID] : [],
+      hold.parentID === parentID && hold.claimed && this.#concerns(childID, text) ? [childID] : [],
     );
+  }
+  /** Whether OmO's notice concerns an adopted child, which runs no task OmO reported others run. */
+  #concerns(childID: string, text: string): boolean {
+    const tasks = this.#tasks.get(childID);
+    const others = new Set(
+      tasks === undefined ? [...this.#tasks.values()].flatMap((linked) => [...linked]) : [],
+    );
+    return concerns(text, this.#adopted.get(childID)?.title, tasks, others);
+  }
+  /**
+   * Gives each started child of a parent that runs no known task the oldest launch titled as the
+   * child whose prompt the child started with. OmO starts a parent's tasks that share an agent,
+   * category and model in launch order, so of launches alike in both, a child started the oldest.
+   */
+  #pair(parentID: string): void {
+    const launches = this.#queue(parentID);
+    for (const [childID, first] of this.#firstPrompts) {
+      const adoption = this.#adopted.get(childID);
+      if (
+        first === undefined ||
+        adoption?.parentID !== parentID ||
+        adoption.title === undefined ||
+        this.#tasks.has(childID)
+      )
+        continue;
+      const { title } = adoption;
+      const index = launches.findIndex(
+        (launch) => launch.titles.includes(title) && startsTask(first, launch.prompt),
+      );
+      const [launch] = index < 0 ? [] : launches.splice(index, 1);
+      if (launch === undefined) continue;
+      this.#tasks.set(childID, new Set([launch.taskID]));
+      this.#assigned.set(childID, { launch, order: this.#next() });
+    }
+    this.#store(parentID, launches);
+  }
+  /**
+   * Returns the launch a child took, with those its parent's children took after it, to the queue.
+   * Their sessions had started, so OmO no longer fails their tasks for waiting, and each such launch
+   * waits again from now.
+   */
+  #giveBack(sessionID: string): void {
+    const assignment = this.#assigned.get(sessionID);
+    const parentID = this.#adopted.get(sessionID)?.parentID;
+    if (assignment === undefined || parentID === undefined) return;
+    const recorded = Date.now();
+    const returned: Launch[] = [];
+    for (const [childID, taken] of this.#assigned) {
+      if (this.#adopted.get(childID)?.parentID !== parentID || taken.order < assignment.order)
+        continue;
+      this.#assigned.delete(childID);
+      const tasks = this.#tasks.get(childID);
+      tasks?.delete(taken.launch.taskID);
+      if (tasks?.size === 0) this.#tasks.delete(childID);
+      returned.push({ ...taken.launch, recorded });
+    }
+    this.#store(
+      parentID,
+      [...this.#queue(parentID), ...returned].sort((one, other) => one.order - other.order),
+    );
+  }
+  /** A parent's launches OmO may still start, oldest first. */
+  #queue(parentID: string): Launch[] {
+    const expired = Date.now() - this.#bounds.launchMs;
+    return (this.#launches.get(parentID) ?? []).filter((launch) => launch.recorded > expired);
+  }
+  #store(parentID: string, launches: Launch[]): void {
+    if (launches.length === 0) this.#launches.delete(parentID);
+    else this.#launches.set(parentID, launches);
+  }
+  #forgetLaunch(parentID: string, taskID: string): void {
+    this.#store(
+      parentID,
+      this.#queue(parentID).filter((launch) => launch.taskID !== taskID),
+    );
+  }
+  #next(): number {
+    this.#order += 1;
+    return this.#order;
+  }
+  #awaitNotice(parentID: string, wait: NoticeWait): void {
+    clearTimeout(wait.timer);
+    wait.timer = setTimeout(() => {
+      if (this.#notices.get(parentID) === wait) this.#notices.delete(parentID);
+    }, this.#bounds.notifyMs);
+    wait.timer.unref();
+  }
+  #endWait(parentID: string): void {
+    clearTimeout(this.#notices.get(parentID)?.timer);
+    this.#notices.delete(parentID);
   }
   /** OmO reads an idle no sooner than `minTaskMs` after creating the child, then claims it. */
   #awaitClaim(sessionID: string, hold: Hold): void {
