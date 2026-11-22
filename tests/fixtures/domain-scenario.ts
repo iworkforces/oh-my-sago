@@ -12,7 +12,7 @@ import {
 import { cliHost } from "./cli-host.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
-await using host = await cliHost(directory);
+await using host = await cliHost(directory, undefined, { experimental: { todo: true } });
 await host.request("/api/model");
 const agents = z.object({
   data: z.array(
@@ -200,6 +200,18 @@ assert.equal(degraded.metadata["title"], "probe result");
 assert.equal(degraded.metadata["cycle"], undefined);
 assert.equal(degraded.metadata["big"], undefined);
 
+// A todowrite call completes, so the host shows its list, while its legacy after-hook still runs.
+const todo = await session(PermissionEffect.Allow, "todowrite");
+await host.request(`/api/session/${todo.id}/prompt`, { text: "Write the todos." });
+await host.request(`/api/session/${todo.id}/command`, { name: "fixture-wait", text: "" });
+const written = records
+  .parse(await host.request(`/api/session/${todo.id}/context`))
+  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+  .find((entry) => entry.type === PartKind.Tool);
+assert.equal(written?.state?.status, ToolStateStatus.Completed, JSON.stringify(written));
+assert.equal(JSON.stringify(written.state.content).includes(" after"), false);
+await host.request(`/api/session/${todo.id}/command`, { name: "fixture-release-todo", text: "" });
+
 const shelled = await session(PermissionEffect.Allow);
 await host.request(`/api/session/${shelled.id}/shell`, {
   command: 'printf %s "${OMSAGO_FIXTURE_ENV:-native}"',
@@ -355,6 +367,7 @@ console.log(
     commands: "passed",
     rejectedCommands: "passed",
     hookFailures: "passed",
+    todoHooks: "passed",
     metadataFallback: "passed",
     globalPermissions: "passed",
     toolDenials: "passed",

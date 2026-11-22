@@ -28,6 +28,8 @@ const nativeServer = "bridge-native";
 /** Probe modes whose permission request reached the legacy `permission.ask` hook. */
 const probed = new Set<string>();
 const probeArgs = z.object({ mode: z.string() });
+/** Holds a `todowrite` call's legacy after-hook until the scenario has seen the call complete. */
+const todoAfter = { release: Promise.withResolvers<void>(), done: Promise.withResolvers<void>() };
 
 const hooks: Hooks = {
   tool: {
@@ -96,6 +98,11 @@ const hooks: Hooks = {
   },
   async "tool.execute.after"(event, output) {
     if (event.tool === "bridge_echo") output.output += " after";
+    if (event.tool === "todowrite") {
+      output.output += " after";
+      await todoAfter.release.promise;
+      todoAfter.done.resolve();
+    }
     if (event.tool === "bridge_probe" && probeArgs.parse(event.args).mode === "throw-after") {
       output.output += " mutated";
       output.metadata = { mutated: true };
@@ -154,6 +161,19 @@ const provider = scriptedProvider(async (request) => {
           toolCallId: `probe-${mode}`,
           toolName: "bridge_probe",
           input: JSON.stringify({ mode }),
+        },
+      ],
+      finishReason: { unified: "tool-calls", raw: "tool_calls" },
+    };
+  if (asked(request, "Write the todos."))
+    return {
+      ...answer(""),
+      content: [
+        {
+          type: ContentKind.ToolCall,
+          toolCallId: "todowrite-1",
+          toolName: "todowrite",
+          input: JSON.stringify({ todos: [{ content: "fixture todo", status: "pending" }] }),
         },
       ],
       finishReason: { unified: "tool-calls", raw: "tool_calls" },
@@ -327,6 +347,13 @@ export default Plugin.define({
                 { sessionID: event.sessionID },
                 { signal: AbortSignal.timeout(10_000) },
               );
+            },
+          });
+          editor.add({
+            name: "fixture-release-todo",
+            async execute() {
+              todoAfter.release.resolve();
+              await todoAfter.done.promise;
             },
           });
           editor.add({

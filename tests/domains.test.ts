@@ -11,6 +11,7 @@ test("native domains execute legacy tools, hooks, commands and permission rules"
     commands: "passed",
     rejectedCommands: "passed",
     hookFailures: "passed",
+    todoHooks: "passed",
     metadataFallback: "passed",
     globalPermissions: "passed",
     toolDenials: "passed",
