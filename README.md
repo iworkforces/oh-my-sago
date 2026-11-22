@@ -89,8 +89,8 @@ with OpenCode v2; the bridge does not implement another authentication system.
   start (30 minutes, or longer when OmO's config sets
   `background_task.taskTtlMs` higher) and OmO has checked its queue since. OmO
   checks only while one of its background tasks runs, so omsago counts a check
-  once a child running such a task has run for 30 seconds past the end of that
-  wait. A child known only by its title never
+  once the child OmO started for such a task has run for 30 seconds past the
+  end of that wait, in its first execution and before OmO completed the task. A child known only by its title never
   goes with a task OmO reported for another
   child, and one titled without a description goes with any other task's
   notice. A tool call still running when the plugin reloads reports to the
