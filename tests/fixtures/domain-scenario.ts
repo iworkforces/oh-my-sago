@@ -139,11 +139,27 @@ assert.equal(result?.type, PartKind.Tool);
 assert.equal(result.state?.status, ToolStateStatus.Completed);
 assert.deepEqual(result.state.content, [{ type: PartKind.Text, text: "hello before after" }]);
 assert.equal(result.state.metadata?.["owner"], "legacy");
-const observed = (await Bun.file(join(directory, "tool-metadata.jsonl")).text())
-  .trim()
-  .split("\n")
-  .map((line) => z.object({ sessionID: z.string() }).parse(JSON.parse(line)).sessionID);
-assert.ok(observed.includes(allowed.id), JSON.stringify(observed));
+const observation = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("metadata"), sessionID: z.string() }),
+  z.object({ kind: z.literal("call"), sessionID: z.string(), args: z.json() }),
+  z.object({ kind: z.literal("result"), sessionID: z.string(), output: z.string() }),
+  z.object({ kind: z.literal("command"), sessionID: z.string(), name: z.string() }),
+]);
+const observed = async () =>
+  (await Bun.file(join(directory, "observed.jsonl")).text())
+    .trim()
+    .split("\n")
+    .map((line) => observation.parse(JSON.parse(line)));
+// The observer sees the echo's call with the arguments the legacy hook left it, its progress, and
+// its output before the legacy hook changed it.
+assert.deepEqual(
+  (await observed()).filter((entry) => entry.sessionID === allowed.id),
+  [
+    { kind: "call", sessionID: allowed.id, args: { message: "hello before" } },
+    { kind: "metadata", sessionID: allowed.id },
+    { kind: "result", sessionID: allowed.id, output: "hello before" },
+  ],
+);
 
 const denied = await session(PermissionEffect.Deny);
 await host.request(`/api/session/${denied.id}/prompt`, { text: "Attempt the denied tool." });
@@ -280,6 +296,10 @@ assert.ok(
     (message) =>
       message.type === RecordType.User && message.text === "Argument: example command hook",
   ),
+);
+assert.deepEqual(
+  (await observed()).filter((entry) => entry.kind === "command"),
+  [{ kind: "command", sessionID: command.id, name: "bridge-command" }],
 );
 
 // A command whose agent or model is rejected changes nothing and sends no prompt.

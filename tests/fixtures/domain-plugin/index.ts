@@ -290,13 +290,26 @@ export default Plugin.define({
         "bridge-no-definition": { enabled: true },
       },
     });
-    // Records the sessions whose echo progress reached the observer, for the scenario to read.
-    const dispose = await registerDomains(context, hooks, config, (sessionID, metadata) => {
-      if (metadata["seen"] === true)
-        appendFileSync(
-          join(context.location.directory, "tool-metadata.jsonl"),
-          `${JSON.stringify({ sessionID })}\n`,
-        );
+    // Records what of the echo and commands reached the observer, for the scenario to read.
+    const observed = (entry: Record<string, unknown>) => {
+      appendFileSync(
+        join(context.location.directory, "observed.jsonl"),
+        `${JSON.stringify(entry)}\n`,
+      );
+    };
+    const dispose = await registerDomains(context, hooks, config, {
+      toolMetadata(sessionID, metadata) {
+        if (metadata["seen"] === true) observed({ kind: "metadata", sessionID });
+      },
+      toolCall(sessionID, called, args) {
+        if (called === "bridge_echo") observed({ kind: "call", sessionID, args });
+      },
+      toolResult(sessionID, called, output) {
+        if (called === "bridge_echo") observed({ kind: "result", sessionID, output });
+      },
+      command(sessionID, name) {
+        observed({ kind: "command", sessionID, name });
+      },
     });
     scope.defer(dispose);
     scope.defer(

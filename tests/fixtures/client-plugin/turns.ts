@@ -890,7 +890,7 @@ export async function verifyTurns(
   const sibling = await family("[quick] sibling task (@explore subagent)");
   const retired = createClientBridge(context, { emit: () => Promise.resolve() });
   await retired.close();
-  retired.toolMetadata(sibling.parent, {
+  retired.observer.toolMetadata(sibling.parent, {
     sessionId: sibling.child,
     backgroundTaskId: "bg_sibling",
   });
@@ -913,13 +913,14 @@ export async function verifyTurns(
   await log.until(idleOf(sibling.parent), "the parent's turn on its child's notice", siblingTurn);
   assert.equal((await reports(sibling)).length, 1);
 
-  // A task OmO launched without starting it runs in the child OmO later titles for it.
+  // A task OmO launched without starting it runs in the child OmO later titles and prompts for it.
   const launcher = await create();
-  bridge.toolMetadata(launcher.id, {
+  bridge.observer.toolMetadata(launcher.id, {
     backgroundTaskId: "bg_launched",
     agent: "explore",
     category: "quick",
     description: "launched task",
+    prompt: "CLIENT_IDLE_HOLD",
   });
   const launchedChild = await client.session.create({
     body: { parentID: launcher.id, title: "[quick] launched task (@explore subagent)" },
@@ -944,6 +945,73 @@ export async function verifyTurns(
   });
   await log.until(idleOf(launched.parent), "the parent's turn on its notice", launchedTurn);
   assert.equal((await reports(launched)).length, 1);
+
+  // A task OmO cancelled without a notice, through `background_cancel` or as the continuation of
+  // its session stops by command, skill or prompt, leaves no launch to a later child with its title
+  // and prompt, nor does a child that runs a task within its parent's tool call take one. Such a
+  // child goes by its description.
+  const forgets: ((parentID: string, childID: string, taskID: string) => Promise<void> | void)[] = [
+    (parentID, _childID, taskID) => {
+      bridge.observer.toolResult(
+        parentID,
+        "background_cancel",
+        `Pending task cancelled successfully\n\nTask ID: ${taskID}\nDescription: forgotten task\nStatus: pending`,
+      );
+    },
+    (parentID, _childID, taskID) => {
+      bridge.observer.toolResult(
+        parentID,
+        "background_cancel",
+        `Cancelled 1 background task(s):\n\n| Task ID | Description | Status | Session ID |\n|---------|-------------|--------|------------|\n| \`${taskID}\` | forgotten task | pending | (not started) |\n`,
+      );
+    },
+    (parentID) => {
+      bridge.observer.command(parentID, "stop-continuation");
+    },
+    (parentID) => {
+      bridge.observer.toolCall(parentID, "skill", { name: "/stop-continuation" });
+    },
+    async (parentID) => {
+      const halting = log.mark();
+      await context.session.prompt({ sessionID: parentID, text: "/stop-continuation" });
+      await log.until(idleOf(parentID), "a parent's turn that stops continuation", halting);
+    },
+    (parentID, childID) => {
+      bridge.observer.toolMetadata(parentID, { sync: true, sessionId: childID, taskId: childID });
+    },
+  ];
+  await Promise.all(
+    forgets.map(async (forget, index) => {
+      const taskID = `bg_forgotten_${index}`;
+      const parent = await create();
+      bridge.observer.toolMetadata(parent.id, {
+        backgroundTaskId: taskID,
+        agent: "explore",
+        category: "quick",
+        description: "forgotten task",
+        prompt: "CLIENT_IDLE_HOLD",
+      });
+      const created = await client.session.create({
+        body: { parentID: parent.id, title: "[quick] forgotten task (@explore subagent)" },
+      });
+      assert.ok(created.data, JSON.stringify(created.error));
+      const forgotten = { parent: parent.id, child: created.data.id };
+      await forget(forgotten.parent, forgotten.child, taskID);
+      const twinTurn = log.mark();
+      await client.session.promptAsync({
+        path: { id: forgotten.child },
+        body: { parts: text("CLIENT_IDLE_HOLD") },
+      });
+      await log.until(idleOf(forgotten.child), "a held idle without a launch", twinTurn);
+      assert.equal((await client.session.abort({ path: { id: forgotten.child } })).data, false);
+      await client.session.promptAsync({
+        path: { id: forgotten.parent },
+        body: { noReply: true, parts: text(progress("forgotten task", `bg_twin_${index}`)) },
+      });
+      await log.until(idleOf(forgotten.parent), "the parent's turn on a twin's notice", twinTurn);
+      assert.equal((await reports(forgotten)).length, 1, taskID);
+    }),
+  );
 
   // Without OmO's claim or notice, a held turn ends at its bound.
   const bounded = new IdleHolds({ claimMs: 1, notifyMs: 1, minTaskMs: 0 });
@@ -1032,64 +1100,137 @@ export async function verifyTurns(
   assert.deepEqual(heldTwins(), []);
   await Promise.all(parkedTwins);
 
-  // OmO starts a parent's launched tasks of one agent and category in order, so a child titled for
-  // them runs the oldest. A retry session gives back a launch it took, and a finished task's
-  // launch goes to no child, nor does one OmO cancelled without a notice once its last notice says
-  // none of the parent's tasks is pending.
+  // OmO starts a parent's tasks that share an agent, category and model in launch order, each with
+  // its prompt, so a child takes the oldest launch titled as it whose prompt it started with, which
+  // OmO may add to, as for a planning agent. A finished task's launch goes to no child, and OmO's
+  // last notice keeps the launches it does not name, which OmO may have made since it built it.
   const launches = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0 });
   const launchTitle = "[quick] queued task (@explore subagent)";
-  for (const id of ["bg_q1", "bg_q2", "bg_q3", "bg_cancelled"])
-    launches.launched("parent", id, taskTitles("explore", "queued task", "quick"));
-  launches.launched("parent", "bg_generated", taskTitles("explore", "Look into it", undefined));
+  const queuedTitles = taskTitles("explore", "queued task", "quick");
+  const initiated = (taskText: string) => `${taskText}\n<!-- OMO_INTERNAL_INITIATOR -->`;
+  launches.launched("parent", "bg_alpha", queuedTitles, "Find alpha.  ");
+  launches.launched("parent", "bg_beta", queuedTitles, "Find beta.");
+  launches.launched("parent", "bg_done", queuedTitles, "Find beta.");
+  launches.launched(
+    "parent",
+    "bg_generated",
+    taskTitles("explore", "Look into it", undefined),
+    "Look into it.",
+  );
   launches.prompted(
     "parent",
-    "<system-reminder>\n[BACKGROUND TASK CANCELLED]\n**ID:** `bg_cancelled`\n**Description:** queued task\n\n**4 tasks still in progress.**\n</system-reminder>",
+    "<system-reminder>\n[BACKGROUND TASK CANCELLED]\n**ID:** `bg_done`\n**Description:** queued task\n\n**3 tasks still in progress.**\n</system-reminder>",
   );
-  const queuedTitles = {
-    firstQueued: launchTitle,
-    secondQueued: launchTitle,
-    retrySession: launchTitle,
-    thirdQueued: launchTitle,
-    generated: "explore background task (@explore subagent)",
-  };
-  for (const [id, title] of Object.entries(queuedTitles)) launches.adopt(id, "parent", title);
   launches.prompted(
     "parent",
-    "<system-reminder>\n[BACKGROUND TASK RETRY SESSION READY]\n**ID:** `bg_retried`\n**Description:** queued task\n**Retry attempt:** 2\n**Retry session:** `retrySession`\n</system-reminder>",
+    "<system-reminder>\n[BACKGROUND TASK COMPLETED]\n[ALL BACKGROUND TASKS COMPLETE]\n\n**Completed:**\n- `bg_old`: queued task\n</system-reminder>",
   );
-  launches.adopt("lateQueued", "parent", launchTitle);
-  const launchedIDs = [...Object.keys(queuedTitles), "lateQueued"];
-  const parkedLaunches = launchedIDs.map((id) => {
+  const firstPrompts = {
+    beta: [launchTitle, "Find beta."],
+    alpha: [launchTitle, "Find alpha.  \n\nAdditional requirements for this planning request:"],
+    lateBeta: [launchTitle, "Find beta."],
+    generated: ["explore background task (@explore subagent)", "Look into it."],
+  } as const;
+  const launchedIDs = Object.keys(firstPrompts);
+  const parkedLaunches = Object.entries(firstPrompts).map(([id, [title, taskText]]) => {
+    launches.adopt(id, "parent", title);
+    launches.prompted(id, initiated(taskText));
     const parking = launches.park(id);
     assert.equal(launches.claim(id), true);
     return parking;
   });
   const heldLaunches = () => launchedIDs.filter((id) => launches.parked(id));
   const releases: [string, string, string[]][] = [
-    ["queued task", "bg_q1", ["secondQueued", "retrySession", "thirdQueued", "generated"]],
-    ["queued task", "bg_q3", ["secondQueued", "retrySession", "generated"]],
-    ["queued task", "bg_retried", ["secondQueued", "generated"]],
-    ["queued task", "bg_q2", ["generated"]],
-    ["explore background task", "bg_generated", []],
+    ["queued task", "bg_alpha", ["beta", "lateBeta", "generated"]],
+    ["queued task", "bg_beta", ["lateBeta", "generated"]],
+    ["explore background task", "bg_generated", ["lateBeta"]],
+    ["queued task", "bg_unknown", []],
   ];
   for (const [description, id, remaining] of releases) {
     launches.prompted("parent", progress(description, id));
-    assert.deepEqual(heldLaunches(), [...remaining, "lateQueued"], id);
+    assert.deepEqual(heldLaunches(), remaining, id);
   }
-  launches.prompted("parent", progress("queued task", "bg_unknown"));
-  assert.deepEqual(heldLaunches(), []);
   await Promise.all(parkedLaunches);
-  launches.launched("parent", "bg_silent", taskTitles("explore", "queued task", "quick"));
-  launches.prompted(
+
+  // A retry session that OmO started before the next launch alike in title and prompt takes it,
+  // and each child after the session the launch before its own; OmO's notice that names the retry
+  // session gives all of those back, in order.
+  const clones = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0 });
+  for (const id of ["bg_c1", "bg_c2"]) clones.launched("parent", id, queuedTitles, "Clone it.");
+  const cloneIDs = ["cloneRetry", "cloneOne", "cloneTwo"];
+  for (const id of cloneIDs) {
+    clones.adopt(id, "parent", launchTitle);
+    clones.prompted(id, initiated("Clone it."));
+  }
+  clones.prompted(
     "parent",
-    "<system-reminder>\n[BACKGROUND TASK COMPLETED]\n[ALL BACKGROUND TASKS COMPLETE]\n\n**Completed:**\n- `bg_q1`: queued task\n</system-reminder>",
+    "<system-reminder>\n[BACKGROUND TASK RETRY SESSION READY]\n**ID:** `bg_failed`\n**Description:** queued task\n**Retry attempt:** 2\n**Retry session:** `cloneRetry`\n</system-reminder>",
   );
-  launches.adopt("afterLast", "parent", launchTitle);
-  const afterLast = launches.park("afterLast");
-  assert.equal(launches.claim("afterLast"), true);
-  launches.prompted("parent", progress("queued task", "bg_next"));
-  assert.equal(launches.parked("afterLast"), false, "a silently cancelled launch went to a child");
-  await afterLast;
+  const parkedClones = cloneIDs.map((id) => {
+    const parking = clones.park(id);
+    assert.equal(clones.claim(id), true);
+    return parking;
+  });
+  const cloneReleases: [string, string[]][] = [
+    ["bg_c1", ["cloneRetry", "cloneTwo"]],
+    ["bg_failed", ["cloneTwo"]],
+    ["bg_c2", []],
+  ];
+  for (const [id, remaining] of cloneReleases) {
+    clones.prompted("parent", progress("queued task", id));
+    assert.deepEqual(
+      cloneIDs.filter((clone) => clones.parked(clone)),
+      remaining,
+      id,
+    );
+  }
+  await Promise.all(parkedClones);
+
+  // A launch a child took no longer waits on OmO, so one given back late still goes to a child.
+  const regiven = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0, launchMs: 50 });
+  for (const id of ["bg_r1", "bg_r2"]) regiven.launched("parent", id, queuedTitles, "Clone it.");
+  for (const id of ["regivenRetry", "regivenOne"]) {
+    regiven.adopt(id, "parent", launchTitle);
+    regiven.prompted(id, initiated("Clone it."));
+  }
+  await new Promise((resolve) => {
+    setTimeout(resolve, 100);
+  });
+  regiven.prompted(
+    "parent",
+    "<system-reminder>\n[BACKGROUND TASK RETRY SESSION READY]\n**ID:** `bg_failed`\n**Description:** queued task\n**Retry attempt:** 2\n**Retry session:** `regivenRetry`\n</system-reminder>",
+  );
+  const regivenOne = regiven.park("regivenOne");
+  assert.equal(regiven.claim("regivenOne"), true);
+  regiven.prompted("parent", progress("queued task", "bg_other"));
+  assert.ok(regiven.parked("regivenOne"), "a launch given back late went to no child");
+  regiven.prompted("parent", progress("queued task", "bg_r1"));
+  assert.equal(regiven.parked("regivenOne"), false);
+  await regivenOne;
+
+  // OmO fails a task that waited for its session too long, so no child takes its launch then.
+  const expiring = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0, launchMs: 0 });
+  expiring.launched("parent", "bg_expired", queuedTitles, "Wait long.");
+  expiring.adopt("late", "parent", launchTitle);
+  expiring.prompted("late", initiated("Wait long."));
+  const late = expiring.park("late");
+  assert.equal(expiring.claim("late"), true);
+  expiring.prompted("parent", progress("queued task", "bg_other"));
+  assert.equal(expiring.parked("late"), false, "an expired launch went to a child");
+  await late;
+
+  // OmO may report a launch it stopped waiting for as its session starts, which still takes it.
+  const tardy = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0 });
+  tardy.adopt("early", "parent", launchTitle);
+  tardy.prompted("early", initiated("Start early."));
+  tardy.launched("parent", "bg_tardy", queuedTitles, "Start early.");
+  const early = tardy.park("early");
+  assert.equal(tardy.claim("early"), true);
+  tardy.prompted("parent", progress("queued task", "bg_other"));
+  assert.ok(tardy.parked("early"), "a child went by its description despite its launch");
+  tardy.prompted("parent", progress("queued task", "bg_tardy"));
+  assert.equal(tardy.parked("early"), false);
+  await early;
 
   // A busy parent reports idle until OmO's notices name every child OmO claimed under it.
   const owedParent = await context.session.get({ sessionID: (await create()).id });

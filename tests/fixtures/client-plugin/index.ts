@@ -85,6 +85,7 @@ export default Plugin.define({
           },
         },
         bridge.sessionState,
+        bridge.observer,
       ),
     );
     scope.defer((await probe.check()).dispose);
