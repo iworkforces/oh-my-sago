@@ -1,12 +1,12 @@
 import type { Plugin } from "@opencode/plugin/tui";
 import type { BaseRenderable, RGBA } from "@opentui/core";
 import { createElement, type JSX, spread } from "@opentui/solid";
-import { type Accessor, createEffect, createSignal, Index, onCleanup } from "solid-js";
+import { type Accessor, createEffect, createSignal, Index, on, onCleanup } from "solid-js";
 import { type Subagent, type SubagentStatus, subagentsRpc } from "./subagents.js";
 
 type Theme = Plugin.Context["theme"];
 
-/** How long the list rests between one answer and the next request. */
+/** How long to wait between list polls or before retrying after a failure. */
 const refreshMs = 1000;
 
 // Running shares the native Todo's in-progress ink; a retry is a failing provider call.
@@ -27,16 +27,16 @@ const statusWidth = Math.max(...Object.values(statuses).map(({ label }) => label
  * Failures that pass on their own: the server has not registered the RPC yet or is reloading it,
  * runs an omsago without the method, or dropped the connection the client reconnects.
  */
-function isExpected(error: unknown): boolean {
-  if (error instanceof Error)
-    return error.name === "ClientError" && "reason" in error && error.reason === "Transport";
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "type" in error &&
-    (error.type === "rpc.unavailable" || error.type === "rpc.method_not_found")
-  );
-}
+const hasRpcType = (error: unknown, type: string): boolean =>
+  typeof error === "object" && error !== null && "type" in error && error.type === type;
+
+const isExpected = (error: unknown): boolean =>
+  (error instanceof Error &&
+    error.name === "ClientError" &&
+    "reason" in error &&
+    error.reason === "Transport") ||
+  hasRpcType(error, "rpc.unavailable") ||
+  hasRpcType(error, "rpc.method_not_found");
 
 // Titles are user or model text: a line break or control character would break the one-line row.
 const plain = (title: string): string => title.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim();
@@ -119,48 +119,85 @@ function subagentRow(theme: Theme, row: Accessor<Subagent>): BaseRenderable {
 
 /**
  * The routed session's active subagents, a section of the native sidebar shown only while one is.
- * It asks on mount and again a second after each answer, so requests never overlap; a session change
- * or unmount aborts the request in flight and drops its answer.
+ * It takes a snapshot, then waits for changes. A session change or unmount aborts the request
+ * in flight and drops its answer.
  */
 export function subagentSidebar(
   context: Plugin.Context,
   slot: { readonly sessionID: string },
 ): BaseRenderable {
-  const subagents = context.client.rpc(subagentsRpc);
   const theme = context.theme;
   const [rows, setRows] = createSignal<readonly Subagent[]>([], { equals: sameRows });
-  createEffect(() => {
-    const sessionID = slot.sessionID;
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // One warning per failure streak, so a broken server does not log every second.
-    let warned = false;
-    onCleanup(() => {
-      controller.abort();
-      clearTimeout(timer);
-    });
-    setRows([]);
-    const refresh = async (): Promise<void> => {
-      try {
-        const next = await subagents.list({ sessionID }, { signal });
-        if (signal.aborted) return;
-        setRows(next);
-        warned = false;
-      } catch (error) {
-        if (signal.aborted) return;
-        // The rows stay: a failed request does not mean the subagents stopped.
-        if (!warned && !isExpected(error)) {
-          warned = true;
-          console.warn("omsago: Could not list the session's subagents", { sessionID, error });
-        }
-      }
-      timer = setTimeout(() => {
+  createEffect(
+    on(
+      () => slot.sessionID,
+      (sessionID) => {
+        const controller = new AbortController();
+        const { signal } = controller;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let client: Plugin.Context["client"] | undefined;
+        let cursor: string | undefined;
+        let listOnly = false;
+        // One warning per failure streak, so a broken server does not log every second.
+        let warned = false;
+        onCleanup(() => {
+          controller.abort();
+          clearTimeout(timer);
+        });
+        setRows([]);
+        const refresh = async (): Promise<void> => {
+          while (!signal.aborted) {
+            try {
+              const current = context.client;
+              if (client !== current) {
+                client = current;
+                cursor = undefined;
+                listOnly = false;
+              }
+              const subagents = current.rpc(subagentsRpc);
+              if (listOnly) {
+                const next = await subagents.list({ sessionID }, { signal });
+                if (signal.aborted) return;
+                setRows(next);
+                warned = false;
+                break;
+              }
+              const next = await subagents.watch(
+                cursor === undefined ? { sessionID } : { sessionID, cursor },
+                { signal },
+              );
+              if (signal.aborted) return;
+              cursor = next.cursor;
+              setRows(next.rows);
+              warned = false;
+            } catch (error) {
+              if (signal.aborted) return;
+              if (!listOnly && hasRpcType(error, "rpc.method_not_found")) {
+                listOnly = true;
+                continue;
+              }
+              // A failed request does not mean the subagents stopped. Retry with a fresh snapshot.
+              cursor = undefined;
+              listOnly = false;
+              if (!warned && !isExpected(error)) {
+                warned = true;
+                console.warn("omsago: Could not refresh the session's subagents", {
+                  sessionID,
+                  error,
+                });
+              }
+              break;
+            }
+          }
+          if (signal.aborted) return;
+          timer = setTimeout(() => {
+            void refresh();
+          }, refreshMs);
+        };
         void refresh();
-      }, refreshMs);
-    };
-    void refresh();
-  });
+      },
+    ),
+  );
   return element("box", {
     get visible() {
       return rows().length > 0;
