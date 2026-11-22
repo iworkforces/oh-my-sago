@@ -1212,6 +1212,80 @@ export async function verifyTurns(
   assert.deepEqual(heldTwins(), []);
   await Promise.all(parkedTwins);
 
+  // OmO fails a task that waited as long as its config lets it as it next checks its queue, which
+  // it does while one of its tasks runs, so a launch that old goes to no child once such a task ran,
+  // also when OmO's notice of it was lost.
+  const lapsing = createClientBridge(
+    context,
+    { emit: () => Promise.resolve() },
+    { idleHold: { claimMs: 60_000, notifyMs: 60_000, pollMs: 0 } },
+  );
+  const lapsingLog = new EventLog();
+  await lapsing.start(lapsingLog.sink, { notices: true, taskTtlMs: 0 });
+  try {
+    const lapsingClient = lapsing.input.client;
+    const lapsedParent = await lapsingClient.session.create({
+      body: { title: "client lapsed parent" },
+    });
+    assert.ok(lapsedParent.data, JSON.stringify(lapsedParent.error));
+    lapsing.observer.toolMetadata(lapsedParent.data.id, {
+      backgroundTaskId: "bg_lapsed",
+      agent: "explore",
+      category: "quick",
+      description: "lapsed task",
+      prompt: "CLIENT_IDLE_HOLD",
+    });
+    const runnerParent = await lapsingClient.session.create({
+      body: { title: "client runner parent" },
+    });
+    assert.ok(runnerParent.data, JSON.stringify(runnerParent.error));
+    const runnerChild = await lapsingClient.session.create({
+      body: { parentID: runnerParent.data.id, title: "[quick] runner task (@explore subagent)" },
+    });
+    assert.ok(runnerChild.data, JSON.stringify(runnerChild.error));
+    const runner = { parent: runnerParent.data.id, child: runnerChild.data.id };
+    lapsing.observer.toolMetadata(runner.parent, {
+      sessionId: runner.child,
+      backgroundTaskId: "bg_lapsing_runner",
+    });
+    const runnerTurn = lapsingLog.mark();
+    await lapsingClient.session.promptAsync({
+      path: { id: runner.child },
+      body: { parts: text("CLIENT_IDLE_HOLD") },
+    });
+    await lapsingLog.until(idleOf(runner.child), "a held idle of OmO's running task", runnerTurn);
+    const lapsedChild = await lapsingClient.session.create({
+      body: { parentID: lapsedParent.data.id, title: "[quick] lapsed task (@explore subagent)" },
+    });
+    assert.ok(lapsedChild.data, JSON.stringify(lapsedChild.error));
+    const lapsed = { parent: lapsedParent.data.id, child: lapsedChild.data.id };
+    const lapsedTurn = lapsingLog.mark();
+    await lapsingClient.session.promptAsync({
+      path: { id: lapsed.child },
+      body: { parts: text("CLIENT_IDLE_HOLD") },
+    });
+    await lapsingLog.until(idleOf(lapsed.child), "a held idle past its launch", lapsedTurn);
+    assert.equal((await lapsingClient.session.abort({ path: { id: lapsed.child } })).data, false);
+    await lapsingClient.session.promptAsync({
+      path: { id: lapsed.parent },
+      body: { noReply: true, parts: text(progress("lapsed task", "bg_twin_lapsed")) },
+    });
+    await lapsingLog.until(
+      idleOf(lapsed.parent),
+      "the parent's turn on a twin's notice",
+      lapsedTurn,
+    );
+    assert.equal((await reports(lapsed)).length, 1);
+    assert.equal((await lapsingClient.session.abort({ path: { id: runner.child } })).data, false);
+    await lapsingClient.session.promptAsync({
+      path: { id: runner.parent },
+      body: { noReply: true, parts: text(progress("runner task", "bg_lapsing_runner")) },
+    });
+    await lapsingLog.until(idleOf(runner.parent), "the runner's parent's turn", runnerTurn);
+  } finally {
+    await lapsing.close();
+  }
+
   // OmO starts a parent's tasks that share an agent, category and model in launch order, each with
   // its prompt, so a child takes the oldest launch titled as it whose prompt it started with, which
   // OmO may add to, as for a planning agent. A finished task's launch goes to no child, and OmO's
@@ -1297,6 +1371,97 @@ export async function verifyTurns(
     );
   }
   await Promise.all(parkedClones);
+
+  // A launch a child gave back waits again from then, so one given back late still goes to a child.
+  const regiven = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0, pollMs: 0 });
+  regiven.expireLaunchesAfter(200);
+  regiven.adopt("regivenRunner", "elsewhere", undefined);
+  regiven.link("regivenRunner", "bg_runner");
+  regiven.running("regivenRunner", true);
+  for (const id of ["bg_r1", "bg_r2"]) regiven.launched("parent", id, queuedTitles, "Clone it.");
+  for (const id of ["regivenRetry", "regivenOne"]) {
+    regiven.adopt(id, "parent", launchTitle);
+    regiven.prompted(id, initiated("Clone it."));
+  }
+  await new Promise((resolve) => {
+    setTimeout(resolve, 300);
+  });
+  regiven.prompted(
+    "parent",
+    "<system-reminder>\n[BACKGROUND TASK RETRY SESSION READY]\n**ID:** `bg_failed`\n**Description:** queued task\n**Retry attempt:** 2\n**Retry session:** `regivenRetry`\n</system-reminder>",
+  );
+  const regivenOne = regiven.park("regivenOne");
+  assert.equal(regiven.claim("regivenOne"), true);
+  regiven.prompted("parent", progress("queued task", "bg_other"));
+  assert.ok(regiven.parked("regivenOne"), "a launch given back late went to no child");
+  regiven.prompted("parent", progress("queued task", "bg_r1"));
+  assert.equal(regiven.parked("regivenOne"), false);
+  await regivenOne;
+
+  // OmO fails a task that waited past its limit only as it checks its queue, every 3 seconds while
+  // one of its background tasks runs, so a launch that old goes to no child once a child running a
+  // task OmO reported ran long enough after the launch's wait, in its first execution and until OmO
+  // completed the task.
+  const keepsLaunch = async (
+    launchMs: number,
+    pollMs: number,
+    run: (holds: IdleHolds) => void,
+  ): Promise<boolean> => {
+    const holds = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0, pollMs });
+    holds.expireLaunchesAfter(launchMs);
+    holds.launched("parent", "bg_waiting", queuedTitles, "Wait long.");
+    run(holds);
+    holds.adopt("waiter", "parent", launchTitle);
+    holds.prompted("waiter", initiated("Wait long."));
+    const waiter = holds.park("waiter");
+    assert.equal(holds.claim("waiter"), true);
+    holds.prompted("parent", progress("queued task", "bg_other"));
+    const kept = holds.parked("waiter");
+    holds.stop();
+    await waiter;
+    return kept;
+  };
+  const runTask =
+    (reported: boolean, ends: boolean) =>
+    (holds: IdleHolds): void => {
+      holds.adopt("runner", "elsewhere", undefined);
+      if (reported) holds.link("runner", "bg_runner");
+      else holds.synchronous("runner");
+      holds.running("runner", true);
+      if (ends) holds.running("runner", false);
+    };
+  const runnerParks: Promise<void>[] = [];
+  const reportedRunner = (holds: IdleHolds): number => {
+    holds.adopt("runner", "elsewhere", undefined);
+    holds.link("runner", "bg_runner");
+    const now = Date.now();
+    holds.running("runner", true, now - 10_000);
+    return now;
+  };
+  const ranAgain = (holds: IdleHolds): void => {
+    const now = reportedRunner(holds);
+    holds.running("runner", false, now - 5_000);
+    holds.running("runner", true, now - 4_000);
+  };
+  const ranPastClaim = (holds: IdleHolds): void => {
+    const now = reportedRunner(holds);
+    runnerParks.push(holds.park("runner"));
+    assert.equal(holds.claim("runner"), true);
+    holds.running("runner", false, now + 60_000);
+  };
+  const launchChecks: [string, number, number, (holds: IdleHolds) => void, boolean][] = [
+    ["no task of OmO's ran", 0, 0, () => undefined, true],
+    ["only a synchronous task ran", 0, 0, runTask(false, true), true],
+    ["OmO's task ran too briefly", 0, 60_000, runTask(true, true), true],
+    ["OmO checked within the launch's wait", 60_000, 0, runTask(true, true), true],
+    ["OmO's task runs", 0, 0, runTask(true, false), false],
+    ["OmO's task ran", 0, 0, runTask(true, true), false],
+    ["the child of OmO's task ran again", 0, 0, ranAgain, true],
+    ["the child of OmO's task ran on past its claim", 0, 5_000, ranPastClaim, true],
+  ];
+  for (const [label, launchMs, pollMs, run, kept] of launchChecks)
+    assert.equal(await keepsLaunch(launchMs, pollMs, run), kept, label);
+  await Promise.all(runnerParks);
 
   // OmO may report a launch it stopped waiting for as its session starts, which still takes it.
   const tardy = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0 });

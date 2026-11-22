@@ -12,6 +12,7 @@ import {
   startsTask,
   taskPrompt,
 } from "./notices.js";
+import { omoTaskTtlMs } from "./omo-files.js";
 
 export function legacySession(session: SessionInfo, version: string): Session {
   return {
@@ -105,9 +106,19 @@ export interface IdleHoldBounds {
    * `MIN_IDLE_TIME_MS`); a younger child's claim bound runs from that point.
    */
   readonly minTaskMs: number;
+  /**
+   * How long a child running one of OmO's background tasks runs before OmO has surely checked its
+   * queue: OmO checks every 3 seconds while such a task runs, and skips a check while one is slow.
+   */
+  readonly pollMs: number;
 }
 
-const defaultIdleHoldBounds: IdleHoldBounds = { claimMs: 1_000, notifyMs: 6_000, minTaskMs: 5_000 };
+const defaultIdleHoldBounds: IdleHoldBounds = {
+  claimMs: 1_000,
+  notifyMs: 6_000,
+  minTaskMs: 5_000,
+  pollMs: 30_000,
+};
 
 interface Adoption {
   readonly parentID: string;
@@ -123,6 +134,8 @@ interface Launch {
   readonly prompt: string;
   /** Where the launch falls in the order the bridge learned of launches. */
   readonly order: number;
+  /** When the bridge learned of the launch, or a child that took it gave it back. */
+  readonly recorded: number;
 }
 
 /** A launch a child took, and where that falls in the order children took launches. */
@@ -172,6 +185,13 @@ export class IdleHolds {
    */
   readonly #firstPrompts = new Map<string, string | undefined>();
   #order = 0;
+  #launchMs = omoTaskTtlMs;
+  /** When each adopted child's first execution started, while it runs. */
+  readonly #running = new Map<string, number>();
+  /** Adopted children whose first execution is over. */
+  readonly #ranOnce = new Set<string>();
+  /** A time OmO surely checked its queue at or after, shown by a run that ended. */
+  #checked = Number.NEGATIVE_INFINITY;
   readonly #holds = new Map<string, Hold>();
   /** Sessions whose idle the event loop announced before their turn ended. */
   readonly #announced = new Set<string>();
@@ -206,12 +226,48 @@ export class IdleHolds {
     this.#forgetLaunch(parentID, taskID);
     this.#pair(parentID);
   }
+  /**
+   * Sets how long OmO lets a task it launched wait to start. OmO fails a task that waited longer as
+   * it next checks its queue, in a notice that may be lost, so a launch goes once OmO checked after
+   * its wait; a child of a task OmO started before then took the launch.
+   */
+  expireLaunchesAfter(launchMs: number): void {
+    this.#launchMs = launchMs;
+  }
+  /**
+   * Records an adopted child's execution starting, or ending at a time. OmO checks its queue only
+   * while one of its background tasks runs, which the first execution of a child running a task OmO
+   * reported shows until OmO completes the task. A later execution may run after that.
+   */
+  running(sessionID: string, busy: boolean, at: number = Date.now()): void {
+    if (!this.#adopted.has(sessionID) || this.#ranOnce.has(sessionID)) return;
+    if (!busy) this.#ended(sessionID, at);
+    else if (!this.#running.has(sessionID)) this.#running.set(sessionID, at);
+  }
+  /**
+   * Records an adopted child's state as a snapshot after a stream gap shows it. Once any execution
+   * ended, the first is over, at a time the gap may hide.
+   */
+  observed(sessionID: string, busy: boolean, idle: number | undefined): void {
+    if (idle === undefined) {
+      if (busy) this.running(sessionID, true);
+    } else if (this.#adopted.has(sessionID)) {
+      this.#running.delete(sessionID);
+      this.#ranOnce.add(sessionID);
+    }
+  }
   /** Records a task OmO launched from a session without starting it, for the child it starts. */
   launched(parentID: string, taskID: string, titles: readonly string[], prompt: string): void {
     if (this.#stopped || [...this.#tasks.values()].some((tasks) => tasks.has(taskID))) return;
     const launches = this.#queue(parentID);
     if (!launches.some((launch) => launch.taskID === taskID))
-      launches.push({ taskID, titles, prompt: taskPrompt(prompt), order: this.#next() });
+      launches.push({
+        taskID,
+        titles,
+        prompt: taskPrompt(prompt),
+        order: this.#next(),
+        recorded: Date.now(),
+      });
     this.#store(parentID, launches);
     this.#pair(parentID);
   }
@@ -282,6 +338,8 @@ export class IdleHolds {
     if (!hold.claimed) {
       hold.claimed = true;
       this.#wait(sessionID, hold, this.#bounds.notifyMs);
+      // OmO completes or cancels the child's task as it aborts the child.
+      this.#ended(sessionID, Date.now());
     }
     return true;
   }
@@ -359,6 +417,8 @@ export class IdleHolds {
     this.#assigned.delete(sessionID);
     this.#firstPrompts.delete(sessionID);
     this.#launches.delete(sessionID);
+    this.#running.delete(sessionID);
+    this.#ranOnce.delete(sessionID);
     this.#endWait(sessionID);
     for (const [parentID, wait] of this.#notices)
       if (wait.owed.delete(sessionID) && wait.owed.size === 0) this.#endWait(parentID);
@@ -378,6 +438,8 @@ export class IdleHolds {
     this.#launches.clear();
     this.#assigned.clear();
     this.#firstPrompts.clear();
+    this.#running.clear();
+    this.#ranOnce.clear();
   }
   /**
    * A held session has finished its work, and a parent awaiting OmO's notice must look idle to
@@ -430,11 +492,15 @@ export class IdleHolds {
     }
     this.#store(parentID, launches);
   }
-  /** Returns the launch a child took, with those its parent's children took after it, to the queue. */
+  /**
+   * Returns the launch a child took, with those its parent's children took after it, to the queue.
+   * Each waits again from now, so one given back late still reaches the child of its task.
+   */
   #giveBack(sessionID: string): void {
     const assignment = this.#assigned.get(sessionID);
     const parentID = this.#adopted.get(sessionID)?.parentID;
     if (assignment === undefined || parentID === undefined) return;
+    const recorded = Date.now();
     const returned: Launch[] = [];
     for (const [childID, taken] of this.#assigned) {
       if (this.#adopted.get(childID)?.parentID !== parentID || taken.order < assignment.order)
@@ -443,19 +509,38 @@ export class IdleHolds {
       const tasks = this.#tasks.get(childID);
       tasks?.delete(taken.launch.taskID);
       if (tasks?.size === 0) this.#tasks.delete(childID);
-      returned.push(taken.launch);
+      returned.push({ ...taken.launch, recorded });
     }
     this.#store(
       parentID,
       [...this.#queue(parentID), ...returned].sort((one, other) => one.order - other.order),
     );
   }
-  /**
-   * A parent's launches OmO may still start, oldest first. OmO names a task it ends in a notice,
-   * including one it fails for waiting too long, so a launch needs no expiry of its own.
-   */
+  /** A parent's launches OmO may still start, oldest first: those OmO did not check after their wait. */
   #queue(parentID: string): Launch[] {
-    return [...(this.#launches.get(parentID) ?? [])];
+    const now = Date.now();
+    const checked = Math.max(
+      this.#checked,
+      ...[...this.#running].map(([childID, since]) => this.#checkedDuring(childID, since, now)),
+    );
+    return (this.#launches.get(parentID) ?? []).filter(
+      (launch) => launch.recorded + this.#launchMs > checked,
+    );
+  }
+  /** Ends an adopted child's first execution, which may show OmO checked its queue. */
+  #ended(sessionID: string, at: number): void {
+    const since = this.#running.get(sessionID);
+    if (since !== undefined)
+      this.#checked = Math.max(this.#checked, this.#checkedDuring(sessionID, since, at));
+    this.#running.delete(sessionID);
+    this.#ranOnce.add(sessionID);
+  }
+  /** The latest time a child's run shows OmO checked its queue at or after, if any. */
+  #checkedDuring(childID: string, since: number, end: number): number {
+    const { pollMs } = this.#bounds;
+    return this.#tasks.has(childID) && end - since >= pollMs
+      ? end - pollMs
+      : Number.NEGATIVE_INFINITY;
   }
   #store(parentID: string, launches: Launch[]): void {
     if (launches.length === 0) this.#launches.delete(parentID);

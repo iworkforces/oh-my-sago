@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { type ParseError, parse } from "jsonc-parser";
 import { z } from "zod";
 
 const configObject = z.record(z.string(), z.unknown());
@@ -11,6 +12,10 @@ const continuationMarker = z.object({
 });
 /** OmO takes its config profile from an OpenCode config directory under `profiles/<name>`. */
 const profileDirectory = /(?:^|[\\/])profiles[\\/]([^\\/]+)[\\/]*$/;
+/** OmO's `TASK_TTL_MS`: how long it lets a task it launched wait to start, unless its config says. */
+export const omoTaskTtlMs: number = 30 * 60_000;
+/** OmO looks for a project's config file in at most this many directories, from the project's up. */
+const projectDepth = 256;
 
 function configRecord(value: unknown): Record<string, unknown> | undefined {
   const parsed = configObject.safeParse(value);
@@ -42,10 +47,13 @@ function configFiles(directory: string, env: NodeJS.ProcessEnv): string[] {
   const homes = [home, resolve(userInfo().homedir)];
   const realHomes = new Set(homes.map(realpath));
   const files = [configFile(home, false)];
-  for (let current = resolve(directory); ; current = dirname(current)) {
+  let current = resolve(directory);
+  for (let depth = 0; depth < projectDepth; depth += 1) {
     if (homes.includes(current) || realHomes.has(realpath(current))) break;
     files.push(configFile(current, true));
-    if (dirname(current) === current) break;
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
   }
   return files.filter((file) => file !== undefined);
 }
@@ -58,26 +66,44 @@ function readConfig(path: string): Record<string, unknown> | undefined {
     console.warn("omsago: Could not read OmO's config", { path, error });
     return undefined;
   }
-  try {
-    return configRecord(Bun.JSONC.parse(text));
-  } catch {
-    // OmO reports a config file it cannot parse, and goes on without it.
-    return undefined;
-  }
+  const errors: ParseError[] = [];
+  const config: unknown = parse(text.startsWith("\uFEFF") ? text.slice(1) : text, errors, {
+    allowTrailingComma: true,
+    disallowComments: false,
+  });
+  // OmO reports a config file with any parse error, and goes on without it.
+  return errors.length === 0 ? configRecord(config) : undefined;
+}
+
+/** What of OmO's config for a directory the bridge follows. */
+export interface OmoConfig {
+  /**
+   * The hooks OmO's config disables. OmO reads the list in each config file's `[opencode]` block
+   * and the active profile's, drops it anywhere else in a file, and an entry that is not a name,
+   * and adds up every list left.
+   */
+  readonly disabledHooks: ReadonlySet<string>;
+  /**
+   * How long OmO may let a task it launched wait to start, failing it as it next checks its queue:
+   * its default, or longer when a config file sets `background_task.taskTtlMs` higher. A later file
+   * can bring OmO's wait back down, so this is the longest OmO may use rather than the one it does.
+   */
+  readonly taskTtlMs: number;
 }
 
 /**
- * The hooks OmO's config disables for a directory, found as OmO 5.1.81 finds them as it sets up:
- * in each of its config files, in the file's `[opencode]` block and the active profile's. OmO drops
- * the list anywhere else in a file, and an entry that is not a name, and adds up every list left.
+ * Reads OmO's config for a directory as OmO 5.1.81 reads it as it sets up: its user's config file
+ * and each project's, parsed with the parser and options OmO uses. A test runs the installed OmO's
+ * own reader over the same files, so an OmO release that reads them otherwise fails it.
  */
-export function disabledOmoHooks(directory: string, env: NodeJS.ProcessEnv): Set<string> {
+export function readOmoConfig(directory: string, env: NodeJS.ProcessEnv): OmoConfig {
   const profile = [
     env["OMO_PROFILE"],
     env["OCX_PROFILE"],
     profileDirectory.exec(env["OPENCODE_CONFIG_DIR"] ?? "")?.[1],
   ].find((name) => name !== undefined && name !== "");
-  const disabled = new Set<string>();
+  const disabledHooks = new Set<string>();
+  let taskTtlMs = omoTaskTtlMs;
   for (const path of configFiles(directory, env)) {
     const config = readConfig(path);
     if (config === undefined) continue;
@@ -89,10 +115,12 @@ export function disabledOmoHooks(directory: string, env: NodeJS.ProcessEnv): Set
     ]) {
       const listed = hookList.safeParse(view?.["disabled_hooks"]);
       if (listed.success)
-        for (const hook of listed.data) if (typeof hook === "string") disabled.add(hook);
+        for (const hook of listed.data) if (typeof hook === "string") disabledHooks.add(hook);
+      const ttl = configRecord(view?.["background_task"])?.["taskTtlMs"];
+      if (typeof ttl === "number") taskTtlMs = Math.max(taskTtlMs, ttl);
     }
   }
-  return disabled;
+  return { disabledHooks, taskTtlMs };
 }
 
 /**

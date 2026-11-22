@@ -84,8 +84,14 @@ with OpenCode v2; the bridge does not implement another authentication system.
   counts only when OmO's stop guard notes the stop in the session's
   continuation marker, also when a later hook fails, and then drops the
   launches of the session and of the tasks OmO runs below it, but not those of
-  a child that runs a synchronous `task`. A child
-  known only by its title never goes with a task OmO reported for another
+  a child that runs a synchronous `task`. In case OmO's notice of it was lost,
+  a launch also goes once it has waited as long as OmO lets a task wait to
+  start (30 minutes, or longer when OmO's config sets
+  `background_task.taskTtlMs` higher) and OmO has checked its queue since. OmO
+  checks only while one of its background tasks runs, so omsago counts a check
+  once the child OmO started for such a task has run for 30 seconds past the
+  end of that wait, in its first execution and before OmO completed the task. A child known only by its title never
+  goes with a task OmO reported for another
   child, and one titled without a description goes with any other task's
   notice. A tool call still running when the plugin reloads reports to the
   instance that took over. If OmO does not abort the child within 1 second of
@@ -100,7 +106,8 @@ with OpenCode v2; the bridge does not implement another authentication system.
   plugin, children are held as usual. A child whose goal cannot be read is not
   held, and omsago logs the first of such failures in a row. When OmO's config
   disables its `background-notification` hook, OmO sends no notices, so omsago
-  holds no child's idle.
+  holds no child's idle. omsago reads OmO's config files the way OmO 5.1.81
+  does, with the same JSONC parser, and leaves out a file OmO cannot parse.
 - When OmO aborts a child it created while the child's root parent is busy, the
   parent reports `idle` to OmO until OmO's notices have named every child it
   aborted this way, or its last notice arrives, the one OmO sends once none of
