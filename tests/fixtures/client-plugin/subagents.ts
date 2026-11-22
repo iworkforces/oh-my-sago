@@ -86,7 +86,7 @@ export async function verifySubagents(
   const first = await create("first running child", parent);
   const second = await create("second running child", parent);
   const stranger = await create("other parent's child", other);
-  const grandchild = await create("grandchild", first);
+  const grandchild = await create("grandchild", second);
   const greatGrandchild = await create("great-grandchild", grandchild);
   const resumed = Promise.withResolvers<void>();
   const resolveModel = Promise.withResolvers<void>();
@@ -141,7 +141,8 @@ export async function verifySubagents(
   assert.equal((await context.session.get({ sessionID: first })).model?.variant, undefined);
   assert.deepEqual(bridge.subagents(parent), descendants);
   assert.deepEqual(bridge.subagents(other), [running(stranger, "other parent's child")]);
-  assert.deepEqual(bridge.subagents(first), descendants.slice(2));
+  assert.deepEqual(bridge.subagents(first), []);
+  assert.deepEqual(bridge.subagents(second), descendants.slice(2));
   assert.deepEqual(bridge.subagents(grandchild), [running(greatGrandchild, "great-grandchild")]);
   assert.deepEqual(bridge.subagents("missing"), []);
 
@@ -170,7 +171,7 @@ export async function verifySubagents(
     assert.deepEqual(seeded.subagents(other), [
       { id: stranger, title: "other parent's child", status: "running" },
     ]);
-    assert.deepEqual(seeded.subagents(first), [], "seed skips a child deleted after listing");
+    assert.deepEqual(seeded.subagents(second), [], "seed skips a child deleted after listing");
   } finally {
     await seeded.close();
   }
@@ -178,19 +179,23 @@ export async function verifySubagents(
   // Finishing intermediate sessions does not hide their still-running descendant.
   const interim = log.mark();
   for (const id of [first, second, stranger, grandchild]) {
-    holds.get(id)?.release();
+    const hold = holds.get(id);
+    assert.ok(hold);
+    hold.release();
     await log.until(idleOf(id), "a released child's idle", interim);
   }
   const deepest = [running(greatGrandchild, "great-grandchild")];
   assert.deepEqual(bridge.subagents(parent), deepest);
-  assert.deepEqual(bridge.subagents(first), deepest);
+  assert.deepEqual(bridge.subagents(second), deepest);
   assert.deepEqual(bridge.subagents(other), []);
   const finished = log.mark();
-  holds.get(greatGrandchild)?.release();
+  const deepestHold = holds.get(greatGrandchild);
+  assert.ok(deepestHold);
+  deepestHold.release();
   await log.until(idleOf(greatGrandchild), "the deepest child's idle", finished);
-  assert.deepEqual(bridge.subagents(parent), []);
+  // OpenCode can wake the ancestors to deliver completion notices. The deepest child stays done.
+  assert.equal(bridge.subagents(parent).some(({ id }) => id === greatGrandchild), false);
   assert.deepEqual(bridge.subagents(other), []);
-  assert.deepEqual(bridge.subagents(first), []);
 
   // The same child starts another turn with no overlay. Its previous high step is not current.
   firstTurn = false;
@@ -202,13 +207,18 @@ export async function verifySubagents(
   await start(first, "CLIENT_HOLD a new default subagent turn");
   await resumed.promise;
   await caughtUp(first);
-  assert.deepEqual(bridge.subagents(parent), [
-    { id: first, title: "first running child", status: "running" },
-  ]);
+  assert.deepEqual(bridge.subagents(parent).find(({ id }) => id === first), {
+    id: first,
+    title: "first running child",
+    status: "running",
+  });
   resolveModel.resolve();
   await continued.entered;
   await caughtUp(first);
-  assert.deepEqual(bridge.subagents(parent), [running(first, "first running child")]);
+  assert.deepEqual(
+    bridge.subagents(parent).find(({ id }) => id === first),
+    running(first, "first running child"),
+  );
   continued.release();
   await log.until(idleOf(first), "the default turn's idle", continuation);
 
