@@ -194,7 +194,10 @@ export async function verifySubagents(
   deepestHold.release();
   await log.until(idleOf(greatGrandchild), "the deepest child's idle", finished);
   // OpenCode can wake the ancestors to deliver completion notices. The deepest child stays done.
-  assert.equal(bridge.subagents(parent).some(({ id }) => id === greatGrandchild), false);
+  assert.equal(
+    bridge.subagents(parent).some(({ id }) => id === greatGrandchild),
+    false,
+  );
   assert.deepEqual(bridge.subagents(other), []);
 
   // The same child starts another turn with no overlay. Its previous high step is not current.
@@ -207,11 +210,14 @@ export async function verifySubagents(
   await start(first, "CLIENT_HOLD a new default subagent turn");
   await resumed.promise;
   await caughtUp(first);
-  assert.deepEqual(bridge.subagents(parent).find(({ id }) => id === first), {
-    id: first,
-    title: "first running child",
-    status: "running",
-  });
+  assert.deepEqual(
+    bridge.subagents(parent).find(({ id }) => id === first),
+    {
+      id: first,
+      title: "first running child",
+      status: "running",
+    },
+  );
   resolveModel.resolve();
   await continued.entered;
   await caughtUp(first);
