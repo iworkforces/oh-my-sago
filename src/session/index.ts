@@ -2,6 +2,7 @@ import { Model, type Plugin } from "@opencode/plugin";
 import type { SessionContext, SessionRequest } from "@opencode/plugin/promise/session";
 import type { Hooks } from "@opencode-ai/plugin";
 import type { ClientSessionState, Turn } from "../client/state.js";
+import type { LegacyObserver } from "../domains/tools.js";
 import { forSession } from "../client/toast-session.js";
 import { ContentKind, SessionRequestKind } from "../enums.js";
 import { offersVariant, requestContext } from "./model.js";
@@ -10,6 +11,10 @@ import { cleanInternalPrompts, transformMessages } from "./messages.js";
 import { transformPrompt } from "./prompt.js";
 
 type SystemPart = SessionRequest["system"][number];
+
+/** Legacy plugins run a prompt that starts with a command's slash name, outside code, as it. */
+const slashCommand = /^\/([a-zA-Z@][\w.:@/-]*)/;
+const codeBlock = /```[\s\S]*?```/g;
 
 /** Gives each unchanged text its original part, using each part at most once; new text is plain. */
 function systemParts(original: readonly SystemPart[], texts: readonly string[]): SystemPart[] {
@@ -25,6 +30,7 @@ export async function registerSessions(
   context: Plugin.Context,
   hooks: Hooks,
   state: ClientSessionState,
+  observer: LegacyObserver,
 ): Promise<() => Promise<void>> {
   await using stack = new AsyncDisposableStack();
   const request = async (event: SessionRequest): Promise<void> => {
@@ -48,7 +54,9 @@ export async function registerSessions(
     (
       await context.session.hook("prompt", (event) =>
         forSession(event.sessionID, async () => {
+          const command = slashCommand.exec(event.prompt.text.replace(codeBlock, "").trim())?.[1];
           await transformPrompt(context, event, hooks);
+          if (command !== undefined) observer.command(event.sessionID, command);
           const { text, markers } = hideMarkers(event.prompt.text);
           if (markers.length === 0) return;
           event.prompt.text = text;

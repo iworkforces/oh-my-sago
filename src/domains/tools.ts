@@ -18,11 +18,17 @@ import { ToolContentKind, ToolStateStatus } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
 
 type ToolArgs = NonNullable<Hooks["tool"]>[string]["args"];
-/** Sees the metadata a legacy tool publishes while it runs in a session. */
-export type ToolMetadataObserver = (
-  sessionID: string,
-  metadata: Readonly<Record<string, unknown>>,
-) => void;
+/** Sees what legacy tools and commands do in a session. */
+export interface LegacyObserver {
+  /** Metadata a legacy tool publishes while it runs. */
+  toolMetadata(sessionID: string, metadata: Readonly<Record<string, unknown>>): void;
+  /** A tool call about to run, with the arguments legacy hooks left it. */
+  toolCall(sessionID: string, tool: string, args: unknown): void;
+  /** The text a tool call returned, before legacy hooks change it. */
+  toolResult(sessionID: string, tool: string, output: string): void;
+  /** A command that runs in the session, named without its slash. */
+  command(sessionID: string, name: string): void;
+}
 
 function describedInput(args: ToolArgs) {
   const descriptionArgs = Object.fromEntries(
@@ -40,7 +46,7 @@ function describedInput(args: ToolArgs) {
 export async function prepareTools(
   context: Plugin.Context,
   hooks: Hooks,
-  observe: ToolMetadataObserver,
+  observer: LegacyObserver,
 ): Promise<readonly Info[]> {
   const tools: Info[] = [];
   for (const [name, definition] of Object.entries(hooks.tool ?? {})) {
@@ -75,7 +81,7 @@ export async function prepareTools(
             worktree: context.location.project.directory,
             abort: call.signal,
             metadata(update) {
-              observe(call.sessionID, update.metadata ?? {});
+              observer.toolMetadata(call.sessionID, update.metadata ?? {});
               progress.push(
                 call.progress(
                   degradedMetadata({ ...update.metadata, title: update.title }, `${name} progress`),
@@ -156,6 +162,7 @@ export async function registerTools(
   context: Plugin.Context,
   hooks: Hooks,
   definitions: readonly Info[],
+  observer: LegacyObserver,
 ): Promise<() => Promise<void>> {
   await using scope = new AsyncDisposableStack();
   const transform = await context.tool.transform((editor) => {
@@ -178,6 +185,7 @@ export async function registerTools(
         output,
       );
     });
+    observer.toolCall(event.sessionID, legacyName(name), output.args);
     event.input = nativeArguments(name, output.args);
   });
   scope.defer(before.dispose);
@@ -193,6 +201,7 @@ export async function registerTools(
           : (content ?? [])
               .flatMap((part) => (part.type === ToolContentKind.Text ? [part.text] : []))
               .join("\n");
+      observer.toolResult(event.sessionID, legacyName(event.tool), text);
       const output = {
         title:
           typeof event.result.metadata?.["title"] === "string"

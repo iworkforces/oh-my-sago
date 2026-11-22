@@ -2,6 +2,7 @@ import type { Hooks } from "@opencode-ai/plugin";
 import type { Config, Part } from "@opencode-ai/sdk";
 import { Model, type Plugin } from "@opencode/plugin";
 import type { Registration } from "@opencode/plugin/promise/registration";
+import type { LegacyObserver } from "./tools.js";
 import { CompatibilityError, errorMessage } from "./value.js";
 import { promptInput } from "./prompt.js";
 import { PartKind } from "../enums.js";
@@ -22,6 +23,7 @@ export async function registerCommands(
   context: Plugin.Context,
   hooks: Hooks,
   config: Config,
+  observer: LegacyObserver,
 ): Promise<Registration> {
   return context.command.transform((editor) => {
     for (const [name, definition] of Object.entries(config.command ?? {})) {
@@ -63,6 +65,7 @@ export async function registerCommands(
               output,
             );
           });
+          observer.command(event.sessionID, name);
           const text = output.parts
             .map((part) => {
               if (part.type !== PartKind.Text)

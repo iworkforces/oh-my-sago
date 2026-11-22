@@ -1,3 +1,4 @@
+import { hideMarkers } from "../session/markers.js";
 import { reminderBlock } from "../session/messages.js";
 
 /** A header line of OmO's background task notice, such as `[BACKGROUND TASK RESULT READY]`. */
@@ -22,6 +23,11 @@ const nameless = /^(?:\[[^\]\n]*\])?\s*$/;
 const retryHeader = /^\[BACKGROUND TASK RETRY SESSION READY\]$/m;
 const retryTask = /^\*\*ID:\*\* `([^`\n]+)`$/m;
 const retrySession = /^\*\*Retry session:\*\* `([^`\n]+)`$/m;
+/** What OmO's `background_cancel` returns for the one task it cancelled. */
+const cancelledTask = /^(?:Pending task|Task) cancelled successfully\n\nTask ID: (\S+)\n/;
+/** What it returns for all of a session's tasks, a table of the tasks it cancelled. */
+const cancelledSummary = /^Cancelled \d+ background task\(s\):\n/;
+const cancelledRow = /^\| `([^`\n]+)` \|/gm;
 
 export function isNotice(text: string): boolean {
   return noticeHeader.test(text);
@@ -77,6 +83,32 @@ export function finishedTasks(text: string): string[] {
     isNotice(block) && !rerunHeader.test(block)
       ? noticeTasks(block).flatMap(({ id }) => (id === undefined ? [] : [id]))
       : [],
+  );
+}
+
+/** The tasks a `background_cancel` call cancelled, which OmO does without a notice. */
+export function cancelledTasks(output: string): string[] {
+  const task = cancelledTask.exec(output)?.[1];
+  if (task !== undefined) return [task];
+  return cancelledSummary.test(output)
+    ? [...output.matchAll(cancelledRow)].flatMap(([, id]) => (id === undefined ? [] : [id]))
+    : [];
+}
+
+/** A task's prompt as OmO sends it to the task's session, without OmO's markers or trailing space. */
+export function taskPrompt(text: string): string {
+  return hideMarkers(text).text.trimEnd();
+}
+
+/**
+ * Whether a session's first prompt starts the task OmO launched with this prompt, both as
+ * `taskPrompt` gives them. OmO may add to the task's prompt after a line break, as it does for a
+ * planning agent, or for a retry of a task the model continued, keeping any space the prompt ended
+ * with before that break.
+ */
+export function startsTask(first: string, prompt: string): boolean {
+  return (
+    first === prompt || (first.startsWith(prompt) && /^[^\S\n]*\n/.test(first.slice(prompt.length)))
   );
 }
 
