@@ -1,18 +1,67 @@
+import type { SessionPrompt } from "@opencode/plugin/promise/session";
+import type { PromptMention } from "@opencode/schema/prompt";
 import { z } from "zod";
+import { checkedMention, offsetMention, withMention } from "../prompt-mentions.js";
 
 /** Prompt metadata listing the OmO markers taken out of a stored user prompt's text. */
 export const markerMetadata = "omsago.markers";
+const markerEditsMetadata = "omsago.markerEdits";
+const storedEdits = z.array(z.object({ offset: z.number().int().nonnegative(), text: z.string() }));
 
-/**
- * OmO tags its own prompts with HTML comments such as `<!-- OMO_INTERNAL_NOREPLY -->` and reads
- * them back from history to recognize its notices. Native history and the model get the text
- * without them; the legacy history OmO reads shows them again.
- */
+// OmO reads these comments from legacy history to recognize its notices.
 const marker = /\s*<!--\s*OMO_[A-Z_]+\s*-->/g;
 
+function markerEdits(text: string) {
+  let clean = "";
+  let cursor = 0;
+  const edits = [];
+  const markers = [];
+  for (const match of text.matchAll(marker)) {
+    const removed = match[0];
+    clean += text.slice(cursor, match.index);
+    edits.push({ offset: clean.length, text: removed });
+    markers.push(removed.trim());
+    cursor = match.index + removed.length;
+  }
+  if (edits.length === 0) return { text, markers, edits };
+  const suffix = text.slice(cursor);
+  const retained = suffix.trimEnd();
+  clean += retained;
+  const trailing = suffix.slice(retained.length);
+  if (trailing.length > 0) edits.push({ offset: clean.length, text: trailing });
+  return { text: clean, markers, edits };
+}
+
 export function hideMarkers(text: string): { text: string; markers: string[] } {
-  const markers = text.match(marker)?.map((found) => found.trim()) ?? [];
-  return { text: markers.length === 0 ? text : text.replace(marker, "").trimEnd(), markers };
+  const { text: clean, markers } = markerEdits(text);
+  return { text: clean, markers };
+}
+
+export function stripPromptMarkers(event: SessionPrompt): void {
+  const original = event.prompt.text;
+  const { text, markers, edits } = markerEdits(original);
+  if (edits.length === 0) return;
+  const rebase = (candidate: PromptMention | undefined): PromptMention | undefined => {
+    const mention = checkedMention(candidate, original);
+    if (mention === undefined) return undefined;
+    let removed = 0;
+    for (const edit of edits) {
+      const start = edit.offset + removed;
+      if (start >= mention.end) break;
+      removed += edit.text.length;
+      if (start + edit.text.length > mention.start) return undefined;
+    }
+    return checkedMention(offsetMention(mention, -removed), text);
+  };
+  const { files, agents, skills } = event.prompt;
+  event.prompt.text = text;
+  if (files !== undefined)
+    event.prompt.files = files.map((file) => withMention(file, rebase(file.mention)));
+  if (agents !== undefined)
+    event.prompt.agents = agents.map((agent) => withMention(agent, rebase(agent.mention)));
+  if (skills !== undefined)
+    event.prompt.skills = skills.map((skill) => withMention(skill, rebase(skill.mention)));
+  event.metadata = { ...event.metadata, [markerMetadata]: markers, [markerEditsMetadata]: edits };
 }
 
 export function storedMarkers(metadata: Readonly<Record<string, unknown>> | undefined): string[] {
@@ -24,6 +73,45 @@ export function showMarkers(
   text: string,
   metadata: Readonly<Record<string, unknown>> | undefined,
 ): string {
+  return restoreMarkers(text, metadata).text;
+}
+
+export function restoreMarkers(
+  text: string,
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): {
+  readonly text: string;
+  readonly mention: (candidate: PromptMention | undefined) => PromptMention | undefined;
+} {
   const markers = storedMarkers(metadata);
-  return markers.length === 0 ? text : [text, ...markers].join("\n");
+  const parsed = storedEdits.safeParse(metadata?.[markerEditsMetadata]);
+  const edits =
+    markers.length > 0 &&
+    parsed.success &&
+    parsed.data.every(
+      (edit, index, all) =>
+        edit.offset <= text.length && edit.offset >= (all[index - 1]?.offset ?? 0),
+    )
+      ? parsed.data
+      : [];
+  let cursor = 0;
+  let restored = "";
+  for (const edit of edits) {
+    restored += text.slice(cursor, edit.offset) + edit.text;
+    cursor = edit.offset;
+  }
+  return {
+    text: edits.length === 0 ? [text, ...markers].join("\n") : restored + text.slice(cursor),
+    mention(candidate: PromptMention | undefined): PromptMention | undefined {
+      const mention = checkedMention(candidate, text);
+      if (mention === undefined) return undefined;
+      let inserted = 0;
+      for (const edit of edits) {
+        if (edit.offset >= mention.end) break;
+        if (edit.offset > mention.start) return undefined;
+        inserted += edit.text.length;
+      }
+      return offsetMention(mention, inserted);
+    },
+  };
 }
