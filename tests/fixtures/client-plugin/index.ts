@@ -12,6 +12,7 @@ import {
   verifyStop,
   verifyTodoFailure,
 } from "./stability.js";
+import { verifySubagents } from "./subagents.js";
 import { systemPrefix, systemProbe } from "./system.js";
 import { toastProbe, toastPrompt } from "./toasts.js";
 import { verifyRestoredTodos, verifyTodos } from "./todos.js";
@@ -108,6 +109,7 @@ export default Plugin.define({
               const stop = await verifyStop(context, bridge);
               const lifecycle = await verifyLifecycle(context, bridge, model);
               const locationScope = await verifyLocationScope(context, bridge);
+              const subagents = await verifySubagents(context, model);
               await report(event.sessionID, {
                 ...result,
                 toastSessions,
@@ -116,6 +118,7 @@ export default Plugin.define({
                 ...stop,
                 ...lifecycle,
                 locationScope,
+                subagents,
                 systemMetadata: probe.verify(),
               });
             },

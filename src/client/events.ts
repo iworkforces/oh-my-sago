@@ -13,6 +13,7 @@ import {
   SessionStatusKind,
   goalStatuses,
 } from "../enums.js";
+import type { Subagent } from "../subagents.js";
 import { BridgeError, assertNever } from "./errors.js";
 import { legacyError, legacyMessages } from "./messages.js";
 import {
@@ -25,6 +26,7 @@ import {
 } from "./sessions.js";
 import { abortedBy, raceAbort } from "./signal.js";
 import type { ClientSessionState } from "./state.js";
+import { activeSubagents, subagentSnapshot, type SubagentSnapshot } from "./subagents.js";
 import { forSession } from "./toast-session.js";
 import { recordTodos } from "./todos.js";
 
@@ -138,6 +140,8 @@ export interface ClientEvents {
   start(hooks: LegacyEventSink): Promise<void>;
   /** Starts no handler from now on and waits up to `stopMs` for the one in flight; idempotent. */
   stop(): Promise<void>;
+  /** A session's descendants doing work now, from the snapshots of this location's sessions. */
+  subagents(parentID: string): Subagent[];
 }
 
 export function clientEvents(
@@ -150,7 +154,7 @@ export function clientEvents(
 ): ClientEvents {
   const { startMs, stopMs } = { ...defaultBounds, ...bounds };
   const controller = new AbortController();
-  const sessions = new Map<string, SessionInfo>();
+  const sessions = new Map<string, SubagentSnapshot>();
   const messages = new Map<string, SessionMessagesResponse>();
   /** The latest `time.idle` per session that OmO has been told about, so a resync can spot missed turns. */
   const settled = new Map<string, number | undefined>();
@@ -254,7 +258,7 @@ export function clientEvents(
         messages.set(session.id, current);
       };
       const deleted = async (sessionID: string): Promise<void> => {
-        const session = sessions.get(sessionID);
+        const session = sessions.get(sessionID)?.session;
         forget(sessionID);
         // Only another location's sessions go unobserved, and their deletion is not ours to announce.
         if (session === undefined) return;
@@ -317,7 +321,7 @@ export function clientEvents(
                 signal,
                 context.session.context({ sessionID }, options),
               );
-              sessions.set(sessionID, session);
+              sessions.set(sessionID, subagentSnapshot(session, records));
               snapshots.set(sessionID, { session, records, diffed: false });
             } catch (error) {
               if (stopped(error)) throw error;
@@ -508,7 +512,7 @@ export function clientEvents(
 
       /** Announces what changed in a session while no stream was delivering its events. */
       const catchUp = async (session: SessionInfo): Promise<void> => {
-        const known = sessions.get(session.id);
+        const known = sessions.get(session.id)?.session;
         const idle = session.time.idle;
         const finished =
           !isBusy(session) &&
@@ -516,12 +520,14 @@ export function clientEvents(
           idle !== settled.get(session.id) &&
           !waits.has(session.id);
         if (!isBusy(session)) retries.clear(session.id);
-        if (!finished && JSON.stringify(known) === JSON.stringify(session)) return;
+        const activeChild =
+          session.parentID !== undefined && (isBusy(session) || waits.has(session.id));
+        if (!activeChild && !finished && JSON.stringify(known) === JSON.stringify(session)) return;
         const records = await raceAbort(
           signal,
           context.session.context({ sessionID: session.id }, options),
         );
-        sessions.set(session.id, session);
+        sessions.set(session.id, subagentSnapshot(session, records));
         const info = legacySession(session, context.app.version);
         if (known === undefined)
           await emit(session.id, { type: LegacyEventType.SessionCreated, properties: { info } });
@@ -551,7 +557,7 @@ export function clientEvents(
           // A hold released meanwhile ends its turn as usual, idle and all.
           if (!holds.parked(sessionID)) return;
           const ranOn = holds.announce(sessionID);
-          sessions.set(sessionID, session);
+          sessions.set(sessionID, subagentSnapshot(session, records));
           if (ranOn) await emit(sessionID, status(sessionID, SessionStatusKind.Busy));
           await emitMessages(session, records);
           await emit(sessionID, status(sessionID, SessionStatusKind.Idle));
@@ -575,10 +581,28 @@ export function clientEvents(
           else disown(session.id);
         }
         if (!announce) {
-          for (const session of fresh.values()) {
-            sessions.set(session.id, session);
-            settled.set(session.id, session.time.idle);
-          }
+          await Promise.all(
+            Array.from(fresh.values(), async (session) => {
+              let records: readonly SessionMessageInfo[] = [];
+              if (session.parentID !== undefined && isBusy(session)) {
+                try {
+                  records = await raceAbort(
+                    signal,
+                    context.session.context({ sessionID: session.id }, options),
+                  );
+                } catch (error) {
+                  if (stopped(error)) throw error;
+                  if (error instanceof Error && error.name === ErrorName.SessionNotFound) return;
+                  console.warn("Client bridge could not seed a child's resolved model", {
+                    sessionID: session.id,
+                    error,
+                  });
+                }
+              }
+              sessions.set(session.id, subagentSnapshot(session, records));
+              settled.set(session.id, session.time.idle);
+            }),
+          );
           return;
         }
         for (const sessionID of [...sessions.keys()].filter((id) => !fresh.has(id))) {
@@ -779,5 +803,6 @@ export function clientEvents(
       stopping ??= halt();
       return stopping;
     },
+    subagents: (parentID) => activeSubagents({ sessions, retries, waits, holds }, parentID),
   };
 }
