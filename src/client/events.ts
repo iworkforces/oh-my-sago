@@ -530,8 +530,7 @@ export function clientEvents(
         if (isBusy(session) && (known === undefined || !isBusy(known)))
           await emit(session.id, status(session.id, SessionStatusKind.Busy));
         await emitMessages(session, records);
-        if (isBusy(session)) holds.running(session.id, true);
-        else holds.running(session.id, false, session.time.idle);
+        holds.observed(session.id, isBusy(session), session.time.idle);
         if (!finished) return;
         settled.set(session.id, idle);
         resynced.set(session.id, idle);

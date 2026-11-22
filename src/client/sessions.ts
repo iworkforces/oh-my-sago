@@ -186,8 +186,10 @@ export class IdleHolds {
   readonly #firstPrompts = new Map<string, string | undefined>();
   #order = 0;
   #launchMs = omoTaskTtlMs;
-  /** When each adopted child's running execution started. */
+  /** When each adopted child's first execution started, while it runs. */
   readonly #running = new Map<string, number>();
+  /** Adopted children whose first execution is over. */
+  readonly #ranOnce = new Set<string>();
   /** A time OmO surely checked its queue at or after, shown by a run that ended. */
   #checked = Number.NEGATIVE_INFINITY;
   readonly #holds = new Map<string, Hold>();
@@ -234,18 +236,25 @@ export class IdleHolds {
   }
   /**
    * Records an adopted child's execution starting, or ending at a time. OmO checks its queue only
-   * while one of its background tasks runs, which a child running a task OmO reported shows.
+   * while one of its background tasks runs, which the first execution of a child running a task OmO
+   * reported shows until OmO completes the task. A later execution may run after that.
    */
   running(sessionID: string, busy: boolean, at: number = Date.now()): void {
-    if (!this.#adopted.has(sessionID)) return;
-    const since = this.#running.get(sessionID);
-    if (busy) {
-      if (since === undefined) this.#running.set(sessionID, at);
-      return;
+    if (!this.#adopted.has(sessionID) || this.#ranOnce.has(sessionID)) return;
+    if (!busy) this.#ended(sessionID, at);
+    else if (!this.#running.has(sessionID)) this.#running.set(sessionID, at);
+  }
+  /**
+   * Records an adopted child's state as a snapshot after a stream gap shows it. Once any execution
+   * ended, the first is over, at a time the gap may hide.
+   */
+  observed(sessionID: string, busy: boolean, idle: number | undefined): void {
+    if (idle === undefined) {
+      if (busy) this.running(sessionID, true);
+    } else if (this.#adopted.has(sessionID)) {
+      this.#running.delete(sessionID);
+      this.#ranOnce.add(sessionID);
     }
-    if (since === undefined) return;
-    this.#running.delete(sessionID);
-    this.#checked = Math.max(this.#checked, this.#checkedDuring(sessionID, since, at));
   }
   /** Records a task OmO launched from a session without starting it, for the child it starts. */
   launched(parentID: string, taskID: string, titles: readonly string[], prompt: string): void {
@@ -329,6 +338,8 @@ export class IdleHolds {
     if (!hold.claimed) {
       hold.claimed = true;
       this.#wait(sessionID, hold, this.#bounds.notifyMs);
+      // OmO completes or cancels the child's task as it aborts the child.
+      this.#ended(sessionID, Date.now());
     }
     return true;
   }
@@ -407,6 +418,7 @@ export class IdleHolds {
     this.#firstPrompts.delete(sessionID);
     this.#launches.delete(sessionID);
     this.#running.delete(sessionID);
+    this.#ranOnce.delete(sessionID);
     this.#endWait(sessionID);
     for (const [parentID, wait] of this.#notices)
       if (wait.owed.delete(sessionID) && wait.owed.size === 0) this.#endWait(parentID);
@@ -427,6 +439,7 @@ export class IdleHolds {
     this.#assigned.clear();
     this.#firstPrompts.clear();
     this.#running.clear();
+    this.#ranOnce.clear();
   }
   /**
    * A held session has finished its work, and a parent awaiting OmO's notice must look idle to
@@ -513,6 +526,14 @@ export class IdleHolds {
     return (this.#launches.get(parentID) ?? []).filter(
       (launch) => launch.recorded + this.#launchMs > checked,
     );
+  }
+  /** Ends an adopted child's first execution, which may show OmO checked its queue. */
+  #ended(sessionID: string, at: number): void {
+    const since = this.#running.get(sessionID);
+    if (since !== undefined)
+      this.#checked = Math.max(this.#checked, this.#checkedDuring(sessionID, since, at));
+    this.#running.delete(sessionID);
+    this.#ranOnce.add(sessionID);
   }
   /** The latest time a child's run shows OmO checked its queue at or after, if any. */
   #checkedDuring(childID: string, since: number, end: number): number {
