@@ -236,7 +236,7 @@ export class IdleHolds {
    * Records an adopted child's execution starting, or ending at a time. OmO checks its queue only
    * while one of its background tasks runs, which a child running a task OmO reported shows.
    */
-  running(sessionID: string, busy: boolean, at = Date.now()): void {
+  running(sessionID: string, busy: boolean, at: number = Date.now()): void {
     if (!this.#adopted.has(sessionID)) return;
     const since = this.#running.get(sessionID);
     if (busy) {

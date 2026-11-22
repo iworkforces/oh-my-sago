@@ -13,7 +13,7 @@ const continuationMarker = z.object({
 /** OmO takes its config profile from an OpenCode config directory under `profiles/<name>`. */
 const profileDirectory = /(?:^|[\\/])profiles[\\/]([^\\/]+)[\\/]*$/;
 /** OmO's `TASK_TTL_MS`: how long it lets a task it launched wait to start, unless its config says. */
-export const omoTaskTtlMs = 30 * 60_000;
+export const omoTaskTtlMs: number = 30 * 60_000;
 /** OmO looks for a project's config file in at most this many directories, from the project's up. */
 const projectDepth = 256;
 
