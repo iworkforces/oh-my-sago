@@ -1,0 +1,43 @@
+# Legacy client bridge
+
+This directory adapts OmO's legacy SDK calls and events to native OpenCode session APIs.
+
+## Transport and reload
+
+- Keep SDK construction and transport in [`createClientBridge`](./index.ts). The SDK's fetch
+  routes requests in process. Keep `http://omsago.invalid` as its internal origin for older
+  bridge versions that still require it during reload handoff.
+- Keep `input.serverUrl` separate. Its loopback returns legacy 404s so OmO's own fetch client
+  falls back to the plugin SDK. Don't serve SDK routes on that listener.
+- Keep route and observer handoff and loopback leases keyed by directory across reloads.
+  `stop()` ends event delivery but leaves requests routable. After `close()`, old clients
+  forward later requests to an open bridge for that directory or fail with 503 after the
+  handoff window. The loopback lease can outlive the closed bridge during that window.
+
+## Requests and session status
+
+- Add only operations the bridge can translate in [session-routes.ts](./session-routes.ts).
+  Keep accepted fields explicit in the strict body schemas in [requests.ts](./requests.ts).
+  Malformed bodies return 400; unsupported operations return 501.
+- Keep retry, held idle, and background waits distinct in [sessions.ts](./sessions.ts).
+  Retry status applies only while native execution is busy. A child held for OmO's notice
+  can report idle before the native turn ends; a session waiting on its own background
+  work stays busy to OmO. Don't treat another session's work as a reason to keep it busy.
+- An abort of a held child claims the hold instead of interrupting the native turn.
+  Keep the waits for the claim and the parent's notice bounded.
+
+## Events, prompts, and messages
+
+- In [events.ts](./events.ts), scope delivery by the session's location directory, including
+  moves. Seed snapshots silently; reconcile after stream gaps without repeating settled
+  idles. Preserve lifecycle order and emit message diffs before settling events.
+- In [prompts.ts](./prompts.ts), return an empty 204 for async prompts after admission
+  handling. Synchronous prompts wait and return a projected assistant message tied to the
+  admitted user message, not a native admission record.
+- Keep prompt overrides in the user record's `omsago.client` metadata. In [state.ts](./state.ts),
+  resolve and consume them per primary turn so a queued prompt can't change an earlier request.
+- Use the same projection in [messages.ts](./messages.ts) for reads, sync replies, and event
+  diffs. Keep message and part IDs stable across snapshots.
+
+See [client.test.ts](../../tests/client.test.ts) for compatibility coverage of route contracts,
+reload handoff, location scoping, and event recovery.

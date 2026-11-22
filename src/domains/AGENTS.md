@@ -1,0 +1,43 @@
+# Domain adapters
+
+Follow the [root guide](../../AGENTS.md). This directory adapts legacy OmO config and hooks
+to native OpenCode v2 registrations.
+
+## Registration and native outcomes
+
+- [Server setup](../index.ts) calls [`registerDomains`](index.ts) and owns its disposer.
+  Run `hooks.config` before deriving registrations. Keep transforms and hooks in the
+  async disposal scope so partial setup unwinds and teardown unregisters them.
+- In [index.ts](index.ts), `shell.env` and `permission.ask` refine native results.
+  Accept only string-valued environment maps and recognized permission effects.
+  If the hook throws or produces invalid output, warn and keep the native result.
+
+## Config adapters
+
+- [agents.ts](agents.ts) applies overrides and defaults. Remove agents with disabled or invalid
+  definitions rather than leaving a less restricted native agent. Keep the native default for
+  invalid choices. Order rules as global tool denials, global permissions, agent tool toggles,
+  then explicit agent permissions. Deny invalid global rules at the affected action and resource
+  instead of skipping them.
+- [permissions.ts](permissions.ts) maps legacy actions and rule shapes to native ones.
+  Keep invalid agent-level rules as errors so `agents.ts` can remove the invalid agent.
+- [commands.ts](commands.ts) validates agent and model switches via [model.ts](../session/model.ts)
+  before changing the session. Substitute `$ARGUMENTS` and numbered arguments before the hook.
+  Reject subtasks, shell or file expansion, and non-text parts returned by the hook.
+  Apply switches only after the hook output is accepted. Keep prompt mentions via [prompt.ts](prompt.ts).
+- [mcp.ts](mcp.ts) keeps native configured definitions over competing legacy definitions.
+  Toggle-only entries update existing servers. Honor `enabled: false` for an existing
+  server even if the rest of the legacy entry is malformed.
+
+## Tools and values
+
+- [tools.ts](tools.ts) prepares schemas and adapts tool hooks. Don't rewrap unchanged native
+  tools or replace a completed result when the legacy after-hook fails.
+- [value.ts](value.ts) owns tool aliases and the `path` / `filePath` round trip for
+  read, write, and edit. `degradedMetadata` warns and drops incompatible top-level keys
+  while keeping compatible keys.
+
+## Regression coverage
+
+- [Domain test](../../tests/domains.test.ts) runs the [CLI fixture](../../tests/fixtures/domain-scenario.ts).
+  Start there for command rejection, hook fallback, metadata, MCP isolation, and disposal.

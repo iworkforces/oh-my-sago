@@ -1,0 +1,43 @@
+# Shared OpenCode fixture harness
+
+This harness runs compatibility scenarios against the installed OpenCode CLI.
+Use the [root guide](../../AGENTS.md) for repository-wide checks.
+
+## Scenario and fixture owners
+
+- [Client tests](../client.test.ts) run the [bridge scenario](client-scenario.ts) and
+  [todo restart scenario](client-todo-scenario.ts) with [client-plugin](client-plugin/).
+  The [client-plugin guide](client-plugin/AGENTS.md) owns individual probes and their matching JSON changes.
+- [Discovery tests](../discovery.test.ts) run the [discovery scenario](discovery-scenario.ts);
+  [discovery-plugin](discovery-plugin/) wraps the server entry for command and skill discovery.
+- [Domain tests](../domains.test.ts) run the [domain scenario](domain-scenario.ts);
+  [domain-plugin](domain-plugin/), the host default, exercises native registration and legacy hooks.
+- [OmO integration](../omsg.test.ts) runs the [omsago scenario](omsago-scenario.ts), with
+  [delegation](omsago-delegation.ts) and [lifecycle](omsago-lifecycle.ts) helpers.
+  [omsago-plugin](omsago-plugin/) wraps the real server entry and records setup and cleanup;
+  [provider-plugin](provider-plugin/) scripts the model responses for that scenario.
+- [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)
+  directly with JSON on stdin. It does not use the CLI harness.
+
+## Build a scenario
+
+1. Call [runScenario](run-scenario.ts) with a fixture-relative script path. It runs a Bun child
+   from the repo root, passes the temp workspace as `process.argv[2]`, and gives the child its own
+   home (`HOME` and `OPENCODE_TEST_HOME`), XDG config/cache/data/state, temp and runtime caches.
+2. Validate the workspace argument and write any scenario config under the supplied temp paths.
+   Start [cliHost](cli-host.ts) with `await using`; pass the fixture plugin paths and settings
+   the scenario needs. Use [scripted-provider.ts](scripted-provider.ts) for local
+   `omsago-test/scripted` generation. Keep test turns offline and credential-free.
+3. Use `host.request` for JSON routes or `host.locationFetch` for the SDK. The host checks the
+   installed platform CLI against its package version, binds to `127.0.0.1` on an ephemeral port,
+   and adds a generated Basic auth credential and `location[directory]` to each request.
+4. Emit one JSON result on stdout and put diagnostics on stderr. The caller checks
+   `expect(result.exitCode, result.stderr).toBe(0)` before comparing the parsed JSON.
+
+## Timeouts and cleanup
+
+- `host.request` has a 60 s deadline, the CLI a 90 s deadline, and the scenario child a 100 s
+  deadline. Set the test timeout explicitly and bound any SDK streams or waits you add.
+- Close scenario-owned subscriptions and timers in `finally`. The host closes stdin, stops and
+  awaits the CLI, cancels its stdout reader, and reports teardown on stderr. The runner kills
+  and awaits a still-running scenario child and removes the temp tree in its outer `finally`.
