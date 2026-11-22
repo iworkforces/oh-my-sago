@@ -18,6 +18,7 @@ function fakeHost(failure?: Failure) {
   const events = new EventEmitter();
   const rpc = new EventEmitter();
   const toasts: Parameters<Plugin.Context["ui"]["toast"]["show"]>[0][] = [];
+  const slots = new Set<Parameters<Plugin.Context["ui"]["slot"]>[0]>();
   const error = new Error("toast forwarding unavailable");
   const router: { route: Route } = { route: { type: "session", sessionID: "ses_open" } };
   const context = {
@@ -52,6 +53,12 @@ function fakeHost(failure?: Failure) {
       },
     },
     ui: {
+      slot(claim) {
+        slots.add(claim);
+        return () => {
+          slots.delete(claim);
+        };
+      },
       router: {
         current() {
           return router.route;
@@ -72,15 +79,15 @@ function fakeHost(failure?: Failure) {
     readonly data: Pick<Plugin.Context["data"], "on"> & {
       readonly session: Pick<Plugin.Context["data"]["session"], "root">;
     };
-    readonly ui: Pick<Plugin.Context["ui"], "toast"> & {
+    readonly ui: Pick<Plugin.Context["ui"], "slot" | "toast"> & {
       readonly router: Pick<Plugin.Context["ui"]["router"], "current">;
     };
   };
-  return { context, events, rpc, router, toasts, error };
+  return { context, events, rpc, router, slots, toasts, error };
 }
 
 async function load() {
-  const { context, events, rpc, router, toasts } = fakeHost();
+  const { context, events, rpc, router, slots, toasts } = fakeHost();
   // Exercise the exported definition with only the SDK capabilities it uses.
   const cleanup: unknown = await Reflect.apply(plugin.setup, undefined, [context]);
   assert.ok(typeof cleanup === "function");
@@ -88,12 +95,22 @@ async function load() {
     events,
     rpc,
     router,
+    slots,
     toasts,
     async [Symbol.asyncDispose]() {
       await Reflect.apply(cleanup, undefined, []);
     },
   };
 }
+
+test("TUI appends the subagent section to the native sidebar while the plugin is loaded", async () => {
+  const host = await load();
+
+  expect([...host.slots].map((slot) => slot.append)).toEqual(["sidebar.content"]);
+
+  await host[Symbol.asyncDispose]();
+  expect(host.slots.size).toBe(0);
+});
 
 test("TUI setup waits for a session event before showing a toast", async () => {
   await using host = await load();

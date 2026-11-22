@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui";
+import { subagentSidebar } from "./subagent-sidebar.js";
 import { toastRpc } from "./toast.js";
 
 const plugin: Plugin.Definition = Plugin.define({
@@ -36,6 +37,12 @@ const plugin: Plugin.Definition = Plugin.define({
           ...(duration === undefined ? {} : { duration }),
           ...(sessionID === undefined ? {} : { sessionID }),
         });
+      }),
+    );
+    stack.defer(
+      context.ui.slot({
+        append: "sidebar.content",
+        render: (input) => subagentSidebar(context, input),
       }),
     );
     const owned = stack.move();

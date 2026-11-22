@@ -1,0 +1,183 @@
+import type { Plugin } from "@opencode/plugin/tui";
+import type { BaseRenderable, RGBA } from "@opentui/core";
+import { createElement, type JSX, spread } from "@opentui/solid";
+import { type Accessor, createEffect, createSignal, Index, onCleanup } from "solid-js";
+import { type Subagent, type SubagentStatus, subagentsRpc } from "./subagents.js";
+
+type Theme = Plugin.Context["theme"];
+
+/** How long the list rests between one answer and the next request. */
+const refreshMs = 1000;
+
+// Running shares the native Todo's in-progress ink; a retry is a failing provider call.
+const statuses: {
+  readonly [Status in SubagentStatus]: {
+    readonly label: string;
+    readonly ink: (theme: Theme) => RGBA;
+  };
+} = {
+  running: { label: "Running", ink: (theme) => theme.text.feedback.warning.base },
+  retrying: { label: "Retrying", ink: (theme) => theme.text.feedback.error.base },
+  waiting: { label: "Waiting", ink: (theme) => theme.text.muted },
+};
+// Every status takes the longest label's cells, so the titles line up.
+const statusWidth = Math.max(...Object.values(statuses).map(({ label }) => label.length));
+
+/**
+ * Failures that pass on their own: the server has not registered the RPC yet or is reloading it,
+ * runs an omsago without the method, or dropped the connection the client reconnects.
+ */
+function isExpected(error: unknown): boolean {
+  if (error instanceof Error)
+    return error.name === "ClientError" && "reason" in error && error.reason === "Transport";
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "type" in error &&
+    (error.type === "rpc.unavailable" || error.type === "rpc.method_not_found")
+  );
+}
+
+// Titles are user or model text: a line break or control character would break the one-line row.
+const plain = (title: string): string => title.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim();
+
+const sameRows = (a: readonly Subagent[], b: readonly Subagent[]): boolean =>
+  a.length === b.length &&
+  a.every((row, index) => {
+    const other = b[index];
+    return (
+      other !== undefined &&
+      row.id === other.id &&
+      row.title === other.title &&
+      row.status === other.status &&
+      row.model?.providerID === other.model?.providerID &&
+      row.model?.id === other.model?.id &&
+      row.model?.variant === other.model?.variant
+    );
+  });
+
+function element<Tag extends string & keyof JSX.IntrinsicElements>(
+  tag: Tag,
+  props: JSX.IntrinsicElements[Tag],
+): BaseRenderable {
+  const node = createElement(tag);
+  spread(node, props);
+  return node;
+}
+
+function subagentRow(theme: Theme, row: Accessor<Subagent>): BaseRenderable {
+  return element("box", {
+    minWidth: 0,
+    children: [
+      element("box", {
+        flexDirection: "row",
+        gap: 1,
+        minWidth: 0,
+        children: [
+          element("text", {
+            width: statusWidth,
+            flexShrink: 0,
+            wrapMode: "none",
+            get fg() {
+              return statuses[row().status].ink(theme);
+            },
+            get children() {
+              return statuses[row().status].label;
+            },
+          }),
+          element("text", {
+            flexGrow: 1,
+            flexShrink: 1,
+            minWidth: 0,
+            wrapMode: "none",
+            truncate: true,
+            get fg() {
+              return theme.text.base;
+            },
+            get children() {
+              return plain(row().title) || "Subagent";
+            },
+          }),
+        ],
+      }),
+      element("text", {
+        minWidth: 0,
+        wrapMode: "char",
+        get fg() {
+          return theme.text.muted;
+        },
+        get children() {
+          const model = row().model;
+          return model === undefined
+            ? "Model pending"
+            : plain(`${model.providerID}/${model.id} · ${model.variant ?? "default"}`);
+        },
+      }),
+    ],
+  });
+}
+
+/**
+ * The routed session's active subagents, a section of the native sidebar shown only while one is.
+ * It asks on mount and again a second after each answer, so requests never overlap; a session change
+ * or unmount aborts the request in flight and drops its answer.
+ */
+export function subagentSidebar(
+  context: Plugin.Context,
+  slot: { readonly sessionID: string },
+): BaseRenderable {
+  const subagents = context.client.rpc(subagentsRpc);
+  const theme = context.theme;
+  const [rows, setRows] = createSignal<readonly Subagent[]>([], { equals: sameRows });
+  createEffect(() => {
+    const sessionID = slot.sessionID;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // One warning per failure streak, so a broken server does not log every second.
+    let warned = false;
+    onCleanup(() => {
+      controller.abort();
+      clearTimeout(timer);
+    });
+    setRows([]);
+    const refresh = async (): Promise<void> => {
+      try {
+        const next = await subagents.list({ sessionID }, { signal });
+        if (signal.aborted) return;
+        setRows(next);
+        warned = false;
+      } catch (error) {
+        if (signal.aborted) return;
+        // The rows stay: a failed request does not mean the subagents stopped.
+        if (!warned && !isExpected(error)) {
+          warned = true;
+          console.warn("omsago: Could not list the session's subagents", { sessionID, error });
+        }
+      }
+      timer = setTimeout(() => {
+        void refresh();
+      }, refreshMs);
+    };
+    void refresh();
+  });
+  return element("box", {
+    get visible() {
+      return rows().length > 0;
+    },
+    children: [
+      element("text", {
+        get fg() {
+          return theme.text.base;
+        },
+        children: element("b", { children: "Subagents" }),
+      }),
+      Index({
+        get each() {
+          return rows();
+        },
+        children: (row) => subagentRow(theme, row),
+      }),
+    ],
+  });
+}
