@@ -1,40 +1,66 @@
 import type { CommandInvocation } from "@opencode/plugin/promise/command";
 import type { Plugin } from "@opencode/plugin";
+import type { PromptMention } from "@opencode/schema/prompt";
+import {
+  checkedMention,
+  offsetMention,
+  unchangedMention,
+  withMention,
+} from "../prompt-mentions.js";
 
 type NativePrompt = Pick<
   Parameters<Plugin.Context["session"]["prompt"]>[0],
   "text" | "files" | "agents" | "skills"
 >;
 
-export function promptInput(prompt: CommandInvocation["prompt"]): NativePrompt {
+export function promptInput(
+  prompt: CommandInvocation["prompt"],
+  expanded: { readonly text: string; readonly argumentsAt: number | undefined },
+  text: string,
+): NativePrompt {
+  const { argumentsAt } = expanded;
+  const argumentsSpan =
+    argumentsAt === undefined
+      ? undefined
+      : {
+          text: prompt.text,
+          start: argumentsAt,
+          end: argumentsAt + prompt.text.length,
+        };
+  const verbatim = unchangedMention(argumentsSpan, expanded.text, text);
+  const rebase = (candidate: PromptMention | undefined) => {
+    const mention = checkedMention(candidate, prompt.text);
+    return mention === undefined || verbatim === undefined
+      ? undefined
+      : offsetMention(mention, verbatim.start);
+  };
   return {
-    text: prompt.text,
+    text,
     ...(prompt.files === undefined
       ? {}
       : {
-          files: prompt.files.map((file) => ({
-            uri: file.uri,
-            ...(file.source === undefined ? {} : { source: file.source }),
-            ...(file.name === undefined ? {} : { name: file.name }),
-            ...(file.description === undefined ? {} : { description: file.description }),
-            ...(file.mention === undefined ? {} : { mention: file.mention }),
-          })),
+          files: prompt.files.map(({ uri, source, name, description, mention }) =>
+            withMention(
+              {
+                uri,
+                ...(source === undefined ? {} : { source }),
+                ...(name === undefined ? {} : { name }),
+                ...(description === undefined ? {} : { description }),
+                mention,
+              },
+              rebase(mention),
+            ),
+          ),
         }),
     ...(prompt.agents === undefined
       ? {}
       : {
-          agents: prompt.agents.map((agent) => ({
-            name: agent.name,
-            ...(agent.mention === undefined ? {} : { mention: agent.mention }),
-          })),
+          agents: prompt.agents.map((agent) => withMention(agent, rebase(agent.mention))),
         }),
     ...(prompt.skills === undefined
       ? {}
       : {
-          skills: prompt.skills.map((skill) => ({
-            id: skill.id,
-            ...(skill.mention === undefined ? {} : { mention: skill.mention }),
-          })),
+          skills: prompt.skills.map((skill) => withMention(skill, rebase(skill.mention))),
         }),
   };
 }

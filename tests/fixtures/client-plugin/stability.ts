@@ -606,7 +606,10 @@ async function verifySuccessor(context: Plugin.Context): Promise<"passed"> {
   await late.close();
   await notFound(late.input.serverUrl);
   const lookup = nextLookup();
-  const pending = late.input.client.app.agents();
+  // Discover agents in the loaded location. Looking them up in the synthetic transport directory
+  // starts another native plugin instance there, defeating the no-successor checks below.
+  const query = { directory: context.location.directory };
+  const pending = late.input.client.app.agents({ query });
   await Promise.race([lookup, pending]);
   const reloaded = createClientBridge(located, toasts);
   cleanup.defer(() => reloaded.close());
@@ -620,7 +623,9 @@ async function verifySuccessor(context: Plugin.Context): Promise<"passed"> {
   assert.ok(registered instanceof Set && registered.size === 1);
   const route: unknown = [...registered][0];
   assert.ok(isRoute(route));
-  const foreign = await route(new Request("http://omsago-next.invalid/agent"));
+  const foreign = await route(
+    new Request(`http://omsago-next.invalid/agent?${new URLSearchParams(query).toString()}`),
+  );
   assert.equal(foreign.status, 200);
   await foreign.body?.cancel();
   const misdirected = await reloaded.input.client.app.agents({

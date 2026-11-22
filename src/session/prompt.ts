@@ -1,12 +1,22 @@
 import type { Plugin } from "@opencode/plugin";
 import type { SessionPrompt } from "@opencode/plugin/promise/session";
+import type { PromptMention } from "@opencode/schema/prompt";
 import type { Hooks } from "@opencode-ai/plugin";
 import type { Part, UserMessage } from "@opencode-ai/sdk";
 import { CompatibilityError } from "../domains/value.js";
 import { clientMetadata, promptOverrides } from "../client/state.js";
 import { BridgeError } from "../client/errors.js";
 import { assertNever } from "../client/errors.js";
-import { MessageRole, PartKind } from "../enums.js";
+import { MessageRole, PartKind, PromptFileSourceKind } from "../enums.js";
+import {
+  checkedMention,
+  joinedPromptText,
+  legacyFileSource,
+  legacyMention,
+  nativeAgentMention,
+  nativeFileMention,
+  withMention,
+} from "../prompt-mentions.js";
 import { applySwitch, resolveSwitch } from "./model.js";
 
 export async function transformPrompt(
@@ -33,25 +43,41 @@ export async function transformPrompt(
     model,
     ...(stored.variant === undefined ? {} : { variant: stored.variant }),
   };
-  const parts: Part[] = [
-    { ...identity, id: `${event.messageID}:text`, type: PartKind.Text, text: event.prompt.text },
-  ];
-  for (const [index, file] of (event.prompt.files ?? []).entries()) {
+  const originalText = { id: `${event.messageID}:text`, text: event.prompt.text };
+  const parts: Part[] = [{ ...identity, type: PartKind.Text, ...originalText }];
+  const originalFiles = new Map(
+    (event.prompt.files ?? []).map((file, index) => {
+      const mention = checkedMention(file.mention, originalText.text);
+      const uri =
+        file.source?.type === PromptFileSourceKind.Uri
+          ? file.source.uri
+          : file.source === undefined
+            ? file.uri
+            : undefined;
+      const source = legacyFileSource(uri, mention);
+      const id: string = `${event.messageID}:file:${index}`;
+      return [id, { file, source, mention, uri }] as const;
+    }),
+  );
+  for (const [id, { file, source }] of originalFiles) {
     parts.push({
       ...identity,
-      id: `${event.messageID}:file:${index}`,
+      id,
       type: PartKind.File,
       mime: "application/octet-stream",
       url: file.uri,
       ...(file.name === undefined ? {} : { filename: file.name }),
+      ...(source === undefined ? {} : { source }),
     });
   }
   for (const [index, agent] of (event.prompt.agents ?? []).entries()) {
+    const mention = checkedMention(agent.mention, originalText.text);
     parts.push({
       ...identity,
       id: `${event.messageID}:agent:${index}`,
       type: PartKind.Agent,
       name: agent.name,
+      ...(mention === undefined ? {} : { source: legacyMention(mention) }),
     });
   }
   const output = { message, parts };
@@ -66,31 +92,59 @@ export async function transformPrompt(
     },
     output,
   );
-  const texts: string[] = [];
+  const joined = joinedPromptText(output.parts.filter((part) => part.type === PartKind.Text));
+  const restoreMention = (
+    mention: PromptMention | undefined,
+    original: PromptMention | undefined,
+  ): PromptMention | undefined => {
+    // Unchanged coordinates came from the projected input text part, not a newly added part.
+    return mention !== undefined &&
+      mention.start === original?.start &&
+      mention.end === original.end &&
+      mention.text === original.text
+      ? joined.fromPart(mention, originalText)
+      : joined.resolve(mention);
+  };
   const files = [];
   const agents = [];
   for (const part of output.parts) {
     switch (part.type) {
       case PartKind.Text:
-        if (part.ignored !== true) texts.push(part.text);
         break;
       case PartKind.File: {
-        const original = event.prompt.files?.find(
-          (_file, fileIndex) => part.id === `${event.messageID}:file:${fileIndex}`,
+        const candidate = originalFiles.get(part.id);
+        const original = candidate?.file.uri === part.url ? candidate : undefined;
+        const mention = restoreMention(
+          part.source === undefined
+            ? original?.source === undefined
+              ? original?.mention
+              : undefined
+            : nativeFileMention(part.source, original === undefined ? part.url : original.uri),
+          original?.mention,
         );
-        const { name: _name, ...rest } = original ?? { uri: part.url };
-        files.push({
-          ...rest,
-          uri: part.url,
-          ...(part.filename === undefined ? {} : { name: part.filename }),
-        });
+        const { name: _name, ...rest } = original?.file ?? {};
+        files.push(
+          withMention(
+            {
+              ...rest,
+              uri: part.url,
+              ...(part.filename === undefined ? {} : { name: part.filename }),
+            },
+            mention,
+          ),
+        );
         break;
       }
       case PartKind.Agent: {
         const original = event.prompt.agents?.find(
-          (_agent, index) => part.id === `${event.messageID}:agent:${index}`,
+          (agent, index) =>
+            part.id === `${event.messageID}:agent:${index}` && part.name === agent.name,
         );
-        agents.push({ ...original, name: part.name });
+        const mention = restoreMention(
+          nativeAgentMention(part.source),
+          checkedMention(original?.mention, originalText.text),
+        );
+        agents.push(withMention({ ...original, name: part.name }, mention));
         break;
       }
       case PartKind.Compaction:
@@ -116,9 +170,13 @@ export async function transformPrompt(
         : undefined,
   });
   await applySwitch(context, event.sessionID, switching);
-  event.prompt.text = texts.join("\n");
+  event.prompt.text = joined.text;
   event.prompt.files = files;
   event.prompt.agents = agents;
+  if (event.prompt.skills !== undefined)
+    event.prompt.skills = event.prompt.skills.map((skill) =>
+      withMention(skill, joined.fromPart(skill.mention, originalText)),
+    );
   const chosen = typeof updated.variant === "string" ? updated.variant : undefined;
   if (updated.system !== undefined || updated.tools !== undefined || chosen !== stored.variant) {
     const { variant: _variant, ...overrides } = stored;

@@ -40,16 +40,29 @@ type ListShape = {
   readonly input: z.ZodObject<{ sessionID: z.ZodString }>;
   readonly output: z.ZodArray<z.ZodObject<SubagentShape>>;
 };
+type WatchShape = {
+  readonly input: z.ZodObject<{ sessionID: z.ZodString; cursor: z.ZodOptional<z.ZodString> }>;
+  readonly output: z.ZodObject<{
+    cursor: z.ZodString;
+    rows: z.ZodArray<z.ZodObject<SubagentShape>>;
+  }>;
+};
+export type SubagentWatchInput = z.infer<WatchShape["input"]>;
+export type SubagentWatchSnapshot = z.infer<WatchShape["output"]>;
 
-/** Lists a session's active descendants, oldest first; empty when none is active. */
+/** Lists or watches a session's active descendants, oldest first; empty when none is active. */
 export const subagentsRpc: {
   readonly id: "omsago.subagents";
-  readonly methods: { readonly list: ListShape };
+  readonly methods: { readonly list: ListShape; readonly watch: WatchShape };
   readonly events: Readonly<Record<string, never>>;
 } = Rpc.define({
   id: "omsago.subagents",
   methods: {
     list: { input: z.object({ sessionID: z.string() }), output: z.array(subagent) },
+    watch: {
+      input: z.object({ sessionID: z.string(), cursor: z.string().optional() }),
+      output: z.object({ cursor: z.string(), rows: z.array(subagent) }),
+    },
   },
   events: {},
 });

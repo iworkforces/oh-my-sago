@@ -6,7 +6,7 @@ import type { LegacyObserver } from "../domains/tools.js";
 import { forSession } from "../client/toast-session.js";
 import { ContentKind, SessionRequestKind } from "../enums.js";
 import { offersVariant, requestContext } from "./model.js";
-import { hideMarkers, markerMetadata } from "./markers.js";
+import { stripPromptMarkers } from "./markers.js";
 import { cleanInternalPrompts, transformMessages } from "./messages.js";
 import { transformPrompt } from "./prompt.js";
 
@@ -61,10 +61,7 @@ export async function registerSessions(
           } finally {
             if (command !== undefined) observer.command(event.sessionID, command, since);
           }
-          const { text, markers } = hideMarkers(event.prompt.text);
-          if (markers.length === 0) return;
-          event.prompt.text = text;
-          event.metadata = { ...event.metadata, [markerMetadata]: markers };
+          stripPromptMarkers(event);
         }),
       )
     ).dispose,

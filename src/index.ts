@@ -23,10 +23,16 @@ const plugin: Plugin.Plugin = Plugin.define({
     // OmO aborts its child sessions through the legacy client while it shuts down, so events stop
     // before its dispose and the transport closes only after it.
     stack.defer(bridge.stop);
+    const watching = new AbortController();
     const subagents = await context.rpc.register(subagentsRpc, {
       list: async ({ sessionID }) => bridge.subagents(sessionID),
+      watch: (input, { signal }) =>
+        bridge.watchSubagents(input, AbortSignal.any([signal, watching.signal])),
     });
-    stack.defer(subagents.dispose);
+    stack.defer(async () => {
+      watching.abort();
+      await subagents.dispose();
+    });
     const config = await bridge.input.client.config.get({ throwOnError: true });
     config.data.command = { ...discovery.commands, ...config.data.command };
     stack.defer(await registerDomains(context, hooks, config.data, bridge.observer));

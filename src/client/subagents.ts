@@ -41,6 +41,20 @@ type SubagentSources = {
   readonly holds: IdleHolds;
 };
 
+/** Includes the session itself: its deletion or move can also change its own subtree's rows. */
+export function addSubagentScopes(
+  scopes: Set<string>,
+  sessions: ReadonlyMap<string, SubagentSnapshot>,
+  sessionID: string,
+): void {
+  const seen = new Set<string>();
+  for (let id: string | undefined = sessionID; id !== undefined && !seen.has(id);) {
+    scopes.add(id);
+    seen.add(id);
+    id = sessions.get(id)?.session.parentID;
+  }
+}
+
 /**
  * Running work wins over a recorded wait, which only a session that went idle with its own work
  * still running keeps: a later execution's start does not clear it.

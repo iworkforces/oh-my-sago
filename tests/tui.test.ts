@@ -1,7 +1,17 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test, vi } from "bun:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import type { Plugin } from "@opencode/plugin/tui";
+import { BaseRenderable, RGBA } from "@opentui/core";
+import { testRender } from "@opentui/solid";
+import { createSignal } from "solid-js";
+import { subagentSidebar } from "../src/subagent-sidebar.js";
+import {
+  type Subagent,
+  type SubagentWatchInput,
+  type SubagentWatchSnapshot,
+  subagentsRpc,
+} from "../src/subagents.js";
 import { type Toast, toastRpc } from "../src/toast.js";
 import plugin from "../src/tui.js";
 
@@ -251,3 +261,201 @@ test.each(["rpc", "subscribe"] as const)(
     expect(rpc.listenerCount("toast")).toBe(0);
   },
 );
+
+function requests<Input, Output>() {
+  const pending: (PromiseWithResolvers<Output> & {
+    readonly input: Input;
+    readonly signal: AbortSignal;
+  })[] = [];
+  return {
+    pending,
+    call(this: void, input: Input, { signal }: { readonly signal: AbortSignal }): Promise<Output> {
+      const result = Promise.withResolvers<Output>();
+      pending.push({ ...result, input, signal });
+      return result.promise;
+    },
+    next() {
+      const request = pending.shift();
+      assert.ok(request, "expected a subagent RPC request");
+      return request;
+    },
+  };
+}
+
+function subagentPeer() {
+  const watch = requests<SubagentWatchInput, SubagentWatchSnapshot>();
+  const list = requests<Pick<SubagentWatchInput, "sessionID">, Subagent[]>();
+  return {
+    watch,
+    list,
+    client: {
+      rpc(definition: typeof subagentsRpc) {
+        assert.equal(definition, subagentsRpc);
+        return { watch: watch.call, list: list.call };
+      },
+    },
+  };
+}
+
+const row = (title: string): Subagent => ({ id: "ses_child", title, status: "running" });
+
+async function mountSidebar() {
+  const peer = subagentPeer();
+  const [sessionID, navigate] = createSignal("ses_open");
+  const [client, replaceClient] = createSignal(peer.client);
+  const ink = RGBA.fromInts(255, 255, 255);
+  const context = {
+    get client() {
+      return client();
+    },
+    theme: { text: { base: ink, muted: ink, feedback: { warning: { base: ink } } } },
+  };
+  const slot = {
+    get sessionID() {
+      return sessionID();
+    },
+  };
+  const { renderer, renderOnce, captureCharFrame } = await testRender(() => {
+    const node: unknown = Reflect.apply(subagentSidebar, undefined, [context, slot]);
+    assert.ok(node instanceof BaseRenderable);
+    return node;
+  });
+  vi.useFakeTimers();
+  const unmount = () => {
+    renderer.destroy();
+  };
+  return {
+    ...peer,
+    navigate,
+    replaceClient,
+    unmount,
+    async frame() {
+      await renderOnce();
+      return captureCharFrame();
+    },
+    [Symbol.dispose]() {
+      unmount();
+      vi.useRealTimers();
+    },
+  };
+}
+
+// Bun normally resolves Solid's SSR entry, where effects do not run. Exercise the real
+// renderer in an isolated Bun process with its reactive entry, not a mocked Solid runtime.
+if (import.meta.resolve("solid-js").endsWith("/server.js")) {
+  test("Subagent sidebar lifecycle runs with reactive Solid", () => {
+    const run = Bun.spawnSync(
+      [
+        process.execPath,
+        "--conditions=browser",
+        "test",
+        import.meta.path,
+        "-t",
+        "^Subagent sidebar",
+      ],
+      { stdout: "pipe", stderr: "pipe", timeout: 4000 },
+    );
+    assert.equal(run.exitCode, 0, run.stdout.toString() + run.stderr.toString());
+  });
+} else {
+  describe("Subagent sidebar", () => {
+    test("keeps one quiet watch and removes the last row on an empty answer", async () => {
+      using host = await mountSidebar();
+      const snapshot = host.watch.next();
+      expect(snapshot.input).toEqual({ sessionID: "ses_open" });
+      snapshot.resolve({ cursor: "first", rows: [row("Active child")] });
+
+      await Promise.resolve();
+      const wait = host.watch.next();
+      expect(wait.input).toEqual({ sessionID: "ses_open", cursor: "first" });
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(10_000);
+      expect(host.watch.pending).toHaveLength(0);
+      expect(host.list.pending).toHaveLength(0);
+      expect(await host.frame()).toContain("Active child");
+
+      wait.resolve({ cursor: "empty", rows: [] });
+      expect(await host.frame()).not.toContain("Active child");
+      expect(host.watch.next().input).toEqual({ sessionID: "ses_open", cursor: "empty" });
+    });
+
+    test.each([
+      [
+        "connection loss",
+        Object.assign(new Error("connection lost"), { name: "ClientError", reason: "Transport" }),
+        true,
+      ],
+      ["RPC unavailable", { type: "rpc.unavailable", message: "RPC is unavailable" }, false],
+    ] as const)("retains rows and takes a fresh snapshot after %s", async (_, failure, replace) => {
+      using host = await mountSidebar();
+      host.watch.next().resolve({ cursor: "old", rows: [row("Before disconnect")] });
+      expect(await host.frame()).toContain("Before disconnect");
+      host.watch.next().reject(failure);
+
+      const recovered = replace ? subagentPeer() : host;
+      if (replace) host.replaceClient(recovered.client);
+      expect(await host.frame()).toContain("Before disconnect");
+      expect(host.list.pending).toHaveLength(0);
+      vi.runOnlyPendingTimers();
+
+      const snapshot = recovered.watch.next();
+      expect(snapshot.input).toEqual({ sessionID: "ses_open" });
+      snapshot.resolve({ cursor: "new", rows: [row("After reconnect")] });
+      const frame = await host.frame();
+      expect(frame).toContain("After reconnect");
+      expect(frame).not.toContain("Before disconnect");
+      expect(recovered.watch.next().input).toEqual({ sessionID: "ses_open", cursor: "new" });
+    });
+
+    test("aborts on navigation and unmount and ignores late responses", async () => {
+      using host = await mountSidebar();
+      host.watch.next().resolve({ cursor: "open", rows: [row("Original child")] });
+      expect(await host.frame()).toContain("Original child");
+      const previous = host.watch.next();
+
+      host.navigate("ses_other");
+      expect(previous.signal.aborted).toBe(true);
+      const current = host.watch.next();
+      expect(current.input).toEqual({ sessionID: "ses_other" });
+      expect(await host.frame()).not.toContain("Original child");
+      current.resolve({ cursor: "other", rows: [row("New child")] });
+      expect(await host.frame()).toContain("New child");
+      const last = host.watch.next();
+      previous.resolve({ cursor: "late", rows: [row("Stale child")] });
+      const frame = await host.frame();
+      expect(frame).toContain("New child");
+      expect(frame).not.toContain("Stale child");
+      expect(host.watch.pending).toHaveLength(0);
+
+      host.unmount();
+      expect(last.signal.aborted).toBe(true);
+      last.resolve({ cursor: "unmounted", rows: [row("Late child")] });
+      await Promise.resolve();
+      expect(host.watch.pending).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    test("polls list only after the server reports the watch method missing", async () => {
+      using host = await mountSidebar();
+      host.watch.next().reject({
+        type: "rpc.method_not_found",
+        message: "Unknown RPC method: omsago.subagents.watch",
+      });
+      await Promise.resolve();
+      const list = host.list.next();
+      expect(list.input).toEqual({ sessionID: "ses_open" });
+      vi.advanceTimersByTime(10_000);
+      expect(host.list.pending).toHaveLength(0);
+
+      list.resolve([row("List-only child")]);
+      expect(await host.frame()).toContain("List-only child");
+      vi.runOnlyPendingTimers();
+      host.list.next().resolve([]);
+      expect(await host.frame()).not.toContain("List-only child");
+      expect(host.watch.pending).toHaveLength(0);
+
+      host.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+}

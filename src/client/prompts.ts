@@ -4,7 +4,6 @@ import { legacyMessages } from "./messages.js";
 import {
   ErrorName,
   MessageRole,
-  PartKind,
   PermissionEffect,
   RecordType,
   SessionEventType,
@@ -12,6 +11,7 @@ import {
   SessionOutcome,
 } from "../enums.js";
 import { awaitsReply, noticeBlocks } from "./notices.js";
+import { promptParts } from "./prompt-parts.js";
 import { body, promptBody, summarizeBody } from "./requests.js";
 import { type IdleHolds, isBusy } from "./sessions.js";
 import { abortedBy } from "./signal.js";
@@ -179,39 +179,7 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
         options,
       );
     }
-    const files = [];
-    const agents = [];
-    const texts: string[] = [];
-    for (const part of input.parts) {
-      switch (part.type) {
-        case PartKind.Text:
-          if (part.ignored !== true) texts.push(part.text);
-          break;
-        case PartKind.File:
-          files.push({
-            uri: part.url,
-            ...(part.filename === undefined ? {} : { name: part.filename }),
-          });
-          break;
-        case PartKind.Agent:
-          agents.push({
-            name: part.name,
-            ...(part.source === undefined
-              ? {}
-              : {
-                  mention: {
-                    start: part.source.start,
-                    end: part.source.end,
-                    text: part.source.value ?? part.name,
-                  },
-                }),
-          });
-          break;
-        default:
-          assertNever(part);
-      }
-    }
-    const text = texts.join("\n");
+    const { text, files, agents } = promptParts(input.parts);
     const prompt = {
       sessionID,
       text,
