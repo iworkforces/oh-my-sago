@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import type { Hooks } from "@opencode-ai/plugin";
+import { Plugin } from "@opencode/plugin";
+import { Session } from "@opencode/schema/session";
+import { createClientBridge } from "../../../src/client/index.js";
+import { registerDomains } from "../../../src/domains/index.js";
+import { registerSessions } from "../../../src/session/index.js";
+import { toastRpc } from "../../../src/toast.js";
+import { commandCases, commandConfig, marker, sdkCases } from "../mention-cases.js";
+import { mentionObservations, reply } from "../mention-observations.js";
+import { answer, scriptedProvider, testModel } from "../scripted-provider.js";
+
+const provider = scriptedProvider(async (request) => {
+  assert.equal(
+    request.prompt.some(
+      (message) =>
+        message.role === "user" &&
+        message.content.some((part) => part.type === "text" && part.text.includes(marker)),
+    ),
+    false,
+    "OmO's hidden marker reached the scripted provider",
+  );
+  return answer(reply);
+});
+
+export default Plugin.define({
+  id: "domain-mention-fixture",
+  async setup(context) {
+    await using scope = new AsyncDisposableStack();
+    const providerCleanup = await provider.setup(context);
+    if (providerCleanup) scope.defer(providerCleanup);
+    const toasts = await context.rpc.register(toastRpc, {});
+    scope.defer(toasts.dispose);
+    const bridge = createClientBridge(context, toasts.events, { successorMs: 0 });
+    scope.defer(bridge.close);
+    const observations = mentionObservations(context, bridge);
+    const directory = context.location.directory;
+    const hooks: Hooks = {
+      async "command.execute.before"(input, output) {
+        const [text] = output.parts;
+        assert.ok(output.parts.length === 1 && text?.type === "text");
+        if (input.command === "bridge-mention") text.text += " [command hook]";
+      },
+      async "chat.message"(input, output) {
+        observations.hook.set(input.sessionID, structuredClone(output.parts));
+        const text = output.parts.find((part) => part.type === "text");
+        if (text?.type !== "text") return;
+        if (text.text.startsWith("Review: ")) {
+          const firstInline = output.parts.find(
+            (part) => part.type === "file" && part.filename === "inline.txt",
+          );
+          assert.ok(firstInline);
+          output.parts = output.parts.filter((part) => part.id !== firstInline.id);
+        }
+        if (!text.text.startsWith("SDK hook edits")) return;
+        text.text = text.text.replace("@edit.txt", "[redacted]");
+        // The last attached part has the same URL and display name as an earlier part.
+        output.parts.pop();
+      },
+    };
+    scope.defer(
+      await registerDomains(
+        context,
+        hooks,
+        {
+          command: commandConfig,
+          agent: { "mention-expert": { mode: "subagent", prompt: "Mention fixture subagent" } },
+        },
+        bridge.observer,
+      ),
+    );
+    scope.defer(await registerSessions(context, hooks, bridge.sessionState, bridge.observer));
+    await bridge.start(observations.sink, { notices: false });
+    scope.defer(
+      (
+        await context.command.transform((editor) => {
+          editor.add({
+            name: "fixture-mention-sdk",
+            async execute() {
+              const { client } = bridge.input;
+              for (const scenario of sdkCases(directory)) {
+                const signal = AbortSignal.timeout(10_000);
+                const created = await client.session.create({
+                  body: { title: scenario.method },
+                  signal,
+                });
+                assert.ok(created.data, JSON.stringify(created.error));
+                const id = created.data.id;
+                const body = {
+                  parts: scenario.parts,
+                  model: { providerID: testModel.providerID, modelID: testModel.id },
+                };
+                if (scenario.method === "prompt") {
+                  const result = await client.session.prompt({ path: { id }, body, signal });
+                  assert.ok(result.data, JSON.stringify(result.error));
+                } else {
+                  const result = await client.session.promptAsync({ path: { id }, body, signal });
+                  assert.equal(result.response.status, 204, JSON.stringify(result.error));
+                }
+                await observations.verify(Session.ID.make(id), scenario.expected);
+              }
+            },
+          });
+          editor.add({
+            name: "fixture-mention-check",
+            async execute({ prompt, sessionID }) {
+              const scenario = commandCases(directory).find(({ name }) => name === prompt.text);
+              assert.ok(scenario, `unknown mention case ${prompt.text}`);
+              await observations.verify(sessionID, scenario.expected);
+            },
+          });
+        })
+      ).dispose,
+    );
+    const owned = scope.move();
+    return () => owned.disposeAsync();
+  },
+});

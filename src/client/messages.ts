@@ -12,7 +12,8 @@ import {
 } from "../enums.js";
 import { assertNever } from "./errors.js";
 import { legacyToolState } from "./tool-parts.js";
-import { showMarkers } from "../session/markers.js";
+import { legacyFileSource, legacyMention } from "../prompt-mentions.js";
+import { restoreMarkers } from "../session/markers.js";
 
 export function legacyError(error: SessionStructuredError): NonNullable<AssistantMessage["error"]> {
   if (
@@ -60,37 +61,40 @@ export function legacyMessages(
           agent,
           model: { providerID: model?.providerID ?? "", modelID: model?.id ?? "" },
         };
-        const parts: Part[] = [
-          {
-            ...partBase,
-            type: PartKind.Text,
-            ...(record.type === RecordType.User
-              ? { text: showMarkers(record.text, record.metadata) }
-              : { text: record.text, synthetic: true }),
-          },
-        ];
+        const parts: Part[] = [];
         if (record.type === RecordType.User) {
+          const shown = restoreMarkers(record.text, record.metadata);
+          parts.push({ ...partBase, type: PartKind.Text, text: shown.text });
           parts.push(
-            ...(record.files ?? []).map((file, index): Part => ({
-              ...partBase,
-              id: `${record.id}:file:${index}`,
-              type: PartKind.File,
-              mime: file.mime,
-              url:
-                file.source.type === PromptFileSourceKind.Uri
-                  ? file.source.uri
-                  : `data:${file.mime};base64,${file.data}`,
-              ...(file.name === undefined ? {} : { filename: file.name }),
-            })),
+            ...(record.files ?? []).map((file, index): Part => {
+              const uri =
+                file.source.type === PromptFileSourceKind.Uri ? file.source.uri : undefined;
+              const source = legacyFileSource(uri, shown.mention(file.mention));
+              return {
+                ...partBase,
+                id: `${record.id}:file:${index}`,
+                type: PartKind.File,
+                mime: file.mime,
+                url: uri ?? `data:${file.mime};base64,${file.data}`,
+                ...(file.name === undefined ? {} : { filename: file.name }),
+                ...(source === undefined ? {} : { source }),
+              };
+            }),
           );
           parts.push(
-            ...(record.agents ?? []).map((mention, index): Part => ({
-              ...partBase,
-              id: `${record.id}:agent:${index}`,
-              type: PartKind.Agent,
-              name: mention.name,
-            })),
+            ...(record.agents ?? []).map((attachment, index): Part => {
+              const mention = shown.mention(attachment.mention);
+              return {
+                ...partBase,
+                id: `${record.id}:agent:${index}`,
+                type: PartKind.Agent,
+                name: attachment.name,
+                ...(mention === undefined ? {} : { source: legacyMention(mention) }),
+              };
+            }),
           );
+        } else {
+          parts.push({ ...partBase, type: PartKind.Text, text: record.text, synthetic: true });
         }
         result.push({ info, parts });
         parentID = record.id;

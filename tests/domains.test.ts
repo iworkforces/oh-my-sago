@@ -22,3 +22,13 @@ test("native domains execute legacy tools, hooks, commands and permission rules"
     runtime: cliVersion(),
   });
 }, 50_000);
+
+test("the pinned CLI keeps file and agent mentions through SDK prompts and commands", async () => {
+  const result = await runScenario("./domain-mentions-scenario.ts");
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({
+    runtime: cliVersion(),
+    sdk: "passed",
+    commands: "passed",
+  });
+}, 50_000);
