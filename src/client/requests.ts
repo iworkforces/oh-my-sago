@@ -18,11 +18,6 @@ type PermissionSchema = z.ZodObject<
   },
   z.core.$strict
 >;
-type MentionSchema = z.ZodObject<{
-  start: z.ZodNumber;
-  end: z.ZodNumber;
-  value: OptionalString;
-}>;
 type PartSchema = z.ZodDiscriminatedUnion<
   [
     z.ZodObject<
@@ -51,13 +46,14 @@ type PartSchema = z.ZodDiscriminatedUnion<
         type: z.ZodLiteral<typeof PartKind.Agent>;
         id: OptionalString;
         name: z.ZodString;
-        source: z.ZodOptional<MentionSchema>;
+        source: z.ZodOptional<z.ZodJSONSchema>;
       },
       z.core.$strict
     >,
   ],
   "type"
 >;
+export type PromptPart = z.output<PartSchema>;
 
 const model: ModelSchema = z.object({ providerID: z.string(), modelID: z.string() }).strict();
 const nativeModel: NativeModelSchema = z
@@ -98,11 +94,6 @@ export const updateBody: z.ZodObject<
     time: z.object({ archived: z.number().optional() }).strict().optional(),
   })
   .strict();
-const mention: MentionSchema = z.object({
-  start: z.number(),
-  end: z.number(),
-  value: z.string().optional(),
-});
 const part: PartSchema = z.discriminatedUnion("type", [
   z
     .object({
@@ -128,7 +119,7 @@ const part: PartSchema = z.discriminatedUnion("type", [
       type: z.literal(PartKind.Agent),
       id: z.string().optional(),
       name: z.string(),
-      source: mention.optional(),
+      source: json.optional(),
     })
     .strict(),
 ]);
