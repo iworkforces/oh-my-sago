@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { type ParseError, parse } from "jsonc-parser";
 import { z } from "zod";
 
 const configObject = z.record(z.string(), z.unknown());
@@ -11,6 +12,8 @@ const continuationMarker = z.object({
 });
 /** OmO takes its config profile from an OpenCode config directory under `profiles/<name>`. */
 const profileDirectory = /(?:^|[\\/])profiles[\\/]([^\\/]+)[\\/]*$/;
+/** OmO looks for a project's config file in at most this many directories, from the project's up. */
+const projectDepth = 256;
 
 function configRecord(value: unknown): Record<string, unknown> | undefined {
   const parsed = configObject.safeParse(value);
@@ -42,10 +45,13 @@ function configFiles(directory: string, env: NodeJS.ProcessEnv): string[] {
   const homes = [home, resolve(userInfo().homedir)];
   const realHomes = new Set(homes.map(realpath));
   const files = [configFile(home, false)];
-  for (let current = resolve(directory); ; current = dirname(current)) {
+  let current = resolve(directory);
+  for (let depth = 0; depth < projectDepth; depth += 1) {
     if (homes.includes(current) || realHomes.has(realpath(current))) break;
     files.push(configFile(current, true));
-    if (dirname(current) === current) break;
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
   }
   return files.filter((file) => file !== undefined);
 }
@@ -58,12 +64,13 @@ function readConfig(path: string): Record<string, unknown> | undefined {
     console.warn("omsago: Could not read OmO's config", { path, error });
     return undefined;
   }
-  try {
-    return configRecord(Bun.JSONC.parse(text));
-  } catch {
-    // OmO reports a config file it cannot parse, and goes on without it.
-    return undefined;
-  }
+  const errors: ParseError[] = [];
+  const config: unknown = parse(text.startsWith("\uFEFF") ? text.slice(1) : text, errors, {
+    allowTrailingComma: true,
+    disallowComments: false,
+  });
+  // OmO reports a config file with any parse error, and goes on without it.
+  return errors.length === 0 ? configRecord(config) : undefined;
 }
 
 /**
