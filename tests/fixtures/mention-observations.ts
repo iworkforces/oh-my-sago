@@ -1,21 +1,24 @@
 import assert from "node:assert/strict";
 import type { Plugin } from "@opencode/plugin";
 import type { Session } from "@opencode/schema/session";
-import type { Part } from "@opencode-ai/sdk";
+import type { Part, TextPartInput } from "@opencode-ai/sdk";
 import type { ClientBridge } from "../../src/client/index.js";
 import type { LegacyEventSink } from "../../src/client/events.js";
 import { raceAbort } from "../../src/client/signal.js";
 import type { LegacyAttachment, MentionOutcome } from "./mention-cases.js";
 
 export const reply = "mention fixture reply";
+type UserIdentity = { readonly sessionID: string; readonly messageID: string };
+type Readback = { readonly identity: UserIdentity; readonly parts: readonly Part[] };
 
 export function mentionObservations(
   context: Plugin.Context,
   bridge: ClientBridge,
+  providerTexts: ReadonlySet<string>,
 ): {
   readonly sink: LegacyEventSink;
   readonly hook: Map<string, readonly Part[]>;
-  readonly verify: (sessionID: Session.ID, expected: MentionOutcome) => Promise<void>;
+  readonly verify: (sessionID: Session.ID, expected: MentionOutcome) => Promise<Readback>;
 } {
   const hook = new Map<string, readonly Part[]>();
   const updates = new Map<string, Part[]>();
@@ -62,6 +65,11 @@ export function mentionObservations(
         ),
         "the scripted provider did not finish the mention turn without hidden markers",
       );
+      if (expected.legacy.parts !== undefined)
+        assert.ok(
+          providerTexts.has(expected.native.text),
+          "provider did not receive the joined text",
+        );
       const identity = { sessionID, messageID: user.id };
       const hooked = hook.get(sessionID);
       assert.ok(hooked, "chat.message did not see the turn");
@@ -85,41 +93,50 @@ export function mentionObservations(
           assert.equal(user.text.slice(mention.start, mention.end), mention.text);
       }
 
-      const [list, single] = await Promise.all([
-        client.session.messages({ path: { id: sessionID }, signal }),
-        client.session.message({ path: { id: sessionID, messageID: user.id }, signal }),
-      ]);
-      const listed = list.data?.find((entry) => entry.info.id === user.id);
-      assert.ok(listed, JSON.stringify(list.error));
-      assert.ok(single.data, JSON.stringify(single.error));
-      assert.equal(listed.info.sessionID, sessionID);
-      assert.equal(single.data.info.id, user.id);
-      assert.deepEqual(single.data.parts, listed.parts, "legacy single and list parts differ");
-      checkLegacy(listed.parts, expected.legacy, identity);
+      const parts = await readParts(client, identity, signal);
+      checkLegacy(parts, expected.legacy, identity);
       const emitted = (updates.get(sessionID) ?? []).filter((part) => part.messageID === user.id);
-      assert.deepEqual(
-        emitted,
-        listed.parts,
-        "legacy message.part.updated must describe the same parts",
-      );
+      assert.deepEqual(emitted, parts, "legacy message.part.updated must describe the same parts");
+      return { identity, parts };
     },
   };
+}
+
+export async function readParts(
+  client: ClientBridge["input"]["client"],
+  { sessionID, messageID }: UserIdentity,
+  signal: AbortSignal,
+): Promise<Part[]> {
+  const [list, single] = await Promise.all([
+    client.session.messages({ path: { id: sessionID }, signal }),
+    client.session.message({ path: { id: sessionID, messageID }, signal }),
+  ]);
+  const listed = list.data?.find((entry) => entry.info.id === messageID);
+  assert.ok(listed, JSON.stringify(list.error));
+  assert.ok(single.data, JSON.stringify(single.error));
+  assert.equal(listed.info.sessionID, sessionID);
+  assert.equal(single.data.info.id, messageID);
+  assert.deepEqual(single.data.parts, listed.parts, "legacy single and list parts differ");
+  return listed.parts;
 }
 
 function checkLegacy(
   parts: readonly Part[],
   expected: MentionOutcome["hook"],
-  identity: { readonly sessionID: string; readonly messageID: string },
+  identity: UserIdentity,
 ): void {
   const ids = new Set<string>();
-  const texts = [];
+  const texts: TextPartInput[] = [];
   const attachments: LegacyAttachment[] = [];
   for (const part of parts) {
     assert.equal(part.sessionID, identity.sessionID);
     assert.equal(part.messageID, identity.messageID);
     assert.ok(!ids.has(part.id), `duplicate part ID ${part.id}`);
     ids.add(part.id);
-    if (part.type === "text") texts.push(part.text);
+    if (part.type === "text") {
+      const { sessionID: _sessionID, messageID: _messageID, ...text } = part;
+      texts.push(text);
+    }
     if (part.type === "file") {
       const { type, filename, url, source } = part;
       attachments.push({
@@ -134,7 +151,21 @@ function checkLegacy(
       attachments.push({ type, name, ...(source === undefined ? {} : { source }) });
     }
   }
-  assert.deepEqual(texts, [expected.text], "expected one legacy text part");
+  if (expected.parts === undefined) {
+    assert.deepEqual(
+      texts.map((part) => part.text),
+      [expected.text],
+      "expected one legacy text part",
+    );
+  } else {
+    assert.deepEqual(
+      texts.map(({ id, ...part }, index) =>
+        expected.parts?.[index]?.id === undefined ? part : { id, ...part },
+      ),
+      expected.parts,
+      "legacy text parts and annotations",
+    );
+  }
   assert.deepEqual(
     attachments,
     expected.attachments,

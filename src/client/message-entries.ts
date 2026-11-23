@@ -19,6 +19,7 @@ import { assertNever } from "./errors.js";
 import { legacyToolState } from "./tool-parts.js";
 import { legacyFileSource, legacyMention } from "../prompt-mentions.js";
 import { restoreMarkers } from "../session/markers.js";
+import { promptTextMetadata, readPromptText } from "../prompt-text.js";
 
 export function legacyError(error: SessionStructuredError): NonNullable<AssistantMessage["error"]> {
   if (
@@ -95,7 +96,11 @@ export function messageEntry(session: SessionInfo, entry: ProjectedMessage): Leg
   const parts: Part[] = [];
   if (record.type === RecordType.User) {
     const shown = restoreMarkers(record.text, record.metadata);
-    parts.push({ ...partBase, type: PartKind.Text, text: shown.text });
+    parts.push(
+      ...(readPromptText(record.metadata?.[promptTextMetadata], shown.text, partBase) ?? [
+        { ...partBase, type: PartKind.Text, text: shown.text },
+      ]),
+    );
     parts.push(
       ...(record.files ?? []).map((file, index): Part => {
         const uri = file.source.type === PromptFileSourceKind.Uri ? file.source.uri : undefined;

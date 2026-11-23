@@ -1,6 +1,7 @@
 import { PartKind, type PermissionEffect, permissionEffects } from "../enums.js";
 import { z } from "zod";
 import { json } from "../domains/value.js";
+import { promptTextFields } from "../prompt-text.js";
 
 type OptionalString = z.ZodOptional<z.ZodString>;
 type OptionalNumber = z.ZodOptional<z.ZodNumber>;
@@ -25,9 +26,7 @@ type PartSchema = z.ZodDiscriminatedUnion<
         type: z.ZodLiteral<typeof PartKind.Text>;
         id: OptionalString;
         text: z.ZodString;
-        synthetic: OptionalBoolean;
-        ignored: OptionalBoolean;
-      },
+      } & typeof promptTextFields,
       z.core.$strict
     >,
     z.ZodObject<
@@ -100,8 +99,7 @@ const part: PartSchema = z.discriminatedUnion("type", [
       type: z.literal(PartKind.Text),
       id: z.string().optional(),
       text: z.string(),
-      synthetic: z.boolean().optional(),
-      ignored: z.boolean().optional(),
+      ...promptTextFields,
     })
     .strict(),
   z

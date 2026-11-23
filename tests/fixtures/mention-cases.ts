@@ -1,6 +1,12 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { AgentPart, FilePart, FilePartInput, SessionPromptData } from "@opencode-ai/sdk";
+import type {
+  AgentPart,
+  FilePart,
+  FilePartInput,
+  SessionPromptData,
+  TextPartInput,
+} from "@opencode-ai/sdk";
 
 const name = "same.txt";
 export const token = `@${name}`;
@@ -15,18 +21,18 @@ export function testFiles(directory: string): readonly ReturnType<typeof file>[]
   return [file(directory, "a"), file(directory, "b"), file(directory, "ignored")];
 }
 
-export function file(directory: string, folder: string) {
+export function file(directory: string, folder: string): File {
   const path = join(directory, folder, name);
   return { path, url: pathToFileURL(path).href, contents: `${folder} file contents` };
 }
 
-export function range(value: string, start: number) {
+export function range(value: string, start: number): Range {
   return { value, start, end: start + value.length };
 }
 
-type Range = ReturnType<typeof range>;
+type Range = { readonly value: string; readonly start: number; readonly end: number };
 export type Mention = { readonly text: string; readonly start: number; readonly end: number };
-type File = ReturnType<typeof file>;
+type File = { readonly path: string; readonly url: string; readonly contents: string };
 export type LegacyAttachment =
   | Pick<FilePart, "type" | "filename" | "url" | "source">
   | Pick<AgentPart, "type" | "name" | "source">;
@@ -39,20 +45,29 @@ export type NativeFile = {
 };
 
 export type MentionOutcome = {
-  readonly hook: { readonly text: string; readonly attachments: readonly LegacyAttachment[] };
+  readonly hook: LegacyPrompt;
   readonly native: {
     readonly text: string;
     readonly files: readonly NativeFile[];
     readonly agents: readonly { readonly name: string; readonly mention?: Mention }[];
   };
-  readonly legacy: { readonly text: string; readonly attachments: readonly LegacyAttachment[] };
+  readonly legacy: LegacyPrompt;
+};
+
+type LegacyPrompt = {
+  readonly text: string;
+  readonly parts?: readonly TextPartInput[];
+  readonly attachments: readonly LegacyAttachment[];
 };
 
 export function mention(selection: Range): Mention {
   return { text: selection.value, start: selection.start, end: selection.end };
 }
 
-export function legacyFile(attachment: File, selection?: Range) {
+export function legacyFile(
+  attachment: File,
+  selection?: Range,
+): Pick<FilePart, "type" | "filename" | "url" | "source"> {
   return {
     type: "file",
     filename: name,
@@ -63,7 +78,7 @@ export function legacyFile(attachment: File, selection?: Range) {
   } as const;
 }
 
-export function nativeFile(attachment: File, selection?: Range) {
+export function nativeFile(attachment: File, selection?: Range): NativeFile {
   return {
     name,
     source: { type: "uri", uri: attachment.url },
@@ -71,11 +86,11 @@ export function nativeFile(attachment: File, selection?: Range) {
   } as const;
 }
 
-export function legacyAgent(source?: Range) {
+export function legacyAgent(source?: Range): Pick<AgentPart, "type" | "name" | "source"> {
   return { type: "agent", name: expert, ...(source === undefined ? {} : { source }) } as const;
 }
 
-type SdkCase = {
+export type SdkCase = {
   readonly method: "prompt" | "promptAsync";
   readonly parts: NonNullable<SessionPromptData["body"]>["parts"];
   readonly expected: MentionOutcome;
