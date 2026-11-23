@@ -16,6 +16,7 @@ import {
   SessionRequestKind,
   SessionStatusKind,
 } from "../../../src/enums.js";
+import { NativeSessionHook } from "../../../src/hooks.js";
 import { subagentsRpc, type Subagent } from "../../../src/subagents.js";
 import { testModel } from "../scripted-provider.js";
 import { EventLog, idleOf } from "./events.js";
@@ -136,7 +137,7 @@ export async function verifySubagents(
   let firstTurn = true;
   cleanup.defer(
     (
-      await context.session.hook("experimental.model.resolve", async (event) => {
+      await context.session.hook(NativeSessionHook.ModelResolve, async (event) => {
         if (event.sessionID !== first || event.kind !== SessionRequestKind.Primary) return;
         if (firstTurn) {
           event.model = {

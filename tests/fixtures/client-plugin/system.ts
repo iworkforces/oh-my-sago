@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { Plugin } from "@opencode/plugin";
 import type { SessionRequest } from "@opencode/plugin/promise/session";
+import { NativeSessionHook } from "../../../src/hooks.js";
 
 /** The entry the fixture's legacy system hook prepends to every request. */
 export const systemPrefix = "system prefix";
@@ -24,7 +25,7 @@ export function systemProbe(context: Plugin.Context): SystemProbe {
   const moved: string[] = [];
   return {
     tag: () =>
-      context.session.hook("context", (event) => {
+      context.session.hook(NativeSessionHook.Context, (event) => {
         if (event.system.length > 0) tagged++;
         event.system = event.system.map((part, index): SystemPart => ({
           ...part,
@@ -33,7 +34,7 @@ export function systemProbe(context: Plugin.Context): SystemProbe {
         }));
       }),
     check: () =>
-      context.session.hook("context", (event) => {
+      context.session.hook(NativeSessionHook.Context, (event) => {
         for (const part of event.system) {
           if (part.cache !== undefined) cached++;
           const mark = part.metadata?.[marker];

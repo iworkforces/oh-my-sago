@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin";
 import { createClientBridge } from "../../../src/client/index.js";
 import { PartKind, ReasoningEffort } from "../../../src/enums.js";
+import { NativeSessionHook } from "../../../src/hooks.js";
 import { toastRpc } from "../../../src/toast.js";
 import { scriptedProvider } from "../scripted-provider.js";
 import { verifyClient } from "./contracts.js";
@@ -43,7 +44,7 @@ export default Plugin.define({
     scope.defer(bridge.close);
     scope.defer(
       (
-        await context.session.hook("retry", (event) => {
+        await context.session.hook(NativeSessionHook.Retry, (event) => {
           if (event.decision.retry)
             event.decision = { retry: true, delay: model.retryDelay(event.sessionID) };
         })
@@ -94,9 +95,9 @@ export default Plugin.define({
           async "chat.params"({ message }, output) {
             const paramsProbe: unknown = output.options["paramsProbe"];
             if (paramsProbe === "delete" || paramsProbe === "replace") {
-              Reflect.deleteProperty(output, "temperature");
-              Reflect.deleteProperty(output, "topP");
-              Reflect.deleteProperty(output, "topK");
+              Reflect.deleteProperty(output, "temperature" satisfies keyof typeof output);
+              Reflect.deleteProperty(output, "topP" satisfies keyof typeof output);
+              Reflect.deleteProperty(output, "topK" satisfies keyof typeof output);
               delete output.options["paramsProbe"];
               delete output.options["reasoningEffort"];
               if (paramsProbe === "replace") {

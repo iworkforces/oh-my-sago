@@ -19,6 +19,7 @@ import {
   TodoPriority,
   ToolRunStatus,
 } from "../../../src/enums.js";
+import { NativeSessionHook, NativeToolHook } from "../../../src/hooks.js";
 import { EventLog, idleOf } from "./events.js";
 import { todoStages } from "./model.js";
 
@@ -189,7 +190,7 @@ export async function verifyTodos(context: Plugin.Context, bridge: Bridge): Prom
   assert.ok((await prompt(id, "Continue.")).every((e) => e.type !== LegacyEventType.SessionError));
   const rejectedCompaction = await (async () => {
     await using cleanup = new AsyncDisposableStack();
-    const registration = await context.session.hook("compaction", (event) => {
+    const registration = await context.session.hook(NativeSessionHook.Compaction, (event) => {
       if (event.sessionID === id) event.messages.push(Message.user("CLIENT_COMPACTION_FAILURE"));
     });
     cleanup.defer(registration.dispose);
@@ -237,7 +238,7 @@ export async function verifyTodos(context: Plugin.Context, bridge: Bridge): Prom
   await using clear = new AsyncDisposableStack();
   clear.defer(
     (
-      await context.tool.hook("execute.before", (event) => {
+      await context.tool.hook(NativeToolHook.ExecuteBefore, (event) => {
         if (event.sessionID === stale && event.tool === NativeTool.TodoWrite)
           event.input = { todos: [] };
       })
