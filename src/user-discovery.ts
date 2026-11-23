@@ -2,6 +2,7 @@ import type { Stats } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Config } from "@opencode-ai/sdk";
 import { Skill, type Plugin } from "@opencode/plugin";
 import type { Registration } from "@opencode/plugin/promise/registration";
@@ -122,6 +123,24 @@ async function markdown(file: { readonly path: string; readonly canonical: strin
   }
 }
 
+async function* skillsFrom(root: string): AsyncGenerator<Skill.Info> {
+  for await (const file of markdownFiles(root)) {
+    if (basename(file.path) !== "SKILL.md") continue;
+    const entry = await markdown(file);
+    if (entry === undefined) continue;
+    const { metadata, content } = entry;
+    const directory = dirname(file.path);
+    yield Skill.Info.make({
+      id: Skill.ID.make(relative(root, directory).split(sep).join("/")),
+      name: Skill.Name.make(metadata.name ?? basename(directory)),
+      path: Skill.Info.fields.path.make(file.canonical),
+      content,
+      ...(metadata.description === undefined ? {} : { description: metadata.description }),
+      ...(metadata.autoinvoke === undefined ? {} : { autoinvoke: metadata.autoinvoke }),
+    });
+  }
+}
+
 type CommandDefinition = NonNullable<Config["command"]>[string];
 
 export interface UserDiscovery {
@@ -131,7 +150,7 @@ export interface UserDiscovery {
 
 export async function registerUserDiscovery(context: Plugin.Context): Promise<UserDiscovery> {
   const commands = new Map<string, CommandDefinition>();
-  const skills = new Map<string, Skill.Info>();
+  const skills = new Map<Skill.Info["id"], Skill.Info>();
   for (const directory of [".agents", ".opencode"]) {
     const root = join(homedir(), directory);
     const commandRoot = join(root, "commands");
@@ -147,26 +166,15 @@ export async function registerUserDiscovery(context: Plugin.Context): Promise<Us
         ...(metadata.subtask === undefined ? {} : { subtask: metadata.subtask }),
       });
     }
-    const skillRoot = join(root, "skills");
-    for await (const file of markdownFiles(skillRoot)) {
-      if (basename(file.path) !== "SKILL.md") continue;
-      const entry = await markdown(file);
-      if (entry === undefined) continue;
-      const { metadata, content } = entry;
-      const name = metadata.name ?? basename(dirname(file.path));
-      const id = relative(skillRoot, dirname(file.path)).split(sep).join("/");
-      skills.set(
-        id,
-        Skill.Info.make({
-          id: Skill.ID.make(id),
-          name: Skill.Name.make(name),
-          path: Skill.Info.fields.path.make(file.canonical),
-          content,
-          ...(metadata.description === undefined ? {} : { description: metadata.description }),
-          ...(metadata.autoinvoke === undefined ? {} : { autoinvoke: metadata.autoinvoke }),
-        }),
-      );
+    for await (const skill of skillsFrom(join(root, "skills"))) {
+      skills.set(skill.id, skill);
     }
+  }
+  const homeSkillNames = new Set(Array.from(skills.values(), (skill) => skill.name));
+  const bundledSkillRoot = fileURLToPath(new URL("../skills/", import.meta.url));
+  for await (const skill of skillsFrom(bundledSkillRoot)) {
+    if (skills.has(skill.id) || homeSkillNames.has(skill.name)) continue;
+    skills.set(skill.id, skill);
   }
   const existing = new Set((await context.command.list()).data.map((command) => command.name));
   const registration = await context.skill.transform((editor) => {
