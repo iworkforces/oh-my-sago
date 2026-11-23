@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
 import { APICallError } from "@ai-sdk/provider";
-import { ContentKind, MessageRole, NativeTool, TodoStatus } from "../../../src/enums.js";
+import {
+  ContentKind,
+  LegacyTool,
+  MessageRole,
+  NativeTool,
+  ReasoningEffort,
+  TodoStatus,
+} from "../../../src/enums.js";
 import { aborted, answer, type Script, testModel, variantHeader } from "../scripted-provider.js";
 
-export const clientVariants = ["low", "high", "xhigh"] as const;
+export const clientVariants = [
+  ReasoningEffort.Low,
+  ReasoningEffort.High,
+  ReasoningEffort.ExtraHigh,
+] as const;
 /** The file, relative to the location, whose creation ends the `CLIENT_BACKGROUND` shell. */
 export const backgroundRelease = "client-background.release";
 const review = { content: "review the README", status: TodoStatus.InProgress } as const;
@@ -193,7 +204,7 @@ export function clientModel(): ClientModel {
       );
       if (!answered) {
         const read = request.tools?.find(
-          (tool) => tool.name === "read_file" || tool.name === "read",
+          (tool) => tool.name === NativeTool.ReadFile || tool.name === LegacyTool.Read,
         );
         assert.ok(read);
         return toolCall(read.name, { path: "client.txt" });

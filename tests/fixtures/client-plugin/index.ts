@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin";
 import { createClientBridge } from "../../../src/client/index.js";
-import { PartKind } from "../../../src/enums.js";
+import { PartKind, ReasoningEffort } from "../../../src/enums.js";
 import { toastRpc } from "../../../src/toast.js";
 import { scriptedProvider } from "../scripted-provider.js";
 import { verifyClient } from "./contracts.js";
@@ -68,7 +68,7 @@ export default Plugin.define({
                 part.text.includes("CLIENT_THINK") &&
                 (!("variant" in output.message) || output.message.variant === undefined)
               )
-                Object.assign(output.message, { variant: "high" });
+                Object.assign(output.message, { variant: ReasoningEffort.High });
               if (part.text.includes("CLIENT_UNKNOWN_MODEL")) {
                 const location = { directory: context.location.directory };
                 const agents = (await context.agent.list({ location })).data;

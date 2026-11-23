@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import type { Plugin } from "@opencode/plugin";
 import type { ClientBridge } from "../../../src/client/index.js";
-import { ContentKind, PartKind, RecordType, ToolStateStatus } from "../../../src/enums.js";
+import {
+  ContentKind,
+  PartKind,
+  ReasoningEffort,
+  RecordType,
+  ToolStateStatus,
+} from "../../../src/enums.js";
 import { testModel } from "../scripted-provider.js";
 import type { ClientModel } from "./model.js";
 
@@ -11,7 +17,7 @@ export async function verifyLiveVariants(
   model: ClientModel,
 ): Promise<void> {
   const location = { directory: context.location.directory };
-  const xhigh = { ...testModel, variant: "xhigh" };
+  const xhigh = { ...testModel, variant: ReasoningEffort.ExtraHigh };
   const native = await context.session.create({ location, title: "native variant before prompt" });
   const beforeNative = model.variants.length;
   await context.session.switchModel({ sessionID: native.id, model: xhigh });
@@ -29,7 +35,7 @@ export async function verifyLiveVariants(
   const beforeActive = model.variants.length;
   const client = bridge.input.client;
   const body = {
-    variant: "high",
+    variant: ReasoningEffort.High,
     system: "fixture-system variant-system",
     maxOutputTokens: 99,
     parts: [{ type: ContentKind.Text, text: "CLIENT_VARIANT CLIENT_HOLD CLIENT_READ" }],
