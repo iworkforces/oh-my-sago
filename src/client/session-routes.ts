@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
 import { SessionOperation } from "../enums.js";
 import { BridgeError, unsupported } from "./errors.js";
+import { LegacyMethod, LegacyQuery, legacyNextCursorHeader, legacySessionSegment } from "./http.js";
 import {
   legacyMessage,
   legacyMessagePage,
@@ -53,16 +54,17 @@ export function sessionRoutes(
     const sessionID = path[1];
     const operation = path[2];
     if (sessionID === undefined) {
-      if (request.method === "GET")
+      if (request.method === LegacyMethod.Get)
         return Response.json(
           (await listSessions(context, request)).map((session) =>
             legacySession(session, context.app.version),
           ),
         );
-      if (request.method === "POST") {
+      if (request.method === LegacyMethod.Post) {
         const input = await body(request, createBody);
         const directory =
-          new URL(request.url).searchParams.get("directory") ?? context.location.directory;
+          new URL(request.url).searchParams.get(LegacyQuery.Directory) ??
+          context.location.directory;
         const { permission: rules, model, ...fields } = input;
         const session = await context.session.create(
           {
@@ -85,7 +87,7 @@ export function sessionRoutes(
         return Response.json(legacySession(session, context.app.version));
       }
     }
-    if (sessionID === SessionOperation.Status && request.method === "GET") {
+    if (sessionID === SessionOperation.Status && request.method === LegacyMethod.Get) {
       const sessions = await listSessions(context, request);
       return Response.json(
         Object.fromEntries(
@@ -103,14 +105,14 @@ export function sessionRoutes(
         ),
       );
     }
-    if (sessionID === undefined) return unsupported(`session ${request.method}`);
+    if (sessionID === undefined) return unsupported(`${legacySessionSegment} ${request.method}`);
     if (operation === undefined && path.length === 2) {
       switch (request.method) {
-        case "GET":
+        case LegacyMethod.Get:
           return Response.json(
             legacySession(await context.session.get({ sessionID }, options), context.app.version),
           );
-        case "PATCH": {
+        case LegacyMethod.Patch: {
           const input = await body(request, updateBody);
           await context.session.update(
             {
@@ -126,7 +128,7 @@ export function sessionRoutes(
             legacySession(await context.session.get({ sessionID }, options), context.app.version),
           );
         }
-        case "DELETE":
+        case LegacyMethod.Delete:
           holds.delete(sessionID);
           await context.session.remove({ sessionID }, options);
           state.delete(sessionID);
@@ -135,9 +137,13 @@ export function sessionRoutes(
           return Response.json(true);
       }
     }
-    if (operation === SessionOperation.Todo && request.method === "GET" && path.length === 3)
+    if (
+      operation === SessionOperation.Todo &&
+      request.method === LegacyMethod.Get &&
+      path.length === 3
+    )
       return Response.json(await sessionTodos(context, sessionID, options));
-    if (operation === SessionOperation.Abort && request.method === "POST") {
+    if (operation === SessionOperation.Abort && request.method === LegacyMethod.Post) {
       // Read before awaiting: the attribution ends soon after the work that made the request.
       const caller = attributedSession();
       // OmO aborts a background task's session as it completes the task; a held turn is already done.
@@ -147,7 +153,7 @@ export function sessionRoutes(
       await noticeParent(request, sessionID, caller);
       return Response.json(interrupted);
     }
-    if (operation === SessionOperation.Message && request.method === "GET") {
+    if (operation === SessionOperation.Message && request.method === LegacyMethod.Get) {
       const session = await context.session.get({ sessionID }, options);
       const records = await context.session.context({ sessionID }, options);
       const messageID = path[3];
@@ -157,8 +163,8 @@ export function sessionRoutes(
         return Response.json(message);
       }
       const query = new URL(request.url).searchParams;
-      const limit = query.get("limit");
-      const before = query.get("before") ?? "";
+      const limit = query.get(LegacyQuery.Limit);
+      const before = query.get(LegacyQuery.Before) ?? "";
       if (limit === null) {
         if (before !== "") throw new BridgeError(400, "Message cursor requires a limit");
         return Response.json(legacyMessages(session, records));
@@ -172,11 +178,13 @@ export function sessionRoutes(
       });
       return Response.json(
         messages,
-        nextCursor === undefined ? undefined : { headers: { "x-next-cursor": nextCursor } },
+        nextCursor === undefined
+          ? undefined
+          : { headers: { [legacyNextCursorHeader]: nextCursor } },
       );
     }
     if (
-      request.method === "POST" &&
+      request.method === LegacyMethod.Post &&
       path.length === 3 &&
       (operation === SessionOperation.Message ||
         operation === SessionOperation.PromptAsync ||

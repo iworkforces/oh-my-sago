@@ -11,6 +11,7 @@ import { type ToastEmitter, toast } from "../toast.js";
 import { currentProject, discoveryRoute } from "./discovery.js";
 import { BridgeError, errorResponse, unsupported } from "./errors.js";
 import { type LegacyEventSink, clientEvents } from "./events.js";
+import { LegacyMethod, LegacyPath, legacySessionSegment } from "./http.js";
 import { cancelledTasks, taskTitles } from "./notices.js";
 import { stoppedSince } from "./omo-files.js";
 import { body } from "./requests.js";
@@ -304,8 +305,8 @@ export function createClientBridge(
     try {
       const url = new URL(request.url);
       const path = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
-      if (path[0] === "session") return await sessions(request, path);
-      if (request.method === "POST" && url.pathname === "/tui/show-toast")
+      if (path[0] === legacySessionSegment) return await sessions(request, path);
+      if (request.method === LegacyMethod.Post && url.pathname === LegacyPath.ShowToast)
         return await showToast(request);
       return await discoveryRoute(context, request);
     } catch (error) {
