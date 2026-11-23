@@ -11,6 +11,7 @@ import {
   LegacyEventType,
   NativeAction,
   PermissionEffect,
+  RecordType,
   SessionStatusKind,
 } from "../../../src/enums.js";
 import { subagentsRpc, type Subagent } from "../../../src/subagents.js";
@@ -344,14 +345,34 @@ export async function verifySubagents(
     "a stalled provider retry",
     retrial,
   );
-  assert.deepEqual(bridge.subagents(retryParent), [
-    { id: retrying, title: "retrying child", status: "retrying", model: testModel },
-  ]);
-  assert.deepEqual((await watch(retryParent)).rows, [
-    { id: retrying, title: "retrying child", status: "retrying", model: testModel },
-  ]);
+  const records = await context.session.context({ sessionID: retrying });
+  const assistant = records.findLast((record) => record.type === RecordType.Assistant);
+  assert.ok(assistant?.retry);
+  const { attempt, at, error } = assistant.retry;
+  assert.deepEqual((await client.session.status()).data?.[retrying], {
+    type: SessionStatusKind.Retry,
+    attempt,
+    message: error.message,
+    next: at,
+  });
+  const expected = [
+    {
+      id: retrying,
+      title: "retrying child",
+      status: "retrying",
+      model: testModel,
+      retry: { attempt, next: at },
+    },
+  ];
+  assert.deepEqual(bridge.subagents(retryParent), expected);
+  const beforeInterrupt = await watch(retryParent);
+  assert.deepEqual(beforeInterrupt.rows, expected);
   assert.equal((await context.session.interrupt({ sessionID: retrying })).interrupted, true);
   await log.until(idleOf(retrying), "the interrupted retry's idle", retrial);
+  assert.deepEqual((await watch(retryParent, beforeInterrupt.cursor)).rows, []);
+  assert.deepEqual((await client.session.status()).data?.[retrying], {
+    type: SessionStatusKind.Idle,
+  });
   assert.deepEqual(bridge.subagents(retryParent), []);
 
   // A child idle while its background shell runs waits, until the shell's notice runs it again.
