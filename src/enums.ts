@@ -1,5 +1,6 @@
 import type { ContentPart, ToolResultPart } from "@opencode/ai";
 import type {
+  ModelInfo,
   OpenCodeEvent,
   PromptFileSource,
   SessionInfo,
@@ -241,6 +242,25 @@ export const AgentMode: {
   All: "all",
 } as const satisfies Record<string, NonNullable<AgentConfig["mode"]>>;
 export type AgentMode = (typeof AgentMode)[keyof typeof AgentMode];
+
+export const DefaultModelVariant = "default";
+
+type ModelCapabilityFormatValue = ModelInfo["capabilities"]["input" | "output"][number];
+export const ModelCapabilityFormat: {
+  readonly Text: "text";
+  readonly Audio: "audio";
+  readonly Image: "image";
+  readonly Video: "video";
+  readonly Pdf: "pdf";
+} = {
+  Text: "text",
+  Audio: "audio",
+  Image: "image",
+  Video: "video",
+  Pdf: "pdf",
+} as const satisfies Record<string, ModelCapabilityFormatValue>;
+export type ModelCapabilityFormat =
+  (typeof ModelCapabilityFormat)[keyof typeof ModelCapabilityFormat];
 
 export const PermissionEffect = {
   Allow: "allow",

@@ -2,7 +2,7 @@ import type { AgentConfig, Config } from "@opencode-ai/sdk";
 import { Agent, Model, type Plugin } from "@opencode/plugin";
 import type { Registration } from "@opencode/plugin/promise/registration";
 import { z } from "zod";
-import { AgentMode, PermissionEffect, permissionEffects } from "../enums.js";
+import { AgentMode, DefaultModelVariant, PermissionEffect, permissionEffects } from "../enums.js";
 import { type NativePermission, nativeAction, nativePermissions } from "./permissions.js";
 import { errorMessage, jsonRecord } from "./value.js";
 
@@ -149,7 +149,7 @@ export async function registerAgents(
   }
   const inheritedModels = overrides.some(
     ({ model, settings: { variant } }) =>
-      model === undefined && variant !== undefined && variant !== "default",
+      model === undefined && variant !== undefined && variant !== DefaultModelVariant,
   )
     ? (await context.model.list({ location: { directory: context.location.directory } })).data
     : [];
@@ -165,7 +165,7 @@ export async function registerAgents(
           selectedModel !== undefined &&
           variant !== undefined &&
           (model !== undefined ||
-            variant === "default" ||
+            variant === DefaultModelVariant ||
             inheritedModels.some(
               (entry) =>
                 entry.providerID === selectedModel.providerID &&

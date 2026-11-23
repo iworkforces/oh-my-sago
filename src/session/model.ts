@@ -5,7 +5,7 @@ import type { Hooks, ProviderContext } from "@opencode-ai/plugin";
 import { BridgeError } from "../client/errors.js";
 import { latestUserInfo } from "../client/messages.js";
 import { metadata } from "../domains/value.js";
-import { MessageRole } from "../enums.js";
+import { MessageRole, ModelCapabilityFormat } from "../enums.js";
 
 type ModelSelection = { readonly providerID: string; readonly id: string };
 type Options = { readonly signal: AbortSignal };
@@ -135,21 +135,23 @@ export async function requestContext(
     capabilities: {
       temperature: selected.capabilities.temperature === true,
       reasoning: selected.variants.length > 0,
-      attachment: selected.capabilities.input.some((format) => format !== "text"),
+      attachment: selected.capabilities.input.some(
+        (format) => format !== ModelCapabilityFormat.Text,
+      ),
       toolcall: selected.capabilities.tools,
       input: {
-        text: selected.capabilities.input.includes("text"),
-        audio: selected.capabilities.input.includes("audio"),
-        image: selected.capabilities.input.includes("image"),
-        video: selected.capabilities.input.includes("video"),
-        pdf: selected.capabilities.input.includes("pdf"),
+        text: selected.capabilities.input.includes(ModelCapabilityFormat.Text),
+        audio: selected.capabilities.input.includes(ModelCapabilityFormat.Audio),
+        image: selected.capabilities.input.includes(ModelCapabilityFormat.Image),
+        video: selected.capabilities.input.includes(ModelCapabilityFormat.Video),
+        pdf: selected.capabilities.input.includes(ModelCapabilityFormat.Pdf),
       },
       output: {
-        text: selected.capabilities.output.includes("text"),
-        audio: selected.capabilities.output.includes("audio"),
-        image: selected.capabilities.output.includes("image"),
-        video: selected.capabilities.output.includes("video"),
-        pdf: selected.capabilities.output.includes("pdf"),
+        text: selected.capabilities.output.includes(ModelCapabilityFormat.Text),
+        audio: selected.capabilities.output.includes(ModelCapabilityFormat.Audio),
+        image: selected.capabilities.output.includes(ModelCapabilityFormat.Image),
+        video: selected.capabilities.output.includes(ModelCapabilityFormat.Video),
+        pdf: selected.capabilities.output.includes(ModelCapabilityFormat.Pdf),
       },
     },
     cost:

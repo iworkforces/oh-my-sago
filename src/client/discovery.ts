@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
 import type { AgentInfo, ModelInfo } from "@opencode/client";
 import type { Agent, Config, Project, ProviderListResponse } from "@opencode-ai/sdk";
-import { NativeAction, PermissionEffect } from "../enums.js";
+import { ModelCapabilityFormat, NativeAction, PermissionEffect } from "../enums.js";
 import { unsupported } from "./errors.js";
 
 export function currentProject(context: Plugin.Context): Project {
@@ -64,7 +64,7 @@ function providerModel(model: ModelInfo) {
     id: model.id,
     name: model.name,
     release_date: releaseDate(model),
-    attachment: model.capabilities.input.some((input) => input !== "text"),
+    attachment: model.capabilities.input.some((input) => input !== ModelCapabilityFormat.Text),
     reasoning: model.variants.length > 0,
     temperature: model.capabilities.temperature === true,
     tool_call: model.capabilities.tools,
