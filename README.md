@@ -6,7 +6,8 @@ prompts, tools, hooks, and managers rather than maintaining copies of them.
 
 ## Installation
 
-Add `omsago` as a OpenCode v2 plugin:
+Add the npm package to `plugins` in your OpenCode v2 `opencode.json` or
+`opencode.jsonc`:
 
 ```json
 {
@@ -15,11 +16,10 @@ Add `omsago` as a OpenCode v2 plugin:
 }
 ```
 
-Replace the example path with your checkout. Do not load `oh-my-openagent` or
-`oh-my-opencode` alongside `omsago`; `omsago` starts OmO itself. Quit and restart
-OpenCode after changing the plugin configuration. No global configuration is
-changed by the build or tests, and this package has not been published by these
-instructions.
+OpenCode loads the package from npm. Use a specific version such as
+`omsago@1.1.16` to pin it. Do not load `oh-my-openagent` or `oh-my-opencode`
+alongside `omsago`; it starts OmO itself. OpenCode watches for config changes.
+To force a reload, run `/reload` in the TUI or `opencode reload` from a shell.
 
 OmO retains ownership of its own configuration and migrations. In its shared
 `.omo/omo.json` or `.omo/omo.jsonc`, OpenCode engine settings belong under the
@@ -40,14 +40,17 @@ with OpenCode v2; the bridge does not implement another authentication system.
 
 ## OpenCode sidebar
 
-To enable the sidebar and toasts, also add the same `omsago` plugin spec to the
-`plugins` array in your OpenCode `tui.json` (normally
-`~/.config/opencode/tui.json`). In OpenCode's session sidebar, **Subagents**
-appears below **Todo** when the open session has active subagents at any depth.
-Their status, current model, and reasoning variant update about once a second.
-Each row disappears when its own work ends, even if its descendants are still
-active. `default` means OpenCode did not select a named reasoning variant.
-This works when running OpenCode inside tmux; no tmux configuration is needed.
+The single server config entry also enables the sidebar and toasts. The
+[OpenCode CLI](https://opencode.ai/docs/cli/plugins) discovers `omsago/tui`
+from the connected server's plugin list, including when the server is remote.
+Do not add a second `omsago` entry to `cli.json`; that list is for CLI-only plugins.
+
+In the session sidebar, **Subagents** appears below **Todo** when the open session
+has active subagents at any depth. The sidebar watches for status, model, and
+reasoning variant changes. It polls about once a second only when the server
+does not expose the watch method. Each row disappears when its own work ends,
+even if its descendants are still active. `default` means OpenCode did not
+select a named reasoning variant. No tmux configuration is needed.
 
 ## Implemented server behavior
 
