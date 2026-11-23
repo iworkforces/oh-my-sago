@@ -19,6 +19,7 @@ import { sessionRoutes } from "./session-routes.js";
 import { raceAbort } from "./signal.js";
 import { ClientSessionState } from "./state.js";
 import { attributedSession } from "./toast-session.js";
+import { TodoLookupUnavailable } from "./todos.js";
 
 export type ClientBridge = {
   readonly input: PluginInput & {
@@ -308,7 +309,13 @@ export function createClientBridge(
         return await showToast(request);
       return await discoveryRoute(context, request);
     } catch (error) {
-      if (request.signal.aborted || !(error instanceof Error)) throw error;
+      // OmO caches a resolved todo error response as an empty list, but not a rejection.
+      if (
+        request.signal.aborted ||
+        error instanceof TodoLookupUnavailable ||
+        !(error instanceof Error)
+      )
+        throw error;
       if (error instanceof z.ZodError || error instanceof SyntaxError || error instanceof URIError)
         return errorResponse(new BridgeError(400, error.message));
       return errorResponse(error);

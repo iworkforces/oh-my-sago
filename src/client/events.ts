@@ -39,7 +39,7 @@ import {
   type SubagentSnapshot,
 } from "./subagents.js";
 import { forSession } from "./toast-session.js";
-import { recordTodos } from "./todos.js";
+import { checkpointTodos, currentTodoUpdate, todoCheckpointKey } from "./todos.js";
 
 const types = [
   SessionEventType.Created,
@@ -297,6 +297,7 @@ export function clientEvents(
           type: LegacyEventType.SessionDeleted,
           properties: { info: legacySession(session, context.app.version) },
         });
+        await raceAbort(signal, context.storage.remove(todoCheckpointKey(sessionID)));
       };
 
       const queue: Queued[] = [];
@@ -496,12 +497,13 @@ export function clientEvents(
                 break;
               }
               case SessionEventType.ToolSuccess: {
+                if (pending.length > 0) await flush();
                 const todos = await raceAbort(
                   signal,
-                  recordTodos(context, sessionID, event.data, records, options),
+                  currentTodoUpdate(context.session, { ...event.data, records }, options),
                 );
                 if (todos !== undefined)
-                  await now(sessionID, {
+                  await emit(sessionID, {
                     type: LegacyEventType.TodoUpdated,
                     properties: { sessionID, todos },
                   });
@@ -842,6 +844,15 @@ export function clientEvents(
         await hold(event.sessionID);
       });
       registering.defer(idleHook.dispose);
+      const todoHook = await context.session.hook("compaction", async ({ sessionID }) => {
+        try {
+          await raceAbort(signal, checkpointTodos(context, sessionID, options));
+        } catch (error) {
+          if (!stopped(error))
+            console.warn("Client bridge could not checkpoint native todos", { sessionID, error });
+        }
+      });
+      registering.defer(todoHook.dispose);
       if (notices) {
         const tracker = new QueuedStarts(context, signal);
         const startHook = await context.session.hook("context", (event) =>

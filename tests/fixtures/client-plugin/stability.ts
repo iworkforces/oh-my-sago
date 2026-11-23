@@ -25,6 +25,7 @@ import {
 } from "../../../src/enums.js";
 import { EventLog, idleOf } from "./events.js";
 import type { ClientModel } from "./model.js";
+import { hasCompletedTodo } from "./todos.js";
 import { settledOrder } from "./turns.js";
 
 type Bridge = ReturnType<typeof createClientBridge>;
@@ -173,23 +174,33 @@ async function promptSession(bridge: Bridge, id: string, text: string): Promise<
   assert.ok(reply.data, JSON.stringify(reply.error));
 }
 
-/** A `todowrite` list the bridge cannot store must not cost a coalesced turn its idle. */
+/** A todo lookup failure must not cost a coalesced turn its idle. */
 export async function verifyTodoFailure(
   context: Plugin.Context,
   bridge: Bridge,
 ): Promise<"passed"> {
   const stream = new FlakyStream(context);
+  const { log, held } = holdingLog();
+  let observed = false;
+  let failed = false;
   const failing: Plugin.Context = {
     ...context,
     event: { subscribe: stream.subscribe },
     session: {
       ...context.session,
-      async update() {
-        throw new Error("fixture todo store failure");
+      async context(input, options) {
+        if (input.sessionID !== held.sessionID)
+          return await context.session.context(input, options);
+        if (observed && !failed) {
+          failed = true;
+          throw new Error("fixture todo lookup failure");
+        }
+        const records = await context.session.context(input, options);
+        observed = hasCompletedTodo(records);
+        return records;
       },
     },
   };
-  const { log, held } = holdingLog();
   const events = clientEvents(
     failing,
     new SessionRetries(),
@@ -210,7 +221,8 @@ export async function verifyTodoFailure(
   await promptSession(bridge, id, "CLIENT_TODO");
   await queued;
   held.release.resolve();
-  await log.until(idleOf(id), "idle after a todo list the bridge could not store");
+  await log.until(idleOf(id), "idle after a todo lookup failure");
+  assert.ok(failed, "the fixture must force a todo lookup failure");
   const types = settledOrder(log.since(0, id));
   assert.equal(types.filter((type) => type === LegacyEventType.SessionIdle).length, 1);
   assert.ok(!types.includes(LegacyEventType.TodoUpdated), JSON.stringify(types));
