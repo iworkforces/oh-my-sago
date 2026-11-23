@@ -13,12 +13,14 @@ type ModelShape = {
   id: z.ZodString;
   variant: z.ZodOptional<z.ZodString>;
 };
+type RetryShape = { attempt: z.ZodNumber; next: z.ZodNumber };
 
 type SubagentShape = {
   id: z.ZodString;
   title: z.ZodString;
   status: z.ZodEnum<{ [Status in SubagentStatus]: Status }>;
   model: z.ZodOptional<z.ZodReadonly<z.ZodObject<ModelShape>>>;
+  retry: z.ZodOptional<z.ZodReadonly<z.ZodObject<RetryShape>>>;
 };
 /** A subagent session that is running, retrying a provider call or waiting. */
 export const subagent: z.ZodObject<SubagentShape> = z.object({
@@ -33,6 +35,7 @@ export const subagent: z.ZodObject<SubagentShape> = z.object({
     })
     .readonly()
     .optional(),
+  retry: z.object({ attempt: z.number(), next: z.number() }).readonly().optional(),
 });
 export type Subagent = z.infer<typeof subagent>;
 

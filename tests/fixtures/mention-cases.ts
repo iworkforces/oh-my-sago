@@ -1,37 +1,43 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { AgentPart, FilePart, FilePartInput, SessionPromptData } from "@opencode-ai/sdk";
+import type {
+  AgentPart,
+  FilePart,
+  FilePartInput,
+  SessionPromptData,
+  TextPartInput,
+} from "@opencode-ai/sdk";
 
 const name = "same.txt";
-const token = `@${name}`;
-const expert = "mention-expert";
-const agentToken = `@${expert}`;
+export const token = `@${name}`;
+export const expert = "mention-expert";
+export const agentToken = `@${expert}`;
 export const marker = "<!-- OMO_INTERNAL_NOREPLY -->";
-const inline = "data:text/plain;base64,aW5saW5lIGNvbnRlbnRz";
-const inlinePart = { type: "file", filename: "inline.txt", url: inline } as const;
-const nativeInline = { name: "inline.txt", source: { type: "inline" } } as const;
+export const inline = "data:text/plain;base64,aW5saW5lIGNvbnRlbnRz";
+export const inlinePart = { type: "file", filename: "inline.txt", url: inline } as const;
+export const nativeInline = { name: "inline.txt", source: { type: "inline" } } as const;
 
 export function testFiles(directory: string): readonly ReturnType<typeof file>[] {
   return [file(directory, "a"), file(directory, "b"), file(directory, "ignored")];
 }
 
-function file(directory: string, folder: string) {
+export function file(directory: string, folder: string): File {
   const path = join(directory, folder, name);
   return { path, url: pathToFileURL(path).href, contents: `${folder} file contents` };
 }
 
-function range(value: string, start: number) {
+export function range(value: string, start: number): Range {
   return { value, start, end: start + value.length };
 }
 
-type Range = ReturnType<typeof range>;
-type Mention = { readonly text: string; readonly start: number; readonly end: number };
-type File = ReturnType<typeof file>;
+type Range = { readonly value: string; readonly start: number; readonly end: number };
+export type Mention = { readonly text: string; readonly start: number; readonly end: number };
+type File = { readonly path: string; readonly url: string; readonly contents: string };
 export type LegacyAttachment =
   | Pick<FilePart, "type" | "filename" | "url" | "source">
   | Pick<AgentPart, "type" | "name" | "source">;
 
-type NativeFile = {
+export type NativeFile = {
   readonly name: string;
   readonly source: { readonly type: "uri"; readonly uri: string } | { readonly type: "inline" };
   readonly mention?: Mention;
@@ -39,20 +45,29 @@ type NativeFile = {
 };
 
 export type MentionOutcome = {
-  readonly hook: { readonly text: string; readonly attachments: readonly LegacyAttachment[] };
+  readonly hook: LegacyPrompt;
   readonly native: {
     readonly text: string;
     readonly files: readonly NativeFile[];
     readonly agents: readonly { readonly name: string; readonly mention?: Mention }[];
   };
-  readonly legacy: { readonly text: string; readonly attachments: readonly LegacyAttachment[] };
+  readonly legacy: LegacyPrompt;
 };
 
-function mention(selection: Range): Mention {
+type LegacyPrompt = {
+  readonly text: string;
+  readonly parts?: readonly TextPartInput[];
+  readonly attachments: readonly LegacyAttachment[];
+};
+
+export function mention(selection: Range): Mention {
   return { text: selection.value, start: selection.start, end: selection.end };
 }
 
-function legacyFile(attachment: File, selection?: Range) {
+export function legacyFile(
+  attachment: File,
+  selection?: Range,
+): Pick<FilePart, "type" | "filename" | "url" | "source"> {
   return {
     type: "file",
     filename: name,
@@ -63,7 +78,7 @@ function legacyFile(attachment: File, selection?: Range) {
   } as const;
 }
 
-function nativeFile(attachment: File, selection?: Range) {
+export function nativeFile(attachment: File, selection?: Range): NativeFile {
   return {
     name,
     source: { type: "uri", uri: attachment.url },
@@ -71,11 +86,11 @@ function nativeFile(attachment: File, selection?: Range) {
   } as const;
 }
 
-function legacyAgent(source?: Range) {
+export function legacyAgent(source?: Range): Pick<AgentPart, "type" | "name" | "source"> {
   return { type: "agent", name: expert, ...(source === undefined ? {} : { source }) } as const;
 }
 
-type SdkCase = {
+export type SdkCase = {
   readonly method: "prompt" | "promptAsync";
   readonly parts: NonNullable<SessionPromptData["body"]>["parts"];
   readonly expected: MentionOutcome;
@@ -179,102 +194,6 @@ export function sdkCases(directory: string): readonly SdkCase[] {
         hook: { text: ambiguousText, attachments: [legacyFile(a)] },
         native: { text: ambiguousText, files: [nativeFile(a)], agents: [] },
         legacy: { text: ambiguousText, attachments: [legacyFile(a)] },
-      },
-    },
-  ];
-}
-
-export const commandConfig = {
-  "bridge-mention": { template: "Review: $ARGUMENTS" },
-  "bridge-mention-twice": { template: "Compare $ARGUMENTS against $ARGUMENTS" },
-} as const;
-
-export function commandCases(directory: string): readonly {
-  readonly name: keyof typeof commandConfig;
-  readonly input: {
-    readonly text: string;
-    readonly files: readonly (NativeFile & { readonly uri: string })[];
-    readonly agents: readonly { readonly name: string; readonly mention: Mention }[];
-  };
-  readonly expected: MentionOutcome;
-}[] {
-  const a = file(directory, "a");
-  const text = `${token} with ${agentToken} and @drop and @inline`;
-  const argumentFile = range(token, 0);
-  const argumentAgent = range(agentToken, `${token} with `.length);
-  const inlineAt = `${token} with ${agentToken} and @drop and `.length;
-  const input = {
-    text,
-    files: [
-      {
-        ...nativeFile(a),
-        uri: a.url,
-        description: "native file description",
-        mention: mention(argumentFile),
-      },
-      {
-        ...nativeInline,
-        uri: inline,
-        description: "native inline description",
-        mention: mention(range("@inline", inlineAt)),
-      },
-    ],
-    agents: [{ name: expert, mention: mention(argumentAgent) }],
-  };
-  const prefix = "Review: ";
-  const shiftedFile = range(token, prefix.length);
-  const shiftedAgent = range(agentToken, `${prefix}${token} with `.length);
-  const shiftedInline = range("@inline", prefix.length + inlineAt);
-  const once = `${prefix}${text} [command hook]`;
-  const twice = `Compare ${text} against ${text}`;
-  const retained = [legacyFile(a, shiftedFile), inlinePart, legacyAgent(shiftedAgent)];
-  const ambiguous = [legacyFile(a), inlinePart, legacyAgent()];
-  return [
-    {
-      name: "bridge-mention",
-      input: {
-        ...input,
-        files: [
-          {
-            ...nativeInline,
-            uri: inline,
-            description: "discarded inline description",
-            mention: mention(range("@drop", `${token} with ${agentToken} and `.length)),
-          },
-          ...input.files,
-        ],
-      },
-      expected: {
-        hook: { text: once, attachments: [inlinePart, ...retained] },
-        native: {
-          text: once,
-          files: [
-            { ...nativeFile(a, shiftedFile), description: "native file description" },
-            {
-              ...nativeInline,
-              description: "native inline description",
-              mention: mention(shiftedInline),
-            },
-          ],
-          agents: [{ name: expert, mention: mention(shiftedAgent) }],
-        },
-        legacy: { text: once, attachments: retained },
-      },
-    },
-    {
-      name: "bridge-mention-twice",
-      input,
-      expected: {
-        hook: { text: twice, attachments: ambiguous },
-        native: {
-          text: twice,
-          files: [
-            { ...nativeFile(a), description: "native file description" },
-            { ...nativeInline, description: "native inline description" },
-          ],
-          agents: [{ name: expert }],
-        },
-        legacy: { text: twice, attachments: ambiguous },
       },
     },
   ];

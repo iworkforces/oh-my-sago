@@ -1,6 +1,7 @@
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
 import { RecordType, SessionStatusKind } from "../enums.js";
-import type { Subagent, SubagentStatus } from "../subagents.js";
+import type { Subagent } from "../subagents.js";
+import { assertNever } from "./errors.js";
 import { type BackgroundWaits, type IdleHolds, type SessionRetries, isBusy } from "./sessions.js";
 
 export type SubagentSnapshot = {
@@ -59,13 +60,21 @@ export function addSubagentScopes(
  * Running work wins over a recorded wait, which only a session that went idle with its own work
  * still running keeps: a later execution's start does not clear it.
  */
-function statusOf(
+function activityOf(
   session: SessionInfo,
   { retries, waits }: SubagentSources,
-): SubagentStatus | undefined {
-  if (isBusy(session))
-    return retries.status(session).type === SessionStatusKind.Retry ? "retrying" : "running";
-  return waits.has(session.id) ? "waiting" : undefined;
+): Pick<Subagent, "status" | "retry"> | undefined {
+  const status = retries.status(session);
+  switch (status.type) {
+    case SessionStatusKind.Retry:
+      return { status: "retrying", retry: { attempt: status.attempt, next: status.next } };
+    case SessionStatusKind.Busy:
+      return { status: "running" };
+    case SessionStatusKind.Idle:
+      return waits.has(session.id) ? { status: "waiting" } : undefined;
+    default:
+      return assertNever(status);
+  }
 }
 
 /**
@@ -77,7 +86,7 @@ export function activeSubagents(sources: SubagentSources, parentID: string): Sub
   const children = Map.groupBy(sources.sessions.values(), ({ session }) => session.parentID);
   const pending = [parentID];
   const seen = new Set(pending);
-  const active: (SubagentSnapshot & { readonly status: SubagentStatus })[] = [];
+  const active: (SubagentSnapshot & Pick<Subagent, "status" | "retry">)[] = [];
   for (let ancestor = pending.pop(); ancestor !== undefined; ancestor = pending.pop()) {
     for (const snapshot of children.get(ancestor) ?? []) {
       const { session } = snapshot;
@@ -86,8 +95,8 @@ export function activeSubagents(sources: SubagentSources, parentID: string): Sub
       // A finished intermediate session can still have active subagents of its own.
       pending.push(session.id);
       if (session.time.archived !== undefined || sources.holds.parked(session.id)) continue;
-      const status = statusOf(session, sources);
-      if (status !== undefined) active.push({ ...snapshot, status });
+      const activity = activityOf(session, sources);
+      if (activity !== undefined) active.push({ ...snapshot, ...activity });
     }
   }
   return active
@@ -96,13 +105,13 @@ export function activeSubagents(sources: SubagentSources, parentID: string): Sub
         a.session.time.created - b.session.time.created ||
         Number(a.session.id > b.session.id) - Number(a.session.id < b.session.id),
     )
-    .map(({ session, status, model }) => ({
+    .map(({ session, model, ...activity }) => ({
       id: session.id,
       title:
         session.title === undefined || session.title === ""
           ? (session.agent ?? "Subagent")
           : session.title,
-      status,
+      ...activity,
       ...(model === undefined ? {} : { model }),
     }));
 }

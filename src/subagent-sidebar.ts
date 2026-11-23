@@ -41,6 +41,16 @@ const isExpected = (error: unknown): boolean =>
 // Titles are user or model text: a line break or control character would break the one-line row.
 const plain = (title: string): string => title.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim();
 
+// The deadline is an epoch millisecond, shown as the local wall-clock time it names rather than a
+// countdown, so the row stays correct without a timer.
+const retryDetail = ({ attempt, next }: NonNullable<Subagent["retry"]>): string => {
+  const at = new Date(next);
+  const time = [at.getHours(), at.getMinutes(), at.getSeconds()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+  return `Attempt ${attempt} at ${time}`;
+};
+
 const sameRows = (a: readonly Subagent[], b: readonly Subagent[]): boolean =>
   a.length === b.length &&
   a.every((row, index) => {
@@ -50,6 +60,8 @@ const sameRows = (a: readonly Subagent[], b: readonly Subagent[]): boolean =>
       row.id === other.id &&
       row.title === other.title &&
       row.status === other.status &&
+      row.retry?.attempt === other.retry?.attempt &&
+      row.retry?.next === other.retry?.next &&
       row.model?.providerID === other.model?.providerID &&
       row.model?.id === other.model?.id &&
       row.model?.variant === other.model?.variant
@@ -99,6 +111,21 @@ function subagentRow(theme: Theme, row: Accessor<Subagent>): BaseRenderable {
             },
           }),
         ],
+      }),
+      // The pending attempt explains the status, so it takes the status ink, not the model's.
+      element("text", {
+        minWidth: 0,
+        wrapMode: "word",
+        get visible() {
+          return row().retry !== undefined;
+        },
+        get fg() {
+          return statuses[row().status].ink(theme);
+        },
+        get children() {
+          const retry = row().retry;
+          return retry === undefined ? "" : retryDetail(retry);
+        },
       }),
       element("text", {
         minWidth: 0,

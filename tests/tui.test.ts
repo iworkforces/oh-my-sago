@@ -299,6 +299,17 @@ function subagentPeer() {
 
 const row = (title: string): Subagent => ({ id: "ses_child", title, status: "running" });
 
+// A local wall-clock time on a day without a clock change, so the expected text holds in any zone.
+const at = (hours: number, minutes: number, seconds: number): number =>
+  new Date(2026, 10, 23, hours, minutes, seconds).getTime();
+
+const retrying = (retry?: Subagent["retry"]): Subagent => ({
+  id: "ses_child",
+  title: "Stalled child",
+  status: "retrying",
+  ...(retry === undefined ? {} : { retry }),
+});
+
 async function mountSidebar() {
   const peer = subagentPeer();
   const [sessionID, navigate] = createSignal("ses_open");
@@ -308,7 +319,9 @@ async function mountSidebar() {
     get client() {
       return client();
     },
-    theme: { text: { base: ink, muted: ink, feedback: { warning: { base: ink } } } },
+    theme: {
+      text: { base: ink, muted: ink, feedback: { warning: { base: ink }, error: { base: ink } } },
+    },
   };
   const slot = {
     get sessionID() {
@@ -456,6 +469,41 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
 
       host.unmount();
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    test("shows the pending attempt and its local time, redrawing when only they change", async () => {
+      using host = await mountSidebar();
+      host.watch.next().resolve({
+        cursor: "scheduled",
+        rows: [retrying({ attempt: 2, next: at(14, 5, 9) })],
+      });
+      expect(await host.frame()).toMatch(
+        /Retrying Stalled child *\nAttempt 2 at 14:05:09 *\nModel pending/,
+      );
+
+      host.watch.next().resolve({
+        cursor: "rescheduled",
+        rows: [retrying({ attempt: 2, next: at(14, 5, 41) })],
+      });
+      const rescheduled = await host.frame();
+      expect(rescheduled).toContain("Attempt 2 at 14:05:41");
+      expect(rescheduled).not.toContain("14:05:09");
+
+      host.watch.next().resolve({
+        cursor: "next attempt",
+        rows: [retrying({ attempt: 3, next: at(14, 5, 41) })],
+      });
+      expect(await host.frame()).toContain("Attempt 3 at 14:05:41");
+
+      host.watch.next().resolve({ cursor: "resumed", rows: [row("Stalled child")] });
+      expect(await host.frame()).toMatch(/Running {2}Stalled child *\nModel pending/);
+    });
+
+    test("shows a bare Retrying for a server that sends no retry detail", async () => {
+      using host = await mountSidebar();
+      host.watch.next().resolve({ cursor: "legacy", rows: [retrying()] });
+
+      expect(await host.frame()).toMatch(/Retrying Stalled child *\nModel pending/);
     });
   });
 }

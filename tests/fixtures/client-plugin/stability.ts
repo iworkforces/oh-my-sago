@@ -52,7 +52,7 @@ function forgotten(state: ClientSessionState, retries: SessionRetries, sessionID
 }
 
 /** A native event stream the fixture can end, fail or hold down, counting what it delivers. */
-class FlakyStream {
+export class FlakyStream {
   down = false;
   /** Relayed subscriptions their consumer has not closed yet. */
   active = 0;

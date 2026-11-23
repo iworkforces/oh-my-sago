@@ -11,7 +11,7 @@ import {
   SessionOutcome,
 } from "../enums.js";
 import { awaitsReply, noticeBlocks } from "./notices.js";
-import { promptParts } from "./prompt-parts.js";
+import { promptParts, withoutPromptNotices } from "./prompt-parts.js";
 import { body, promptBody, summarizeBody } from "./requests.js";
 import { type IdleHolds, isBusy } from "./sessions.js";
 import { abortedBy } from "./signal.js";
@@ -20,8 +20,14 @@ import { nativeAction } from "../domains/permissions.js";
 import { metadata } from "../domains/value.js";
 import { hideMarkers } from "../session/markers.js";
 import { applySwitch, resolveSwitch } from "../session/model.js";
+import { encodePromptText, promptTextMetadata } from "../prompt-text.js";
 
 type NativePrompt = Parameters<Plugin.Context["session"]["prompt"]>[0];
+type NoticeAdmission = {
+  readonly notices: readonly string[];
+  readonly markers: readonly string[];
+  readonly annotatedParts: ReturnType<typeof promptParts>["annotatedParts"];
+};
 
 export function promptRoutes(context: Plugin.Context, state: ClientSessionState, holds: IdleHolds) {
   /**
@@ -35,8 +41,7 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
    */
   const admitNotices = async (
     prompt: NativePrompt,
-    notices: readonly string[],
-    markers: readonly string[],
+    { notices, markers, annotatedParts }: NoticeAdmission,
     options: { signal: AbortSignal },
   ): Promise<void> => {
     const { sessionID } = prompt;
@@ -72,8 +77,20 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
         await context.session.prompt({ ...prompt, id: waiting }, options);
       return;
     }
-    const text = had.size === 0 ? prompt.text : [fresh.join("\n\n"), ...markers].join("\n");
-    const admission = await context.session.prompt({ ...prompt, text }, options);
+    let admitted = prompt;
+    if (had.size > 0) {
+      if (annotatedParts === undefined) {
+        admitted = { ...prompt, text: [fresh.join("\n\n"), ...markers].join("\n") };
+      } else {
+        const { text, annotations } = withoutPromptNotices(annotatedParts, prompt.text, had);
+        admitted = {
+          ...prompt,
+          text,
+          metadata: { ...prompt.metadata, [promptTextMetadata]: metadata(annotations) },
+        };
+      }
+    }
+    const admission = await context.session.prompt(admitted, options);
     state.noticed(sessionID, fresh, admission.id);
   };
   return async (request: Request, sessionID: string, operation: string): Promise<Response> => {
@@ -179,13 +196,22 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
         options,
       );
     }
-    const { text, files, agents } = promptParts(input.parts);
+    const { text, files, agents, annotatedParts } = promptParts(input.parts);
     const prompt = {
       sessionID,
       text,
       files,
       agents,
-      metadata: { [clientMetadata]: metadata(overrides) },
+      metadata: {
+        [clientMetadata]: metadata(overrides),
+        ...(annotatedParts === undefined
+          ? {}
+          : {
+              [promptTextMetadata]: metadata(
+                encodePromptText(annotatedParts, text, input.messageID),
+              ),
+            }),
+      },
       // OmO records a notice it wants answered without a reply while the parent was active moments
       // ago, and wakes the parent for it seconds later. The parent wakes for it now, unless
       // OpenCode's report of a child the notice releases is about to.
@@ -199,7 +225,7 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
         ? noticeBlocks(hidden.text)
         : undefined;
     if (notices !== undefined) {
-      await admitNotices(prompt, notices, hidden.markers, options);
+      await admitNotices(prompt, { notices, markers: hidden.markers, annotatedParts }, options);
       holds.prompted(sessionID, text);
       return new Response(null, { status: 204 });
     }

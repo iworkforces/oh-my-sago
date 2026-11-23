@@ -6,20 +6,44 @@ import { createClientBridge } from "../../../src/client/index.js";
 import { registerDomains } from "../../../src/domains/index.js";
 import { registerSessions } from "../../../src/session/index.js";
 import { toastRpc } from "../../../src/toast.js";
-import { commandCases, commandConfig, marker, sdkCases } from "../mention-cases.js";
-import { mentionObservations, reply } from "../mention-observations.js";
+import {
+  annotationCases,
+  annotationSecret,
+  ignoredHookText,
+  ignoredInputText,
+  instructionID,
+  rewritePrefix,
+  rewrittenID,
+} from "../mention-annotation-cases.js";
+import { marker, sdkCases } from "../mention-cases.js";
+import { commandCases, commandConfig } from "../mention-command-cases.js";
+import {
+  rejectMalformedAnnotations,
+  verifyNoticeAnnotationAdmission,
+} from "../mention-annotation-probes.js";
+import { mentionObservations, readParts, reply } from "../mention-observations.js";
 import { answer, scriptedProvider, testModel } from "../scripted-provider.js";
 
+const providerTexts = new Set<string>();
 const provider = scriptedProvider(async (request) => {
-  assert.equal(
-    request.prompt.some(
-      (message) =>
-        message.role === "user" &&
-        message.content.some((part) => part.type === "text" && part.text.includes(marker)),
-    ),
-    false,
-    "OmO's hidden marker reached the scripted provider",
-  );
+  const payload = JSON.stringify(request.prompt);
+  for (const hidden of [
+    marker,
+    annotationSecret,
+    "compaction_continue",
+    ignoredInputText,
+    ignoredHookText,
+  ])
+    assert.ok(
+      !payload.includes(hidden),
+      `hidden prompt annotation or text reached the provider: ${hidden}`,
+    );
+  for (const message of request.prompt) {
+    if (message.role !== "user") continue;
+    for (const part of message.content) {
+      if (part.type === "text") providerTexts.add(part.text);
+    }
+  }
   return answer(reply);
 });
 
@@ -27,13 +51,14 @@ export default Plugin.define({
   id: "domain-mention-fixture",
   async setup(context) {
     await using scope = new AsyncDisposableStack();
+    const bridges = scope.use(new AsyncDisposableStack());
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
     const toasts = await context.rpc.register(toastRpc, {});
     scope.defer(toasts.dispose);
     const bridge = createClientBridge(context, toasts.events, { successorMs: 0 });
-    scope.defer(bridge.close);
-    const observations = mentionObservations(context, bridge);
+    bridges.defer(bridge.close);
+    const observations = mentionObservations(context, bridge, providerTexts);
     const directory = context.location.directory;
     const hooks: Hooks = {
       async "command.execute.before"(input, output) {
@@ -43,6 +68,33 @@ export default Plugin.define({
       },
       async "chat.message"(input, output) {
         observations.hook.set(input.sessionID, structuredClone(output.parts));
+        const continuation = output.parts.find((part) => part.id === rewrittenID);
+        if (continuation?.type === "text") {
+          const instruction = output.parts.find((part) => part.id === instructionID);
+          const ignored = output.parts.find(
+            (part) => part.type === "text" && part.ignored === true,
+          );
+          assert.ok(instruction && ignored);
+          continuation.metadata = { ...continuation.metadata, rewritten: true };
+          const { sessionID, messageID } = continuation;
+          output.parts = [
+            { sessionID, messageID, id: "", type: "text", text: rewritePrefix },
+            instruction,
+            continuation,
+            ignored,
+            {
+              sessionID,
+              messageID,
+              id: "ignored-output",
+              type: "text",
+              text: ignoredHookText,
+              ignored: true,
+              time: { start: 77, end: 80 },
+            },
+            ...output.parts.filter((part) => part.type !== "text"),
+          ];
+          return;
+        }
         const text = output.parts.find((part) => part.type === "text");
         if (text?.type !== "text") return;
         if (text.text.startsWith("Review: ")) {
@@ -78,7 +130,15 @@ export default Plugin.define({
             name: "fixture-mention-sdk",
             async execute() {
               const { client } = bridge.input;
-              for (const scenario of sdkCases(directory)) {
+              const probe = await client.session.create({
+                body: { title: "annotation admission" },
+                signal: AbortSignal.timeout(10_000),
+              });
+              assert.ok(probe.data, JSON.stringify(probe.error));
+              const probeSession = Session.ID.make(probe.data.id);
+              await rejectMalformedAnnotations(context, client, probeSession);
+              const annotated = [];
+              for (const scenario of [...sdkCases(directory), ...annotationCases(directory)]) {
                 const signal = AbortSignal.timeout(10_000);
                 const created = await client.session.create({
                   body: { title: scenario.method },
@@ -93,12 +153,35 @@ export default Plugin.define({
                 if (scenario.method === "prompt") {
                   const result = await client.session.prompt({ path: { id }, body, signal });
                   assert.ok(result.data, JSON.stringify(result.error));
+                  assert.equal(result.data.info.role, "assistant");
+                  assert.ok(
+                    result.data.parts.some((part) => part.type === "text" && part.text === reply),
+                  );
                 } else {
                   const result = await client.session.promptAsync({ path: { id }, body, signal });
                   assert.equal(result.response.status, 204, JSON.stringify(result.error));
+                  assert.equal(await result.response.text(), "");
                 }
-                await observations.verify(Session.ID.make(id), scenario.expected);
+                const readback = await observations.verify(Session.ID.make(id), scenario.expected);
+                if (scenario.expected.legacy.parts !== undefined) annotated.push(readback);
               }
+              const chatMessage = hooks["chat.message"];
+              delete hooks["chat.message"];
+              try {
+                await verifyNoticeAnnotationAdmission(context, client, probeSession);
+              } finally {
+                if (chatMessage !== undefined) hooks["chat.message"] = chatMessage;
+              }
+              await bridge.close();
+              const reopened = createClientBridge(context, toasts.events, { successorMs: 0 });
+              bridges.defer(reopened.close);
+              await reopened.start(observations.sink, { notices: false });
+              for (const { identity, parts } of annotated)
+                assert.deepEqual(
+                  await readParts(reopened.input.client, identity, AbortSignal.timeout(10_000)),
+                  parts,
+                  "the reopened bridge must read back the original emitted text part IDs and annotations",
+                );
             },
           });
           editor.add({

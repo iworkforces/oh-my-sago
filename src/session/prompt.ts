@@ -3,10 +3,9 @@ import type { SessionPrompt } from "@opencode/plugin/promise/session";
 import type { PromptMention } from "@opencode/schema/prompt";
 import type { Hooks } from "@opencode-ai/plugin";
 import type { Part, UserMessage } from "@opencode-ai/sdk";
-import { CompatibilityError } from "../domains/value.js";
+import { CompatibilityError, metadata } from "../domains/value.js";
 import { clientMetadata, promptOverrides } from "../client/state.js";
-import { BridgeError } from "../client/errors.js";
-import { assertNever } from "../client/errors.js";
+import { BridgeError, assertNever } from "../client/errors.js";
 import { MessageRole, PartKind, PromptFileSourceKind } from "../enums.js";
 import {
   checkedMention,
@@ -18,6 +17,7 @@ import {
   withMention,
 } from "../prompt-mentions.js";
 import { applySwitch, resolveSwitch } from "./model.js";
+import { encodePromptText, promptTextMetadata, readPromptText } from "../prompt-text.js";
 
 export async function transformPrompt(
   context: Plugin.Context,
@@ -43,8 +43,16 @@ export async function transformPrompt(
     model,
     ...(stored.variant === undefined ? {} : { variant: stored.variant }),
   };
-  const originalText = { id: `${event.messageID}:text`, text: event.prompt.text };
-  const parts: Part[] = [{ ...identity, type: PartKind.Text, ...originalText }];
+  const annotated = readPromptText(
+    event.metadata?.[promptTextMetadata],
+    event.prompt.text,
+    identity,
+  );
+  const textParts = annotated ?? [
+    { ...identity, type: PartKind.Text, id: `${event.messageID}:text`, text: event.prompt.text },
+  ];
+  const originalText = joinedPromptText(textParts.map((part) => ({ ...part })));
+  const parts: Part[] = [...textParts];
   const originalFiles = new Map(
     (event.prompt.files ?? []).map((file, index) => {
       const mention = checkedMention(file.mention, originalText.text);
@@ -92,7 +100,12 @@ export async function transformPrompt(
     },
     output,
   );
-  const joined = joinedPromptText(output.parts.filter((part) => part.type === PartKind.Text));
+  const accepted = output.parts.filter((part) => part.type === PartKind.Text);
+  const joined = joinedPromptText(accepted);
+  const fromOriginal = (mention: PromptMention | undefined) => {
+    const source = originalText.source(mention);
+    return source === undefined ? undefined : joined.fromPart(source.mention, source.part);
+  };
   const restoreMention = (
     mention: PromptMention | undefined,
     original: PromptMention | undefined,
@@ -102,7 +115,7 @@ export async function transformPrompt(
       mention.start === original?.start &&
       mention.end === original.end &&
       mention.text === original.text
-      ? joined.fromPart(mention, originalText)
+      ? fromOriginal(mention)
       : joined.resolve(mention);
   };
   const files = [];
@@ -142,7 +155,7 @@ export async function transformPrompt(
         );
         const mention = restoreMention(
           nativeAgentMention(part.source),
-          checkedMention(original?.mention, originalText.text),
+          checkedMention(original?.mention, event.prompt.text),
         );
         agents.push(withMention({ ...original, name: part.name }, mention));
         break;
@@ -161,6 +174,17 @@ export async function transformPrompt(
         assertNever(part);
     }
   }
+  const annotations =
+    annotated !== undefined ||
+    accepted.some(
+      (part) =>
+        part.metadata !== undefined ||
+        part.time !== undefined ||
+        part.synthetic !== undefined ||
+        part.ignored !== undefined,
+    )
+      ? metadata(encodePromptText(accepted, joined.text, event.messageID))
+      : undefined;
   const updated = output.message;
   const switching = await resolveSwitch(context, event.sessionID, {
     agent: updated.agent !== "" && updated.agent !== session.agent ? updated.agent : undefined,
@@ -175,8 +199,10 @@ export async function transformPrompt(
   event.prompt.agents = agents;
   if (event.prompt.skills !== undefined)
     event.prompt.skills = event.prompt.skills.map((skill) =>
-      withMention(skill, joined.fromPart(skill.mention, originalText)),
+      withMention(skill, fromOriginal(skill.mention)),
     );
+  if (annotations !== undefined)
+    event.metadata = { ...event.metadata, [promptTextMetadata]: annotations };
   const chosen = typeof updated.variant === "string" ? updated.variant : undefined;
   if (updated.system !== undefined || updated.tools !== undefined || chosen !== stored.variant) {
     const { variant: _variant, ...overrides } = stored;

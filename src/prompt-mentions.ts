@@ -89,6 +89,9 @@ type TextPart = {
 
 type JoinedPrompt = {
   readonly text: string;
+  source(
+    mention: PromptMention | undefined,
+  ): { part: TextPart; mention: PromptMention } | undefined;
   resolve(mention: PromptMention | undefined): PromptMention | undefined;
   fromPart(mention: PromptMention | undefined, original: TextPart): PromptMention | undefined;
 };
@@ -106,6 +109,15 @@ export function joinedPromptText(parts: readonly TextPart[]): JoinedPrompt {
   });
   return {
     text: texts.join("\n"),
+    source(mention) {
+      if (mention === undefined) return undefined;
+      for (const { part, offset } of segments) {
+        if (offset === undefined) continue;
+        const local = checkedMention(offsetMention(mention, -offset), part.text);
+        if (local !== undefined) return { part, mention: local };
+      }
+      return undefined;
+    },
     // A legacy source can address the joined text or a part, but cannot name that part.
     resolve(mention) {
       if (mention === undefined) return undefined;

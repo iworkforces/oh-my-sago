@@ -1,8 +1,12 @@
 import type { Plugin } from "@opencode/plugin";
-import type { SessionInfo } from "@opencode/client";
+import type {
+  SessionInfo,
+  SessionMessageAssistantRetry,
+  SessionMessageInfo,
+} from "@opencode/client";
 import type { SessionIdle } from "@opencode/plugin/promise/session";
 import type { Session, SessionStatus } from "@opencode-ai/sdk";
-import { SessionStatusKind } from "../enums.js";
+import { RecordType, SessionStatusKind } from "../enums.js";
 import {
   concerns,
   finishedTasks,
@@ -33,6 +37,24 @@ export function isBusy(session: SessionInfo): boolean {
 
 export type RetryStatus = Extract<SessionStatus, { type: typeof SessionStatusKind.Retry }>;
 
+export function retryStatus({ attempt, at, error }: SessionMessageAssistantRetry): RetryStatus {
+  return { type: SessionStatusKind.Retry, attempt, message: error.message, next: at };
+}
+
+/** A failed step may still be pending a retry. Only the current execution can own it. */
+export function currentRetry(
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[],
+): RetryStatus | undefined {
+  const busy = session.time.busy;
+  if (busy === undefined || !isBusy(session)) return undefined;
+  const current = records.findLast(
+    (record) => record.type === RecordType.Assistant || record.type === RecordType.Idle,
+  );
+  if (current?.type !== RecordType.Assistant || current.time.created < busy) return undefined;
+  return current.retry === undefined ? undefined : retryStatus(current.retry);
+}
+
 /**
  * Pending provider retries, shared by one bridge's event loop and its status route. Only a busy
  * session reports one, and none survive the bridge's event loop stopping.
@@ -41,8 +63,18 @@ export class SessionRetries {
   readonly #pending = new Map<string, RetryStatus>();
   #stopped = false;
 
-  set(sessionID: string, status: RetryStatus): void {
-    if (!this.#stopped) this.#pending.set(sessionID, status);
+  set(sessionID: string, status: RetryStatus | undefined): boolean {
+    if (this.#stopped) return false;
+    if (status === undefined) return this.clear(sessionID);
+    const previous = this.#pending.get(sessionID);
+    if (
+      previous?.attempt === status.attempt &&
+      previous.next === status.next &&
+      previous.message === status.message
+    )
+      return false;
+    this.#pending.set(sessionID, status);
+    return true;
   }
   clear(sessionID: string): boolean {
     return this.#pending.delete(sessionID);
@@ -52,9 +84,9 @@ export class SessionRetries {
     this.#stopped = true;
     this.#pending.clear();
   }
-  status(session: SessionInfo): SessionStatus {
+  status(session: SessionInfo, owned = true): SessionStatus {
     if (!isBusy(session)) return { type: SessionStatusKind.Idle };
-    return this.#pending.get(session.id) ?? { type: SessionStatusKind.Busy };
+    return (owned ? this.#pending.get(session.id) : undefined) ?? { type: SessionStatusKind.Busy };
   }
 }
 

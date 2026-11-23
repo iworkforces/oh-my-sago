@@ -1,7 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { cliHost } from "./cli-host.js";
-import { commandCases, testFiles } from "./mention-cases.js";
+import { testFiles } from "./mention-cases.js";
+import { commandCases } from "./mention-command-cases.js";
 import { testModel } from "./scripted-provider.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
