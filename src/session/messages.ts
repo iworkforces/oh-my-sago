@@ -6,6 +6,7 @@ import { assertNever } from "../client/errors.js";
 import { type JsonRecord, jsonRecord, legacyName } from "../domains/value.js";
 import {
   ContentKind,
+  LegacyTool,
   MediaSourceKind,
   MessageRole,
   PartKind,
@@ -320,8 +321,10 @@ export const reminderBlock: RegExp = /<system-reminder>[\s\S]*?<\/system-reminde
 /** OpenCode's report of a child's answer, without a note of work the child still runs. */
 const childReport =
   /^<subagent sessionID="[^"]+" state="completed" description="([^\n]*)">\n([\s\S]*)\n<\/subagent>$/;
+const childReportKey = { Source: "source", ChildID: "childID" } as const;
+const childReportSource = "subagent";
 /** OmO titles a `look_at` child with this prefix, and OpenCode reports the title as its description. */
-const lookAtTitle = "look_at: ";
+const lookAtTitle = `${LegacyTool.LookAt}: `;
 const words = (value: string): string => value.replace(/\s+/g, " ").trim();
 
 interface Report {
@@ -331,9 +334,12 @@ interface Report {
 }
 
 function childAnswer(native: RequestMessage): Report | undefined {
-  if (native.role !== MessageRole.User || native.metadata?.["source"] !== "subagent")
+  if (
+    native.role !== MessageRole.User ||
+    native.metadata?.[childReportKey.Source] !== childReportSource
+  )
     return undefined;
-  const childID = native.metadata["childID"];
+  const childID = native.metadata[childReportKey.ChildID];
   const [part, ...rest] = native.content;
   if (typeof childID !== "string" || part?.type !== ContentKind.Text || rest.length > 0)
     return undefined;
@@ -371,7 +377,7 @@ function returned(report: Report, results: readonly ToolResultPart[]): boolean {
   return results.some((result) => {
     const output = resultText(result);
     if (output === undefined) return false;
-    if (result.name === "look_at")
+    if (result.name === LegacyTool.LookAt)
       return report.description.startsWith(lookAtTitle) && words(output) === answer;
     if (!output.includes(report.childID)) return false;
     const whole = new Set(output.split("\n").map(words));

@@ -473,6 +473,7 @@ export const LegacyTool = {
   Edit: "edit",
   Bash: "bash",
   Skill: "skill",
+  LookAt: "look_at",
 } as const;
 export type LegacyTool = (typeof LegacyTool)[keyof typeof LegacyTool];
 
