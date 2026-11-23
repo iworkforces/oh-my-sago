@@ -7,22 +7,20 @@ import { Mcp, Model, Plugin } from "@opencode/plugin";
 import { z } from "zod";
 import { registerDomains } from "../../../src/domains/index.js";
 import {
+  AgentMode,
   ContentKind,
   MessageRole,
   McpServerType,
+  NativeTool,
   PartKind,
   PermissionEffect,
+  ReasoningEffort,
+  TodoStatus,
 } from "../../../src/enums.js";
+import { DomainFixtureAgent } from "../identities.js";
 import { answer, scriptedProvider, type Script, variantHeader } from "../scripted-provider.js";
 
-// A native agent definition that a broken legacy override must not leave behind or loosen.
-const seededAgents = {
-  control: "bridge-seeded-control",
-  unsupported: "bridge-seeded-unsupported",
-  steps: "bridge-seeded-steps",
-  permission: "bridge-seeded-permission",
-  disabled: "bridge-seeded-disabled",
-} as const;
+const seededAgents = DomainFixtureAgent.Seeded;
 const configuredServer = "bridge-configured";
 /** Defined natively and by the legacy config; the native definition registers first and stays. */
 const nativeServer = "bridge-native";
@@ -99,7 +97,7 @@ const hooks: Hooks = {
   },
   async "tool.execute.after"(event, output) {
     if (event.tool === "bridge_echo") output.output += " after";
-    if (event.tool === "todowrite") {
+    if (event.tool === NativeTool.TodoWrite) {
       output.output += " after";
       await todoAfter.release.promise;
       todoAfter.done.resolve();
@@ -175,8 +173,10 @@ const script: Script = async (request) => {
         {
           type: ContentKind.ToolCall,
           toolCallId: "todowrite-1",
-          toolName: "todowrite",
-          input: JSON.stringify({ todos: [{ content: "fixture todo", status: "pending" }] }),
+          toolName: NativeTool.TodoWrite,
+          input: JSON.stringify({
+            todos: [{ content: "fixture todo", status: TodoStatus.Pending }],
+          }),
         },
       ],
       finishReason: { unified: "tool-calls", raw: "tool_calls" },
@@ -227,7 +227,7 @@ const script: Script = async (request) => {
     finishReason: { unified: "tool-calls", raw: "tool_calls" },
   };
 };
-const provider = scriptedProvider(script, ["low", "high"]);
+const provider = scriptedProvider(script, [ReasoningEffort.Low, ReasoningEffort.High]);
 
 // The CLI's plugin loader supplies @opencode/plugin and Effect runtime instances.
 export default Plugin.define({
@@ -241,10 +241,10 @@ export default Plugin.define({
         await context.agent.transform((editor) => {
           for (const id of Object.values(seededAgents))
             editor.update(id, (agent) => {
-              agent.mode = "subagent";
+              agent.mode = AgentMode.Subagent;
               agent.system = "seeded";
-              if (id === seededAgents.control || id === seededAgents.unsupported)
-                agent.model = Model.Ref.parse("omsago-test/scripted#low");
+              if (id === seededAgents.Control || id === seededAgents.Unsupported)
+                agent.model = Model.Ref.parse(`omsago-test/scripted#${ReasoningEffort.Low}`);
               agent.permissions.push({
                 action: "*",
                 resource: "*",
@@ -277,25 +277,25 @@ export default Plugin.define({
         bridge_shape: 42,
         bridge_mixed: { "allowed/*": PermissionEffect.Allow, "odd/*": "maybe" },
       },
-      default_agent: seededAgents.permission,
+      default_agent: seededAgents.Permission,
       agent: {
-        "bridge-fixture": {
+        [DomainFixtureAgent.Main]: {
           prompt: "Fixture instructions",
           model: "omsago-test/scripted",
           permission: { edit: PermissionEffect.Deny },
         },
-        [seededAgents.control]: { variant: "high" },
-        "bridge-explicit-variant": {
-          model: "omsago-test/scripted#high",
-          variant: "low",
+        [seededAgents.Control]: { variant: ReasoningEffort.High },
+        [DomainFixtureAgent.ExplicitVariant]: {
+          model: `omsago-test/scripted#${ReasoningEffort.High}`,
+          variant: ReasoningEffort.Low,
         },
-        [seededAgents.unsupported]: { variant: "not-a-fixture-variant" },
-        [seededAgents.steps]: { prompt: "Broken steps", steps: 0 },
-        [seededAgents.permission]: {
+        [seededAgents.Unsupported]: { variant: "not-a-fixture-variant" },
+        [seededAgents.Steps]: { prompt: "Broken steps", steps: 0 },
+        [seededAgents.Permission]: {
           prompt: "Broken permission",
           permission: { edit: "sometimes" },
         },
-        [seededAgents.disabled]: {
+        [seededAgents.Disabled]: {
           disable: true,
           steps: 0,
           permission: { edit: "sometimes" },
@@ -307,12 +307,12 @@ export default Plugin.define({
         // Each switches to a valid agent first, which a rejected model must not leave behind.
         "bridge-unlisted-model": {
           template: "Unlisted: $ARGUMENTS",
-          agent: "bridge-fixture",
+          agent: DomainFixtureAgent.Main,
           model: "omsago-test/missing",
         },
         "bridge-invalid-model": {
           template: "Invalid: $ARGUMENTS",
-          agent: "bridge-fixture",
+          agent: DomainFixtureAgent.Main,
           model: "not-a-model",
         },
         "bridge-missing-agent": { template: "Missing: $ARGUMENTS", agent: "bridge-missing" },

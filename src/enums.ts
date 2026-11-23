@@ -244,6 +244,34 @@ export const AgentMode: {
 } as const satisfies Record<string, NonNullable<AgentConfig["mode"]>>;
 export type AgentMode = (typeof AgentMode)[keyof typeof AgentMode];
 
+export const NativeAgentName = {
+  Build: "build",
+  Plan: "plan",
+} as const;
+
+export const OmoAgentName = {
+  Sisyphus: "sisyphus",
+  Hephaestus: "hephaestus",
+  SisyphusJunior: "sisyphus-junior",
+  Explore: "explore",
+  Librarian: "librarian",
+  Oracle: "oracle",
+  Metis: "metis",
+  Momus: "momus",
+  Prometheus: "prometheus",
+  Atlas: "atlas",
+  MultimodalLooker: "multimodal-looker",
+} as const;
+export type OmoAgentName = (typeof OmoAgentName)[keyof typeof OmoAgentName];
+
+export const ReasoningEffort = {
+  Low: "low",
+  High: "high",
+  ExtraHigh: "xhigh",
+  Max: "max",
+} as const;
+export type ReasoningEffort = (typeof ReasoningEffort)[keyof typeof ReasoningEffort];
+
 export const DefaultModelVariant = "default";
 
 type ModelCapabilityFormatValue = ModelInfo["capabilities"]["input" | "output"][number];

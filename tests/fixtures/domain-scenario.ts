@@ -4,12 +4,14 @@ import { OpenCode } from "@opencode/client";
 import { z } from "zod";
 import {
   NativeAction,
+  NativeTool,
   PartKind,
   PermissionEffect,
   RecordType,
   ToolStateStatus,
 } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
+import { DomainFixtureAgent } from "./identities.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 await using host = await cliHost(directory, undefined, { experimental: { todo: true } });
@@ -124,7 +126,7 @@ async function session(effect: PermissionEffect, action = "bridge_echo") {
     await host.request("/api/session", {
       location: { directory },
       model: { providerID: "omsago-test", id: "scripted" },
-      agent: "bridge-fixture",
+      agent: DomainFixtureAgent.Main,
       permissions: [{ action, resource: "*", effect }],
     }),
   ).data;
@@ -202,7 +204,7 @@ assert.equal(degraded.metadata["cycle"], undefined);
 assert.equal(degraded.metadata["big"], undefined);
 
 // A todowrite call completes, so the host shows its list, while its legacy after-hook still runs.
-const todo = await session(PermissionEffect.Allow, "todowrite");
+const todo = await session(PermissionEffect.Allow, NativeTool.TodoWrite);
 await host.request(`/api/session/${todo.id}/prompt`, { text: "Write the todos." });
 await host.request(`/api/session/${todo.id}/command`, { name: "fixture-wait", text: "" });
 const written = records
@@ -358,9 +360,9 @@ assert.deepEqual(await snapshot(), before);
 
 const agentVariants: Record<string, string | undefined> = {};
 for (const name of [
-  "bridge-seeded-control",
-  "bridge-explicit-variant",
-  "bridge-seeded-unsupported",
+  DomainFixtureAgent.Seeded.Control,
+  DomainFixtureAgent.ExplicitVariant,
+  DomainFixtureAgent.Seeded.Unsupported,
 ]) {
   const variantSession = sessionInfo.parse(
     await host.request("/api/session", { location: { directory }, agent: name }),
