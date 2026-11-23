@@ -6,10 +6,21 @@ import { aborted, answer, type Script, variantHeader } from "../scripted-provide
 export const clientVariants = ["low", "high"] as const;
 /** The file, relative to the location, whose creation ends the `CLIENT_BACKGROUND` shell. */
 export const backgroundRelease = "client-background.release";
-export const fixtureTodos = [
-  { content: "plan the refactor", status: TodoStatus.InProgress },
-  { content: "ship the refactor", status: TodoStatus.Pending },
-] as const;
+const review = { content: "review the README", status: TodoStatus.InProgress } as const;
+const format = { content: "check the formatter", status: TodoStatus.InProgress } as const;
+const formatted = { ...format, status: TodoStatus.Completed } as const;
+export const todoStages = {
+  firstActive: {
+    prompt: "CLIENT_TODO",
+    todos: [review, { ...format, status: TodoStatus.Pending }],
+  },
+  bothActive: { prompt: "CLIENT_TODO_BOTH_ACTIVE", todos: [review, format] },
+  secondFinished: { prompt: "CLIENT_TODO_SECOND_DONE", todos: [review, formatted] },
+  bothFinished: {
+    prompt: "CLIENT_TODO_ALL_DONE",
+    todos: [{ ...review, status: TodoStatus.Completed }, formatted],
+  },
+} as const;
 
 export interface VariantRequest {
   readonly text: string;
@@ -45,13 +56,13 @@ export interface ClientModel {
   readonly overrides: readonly OverrideRequest[];
 }
 
-function toolCall(name: string, input: unknown): Awaited<ReturnType<Script>> {
+function toolCall(name: string, input: unknown, id = name): Awaited<ReturnType<Script>> {
   return {
     ...answer(""),
     content: [
       {
         type: ContentKind.ToolCall,
-        toolCallId: `client-${name}`,
+        toolCallId: `client-${id}`,
         toolName: name,
         input: JSON.stringify(input),
       },
@@ -131,13 +142,20 @@ export function clientModel(): ClientModel {
     if (latest.includes("CLIENT_FAIL_ONCE")) throw new ScriptFailure(false);
     if (text.includes("CLIENT_STALLED_RETRY")) throw new ScriptFailure(true);
     if (text.includes("CLIENT_RETRY") && retries++ === 0) throw new ScriptFailure(true);
-    if (text.includes("CLIENT_TODO") && !answered) {
+    const [marker] = latest.split(/\s/, 1);
+    const todo = Object.values(todoStages).find((stage) => stage.prompt === marker);
+    if (
+      (todo !== undefined || marker === "CLIENT_TODO_INVALID") &&
+      request.prompt.findLast(
+        (message) => message.role === MessageRole.User || message.role === MessageRole.Tool,
+      )?.role !== MessageRole.Tool
+    ) {
       assert.ok(request.tools?.some((tool) => tool.name === NativeTool.TodoWrite) === true);
-      return toolCall(NativeTool.TodoWrite, {
-        todos: text.includes("CLIENT_TODO_INVALID")
-          ? [{ content: "invalid", status: "unknown" }]
-          : fixtureTodos,
-      });
+      return toolCall(
+        NativeTool.TodoWrite,
+        { todos: todo?.todos ?? [{ content: "invalid", status: "unknown" }] },
+        marker,
+      );
     }
     if (text.includes("CLIENT_BACKGROUND") && !answered) {
       const shell = request.tools?.find((tool) => tool.name === "shell");
