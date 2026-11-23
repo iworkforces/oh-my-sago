@@ -17,8 +17,10 @@ import {
   LegacyEventType,
   MessageRole,
   NativeAction,
+  OmoAgentName,
   PartKind,
   PermissionEffect,
+  ReasoningEffort,
   RecordType,
   SessionEventType,
   SessionOutcome,
@@ -440,7 +442,7 @@ export async function verifyTurns(
     await log.until(idleOf(variants.id), "idle after a variant prompt", mark);
   };
   const high = {
-    variant: "high",
+    variant: ReasoningEffort.High,
     system: "variant-system",
     parts: [{ type: ContentKind.Text, text: "CLIENT_VARIANT prompt" }],
   };
@@ -503,7 +505,10 @@ export async function verifyTurns(
       metadata: { [clientMetadata]: stored },
     });
   await admit("CLIENT_OVERRIDE queued", "queue", { system: "override-queued" });
-  await admit("CLIENT_OVERRIDE steered", "steer", { system: "override-steered", variant: "high" });
+  await admit("CLIENT_OVERRIDE steered", "steer", {
+    system: "override-steered",
+    variant: ReasoningEffort.High,
+  });
   hold.release();
   await log.until(idleOf(steering.id), "idle after steered and queued prompts", steered);
   assert.deepEqual(overridden(steeringRequests), [
@@ -522,7 +527,7 @@ export async function verifyTurns(
   };
   await turn(
     {
-      variant: "high",
+      variant: ReasoningEffort.High,
       system: "override-failed",
       parts: text("CLIENT_OVERRIDE failed CLIENT_FAIL_ONCE"),
     },
@@ -533,7 +538,7 @@ export async function verifyTurns(
     "idle after the turn that followed a failure",
   );
   const held: PromptBody & { readonly variant?: string } = {
-    variant: "high",
+    variant: ReasoningEffort.High,
     system: "override-interrupted",
     parts: text("CLIENT_OVERRIDE interrupted CLIENT_HOLD"),
   };
@@ -1013,7 +1018,7 @@ export async function verifyTurns(
   const launcher = await create();
   bridge.observer.toolMetadata(launcher.id, {
     backgroundTaskId: "bg_launched",
-    agent: "explore",
+    agent: OmoAgentName.Explore,
     category: "quick",
     description: "launched task",
     prompt: "CLIENT_IDLE_HOLD",
@@ -1095,7 +1100,7 @@ export async function verifyTurns(
       const parent = await create();
       bridge.observer.toolMetadata(parent.id, {
         backgroundTaskId: taskID,
-        agent: "explore",
+        agent: OmoAgentName.Explore,
         category: "quick",
         description: "forgotten task",
         prompt: "CLIENT_IDLE_HOLD",
@@ -1139,7 +1144,7 @@ export async function verifyTurns(
       const parent = await create();
       bridge.observer.toolMetadata(parent.id, {
         backgroundTaskId: taskID,
-        agent: "explore",
+        agent: OmoAgentName.Explore,
         category: "quick",
         description: "kept task",
         prompt: "CLIENT_IDLE_HOLD",
@@ -1276,7 +1281,7 @@ export async function verifyTurns(
     assert.ok(lapsedParent.data, JSON.stringify(lapsedParent.error));
     lapsing.observer.toolMetadata(lapsedParent.data.id, {
       backgroundTaskId: "bg_lapsed",
-      agent: "explore",
+      agent: OmoAgentName.Explore,
       category: "quick",
       description: "lapsed task",
       prompt: "CLIENT_IDLE_HOLD",
@@ -1338,7 +1343,7 @@ export async function verifyTurns(
   // last notice keeps the launches it does not name, which OmO may have made since it built it.
   const launches = new IdleHolds({ claimMs: 60_000, notifyMs: 60_000, minTaskMs: 0 });
   const launchTitle = "[quick] queued task (@explore subagent)";
-  const queuedTitles = taskTitles("explore", "queued task", "quick");
+  const queuedTitles = taskTitles(OmoAgentName.Explore, "queued task", "quick");
   const initiated = (taskText: string) => `${taskText}\n<!-- OMO_INTERNAL_INITIATOR -->`;
   launches.launched("parent", "bg_alpha", queuedTitles, "Find alpha.  ");
   launches.launched("parent", "bg_beta", queuedTitles, "Find beta.");
@@ -1346,7 +1351,7 @@ export async function verifyTurns(
   launches.launched(
     "parent",
     "bg_generated",
-    taskTitles("explore", "Look into it", undefined),
+    taskTitles(OmoAgentName.Explore, "Look into it", undefined),
     "Look into it.",
   );
   launches.prompted(

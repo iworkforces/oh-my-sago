@@ -11,7 +11,9 @@ import {
   LegacyEventType,
   NativeAction,
   PermissionEffect,
+  ReasoningEffort,
   RecordType,
+  SessionRequestKind,
   SessionStatusKind,
 } from "../../../src/enums.js";
 import { subagentsRpc, type Subagent } from "../../../src/subagents.js";
@@ -135,12 +137,12 @@ export async function verifySubagents(
   cleanup.defer(
     (
       await context.session.hook("experimental.model.resolve", async (event) => {
-        if (event.sessionID !== first || event.kind !== "primary") return;
+        if (event.sessionID !== first || event.kind !== SessionRequestKind.Primary) return;
         if (firstTurn) {
           event.model = {
             id: event.model.id,
             providerID: event.model.providerID,
-            variant: Model.VariantID.make("high"),
+            variant: Model.VariantID.make(ReasoningEffort.High),
           };
         } else {
           resumed.resolve();
