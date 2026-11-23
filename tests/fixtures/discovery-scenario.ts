@@ -4,7 +4,14 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { PartKind, PermissionEffect, RecordType, ToolStateStatus } from "../../src/enums.js";
+import {
+  NativeAgentName,
+  OmoAgentName,
+  PartKind,
+  PermissionEffect,
+  RecordType,
+  ToolStateStatus,
+} from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
@@ -18,7 +25,7 @@ await Bun.write(
       model_fallback: false,
       disabled_mcps: ["websearch", "context7", "grep_app"],
       disabled_skills: ["security-research", "security-review"],
-      agents: { sisyphus: { model: "omsago-test/scripted" } },
+      agents: { [OmoAgentName.Sisyphus]: { model: "omsago-test/scripted" } },
     },
   }),
 );
@@ -241,7 +248,7 @@ async function session() {
   return z.object({ data: z.object({ id: z.string() }) }).parse(
     await host.request("/api/session", {
       location: { directory },
-      agent: "build",
+      agent: NativeAgentName.Build,
       model: { providerID: "omsago-test", id: "scripted" },
       permissions: [{ action: "skill", resource: "*", effect: PermissionEffect.Allow }],
     }),

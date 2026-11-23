@@ -3,7 +3,14 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { PartKind, ToolStateStatus } from "../../src/enums.js";
+import {
+  AgentMode,
+  NativeAgentName,
+  OmoAgentName,
+  PartKind,
+  PermissionEffect,
+  ToolStateStatus,
+} from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
 import { verifyDelegation } from "./omsago-delegation.js";
 import { verifyGuard, verifyLifecycle } from "./omsago-lifecycle.js";
@@ -20,19 +27,19 @@ await Bun.write(
       disabled_skills: ["security-research", "security-review"],
       agents: Object.fromEntries(
         [
-          "build",
-          "plan",
-          "sisyphus",
-          "hephaestus",
-          "sisyphus-junior",
-          "explore",
-          "librarian",
-          "oracle",
-          "metis",
-          "momus",
-          "prometheus",
-          "atlas",
-          "multimodal-looker",
+          NativeAgentName.Build,
+          NativeAgentName.Plan,
+          OmoAgentName.Sisyphus,
+          OmoAgentName.Hephaestus,
+          OmoAgentName.SisyphusJunior,
+          OmoAgentName.Explore,
+          OmoAgentName.Librarian,
+          OmoAgentName.Oracle,
+          OmoAgentName.Metis,
+          OmoAgentName.Momus,
+          OmoAgentName.Prometheus,
+          OmoAgentName.Atlas,
+          OmoAgentName.MultimodalLooker,
         ].map((name) => [name, { model: "omsago-test/scripted" }]),
       ),
       categories: Object.fromEntries(
@@ -58,9 +65,14 @@ const sources = ["./provider-plugin/", "./omsago-plugin/"].map((path) =>
 const defaultAgent = "omsago-own";
 const deniedDirectory = "/omsago-denied/**";
 await using host = await cliHost(directory, sources, {
-  agent: { [defaultAgent]: { mode: "primary", description: "The user's own default agent" } },
+  agent: {
+    [defaultAgent]: { mode: AgentMode.Primary, description: "The user's own default agent" },
+  },
   default_agent: defaultAgent,
-  permission: { webfetch: "deny", external_directory: { [deniedDirectory]: "deny" } },
+  permission: {
+    webfetch: PermissionEffect.Deny,
+    external_directory: { [deniedDirectory]: PermissionEffect.Deny },
+  },
 });
 await host.request("/api/model");
 const plugins = await host.request("/api/plugin");
@@ -93,7 +105,7 @@ assert.ok(
   ),
   JSON.stringify({ agents: agents.map((agent) => agent.id), plugins }),
 );
-const selected = agents.find((agent) => agent.id.toLowerCase().startsWith("sisyphus"));
+const selected = agents.find((agent) => agent.id.toLowerCase().startsWith(OmoAgentName.Sisyphus));
 assert.ok(selected);
 const session = z.object({ data: z.object({ id: z.string() }) }).parse(
   await host.request("/api/session", {

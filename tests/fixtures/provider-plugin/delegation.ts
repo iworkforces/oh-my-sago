@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { APICallError } from "@ai-sdk/provider";
-import { ContentKind, MessageRole } from "../../../src/enums.js";
+import { ContentKind, MessageRole, OmoAgentName } from "../../../src/enums.js";
 import type { JsonRecord } from "../../../src/domains/value.js";
 import { aborted, answer, type Script } from "../scripted-provider.js";
 
@@ -57,7 +57,7 @@ export const delegationScript: Script = async (request) => {
           : mode === "omsago_CANCEL"
             ? "omsago_CHILD_CANCEL"
             : "omsago_CHILD_OK",
-      subagent_type: "explore",
+      subagent_type: OmoAgentName.Explore,
       run_in_background: mode !== "omsago_SYNC",
       load_skills: [],
     });

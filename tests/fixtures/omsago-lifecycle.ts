@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { PartKind, ToolStateStatus } from "../../src/enums.js";
+import { OmoAgentName, PartKind, ToolStateStatus } from "../../src/enums.js";
 import type { CliHost } from "./cli-host.js";
 
 const agents = z.object({ data: z.array(z.object({ id: z.string() })) });
@@ -128,7 +128,7 @@ export async function verifyLifecycle(
       .sort(),
     before,
   );
-  const agent = before.find((id) => id.toLowerCase().startsWith("sisyphus"));
+  const agent = before.find((id) => id.toLowerCase().startsWith(OmoAgentName.Sisyphus));
   assert.ok(agent !== undefined);
   const created = session.parse(
     await host.request("/api/session", {
