@@ -339,6 +339,7 @@ export function createClientBridge(
       const launch = launchedTask.safeParse(metadata);
       if (!launch.success) return;
       const { backgroundTaskId, agent, description, category, prompt } = launch.data;
+      events.queued(sessionID, backgroundTaskId);
       holds.launched(
         sessionID,
         backgroundTaskId,
@@ -427,7 +428,7 @@ export function createClientBridge(
     start: async (hooks, omo = { notices: true }) => {
       if (!omo.notices) holds.stop();
       if (omo.taskTtlMs !== undefined) holds.expireLaunchesAfter(omo.taskTtlMs);
-      await events.start(hooks);
+      await events.start(hooks, omo.notices);
     },
     stop: async () => {
       await events.stop();
