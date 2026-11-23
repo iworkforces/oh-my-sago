@@ -20,6 +20,7 @@ import { legacyToolState } from "./tool-parts.js";
 import { legacyFileSource, legacyMention } from "../prompt-mentions.js";
 import { restoreMarkers } from "../session/markers.js";
 import { promptTextMetadata, readPromptText } from "../prompt-text.js";
+import { filePartIDs, promptFilesMetadata, readStoredFileProvenance } from "../prompt-files.js";
 
 export function legacyError(error: SessionStructuredError): NonNullable<AssistantMessage["error"]> {
   if (
@@ -101,15 +102,23 @@ export function messageEntry(session: SessionInfo, entry: ProjectedMessage): Leg
         { ...partBase, type: PartKind.Text, text: shown.text },
       ]),
     );
+    const files = record.files ?? [];
+    const stored = readStoredFileProvenance(record.metadata?.[promptFilesMetadata], record);
+    const ids = filePartIDs(
+      record.id,
+      files.map((_, index) => stored[index]),
+      new Set(parts.map((part) => part.id)),
+    );
     parts.push(
-      ...(record.files ?? []).map((file, index): Part => {
+      ...files.map((file, index): Part => {
+        const hint = stored[index];
         const uri = file.source.type === PromptFileSourceKind.Uri ? file.source.uri : undefined;
-        const source = legacyFileSource(uri, shown.mention(file.mention));
+        const source = legacyFileSource(uri, shown.mention(file.mention), hint?.source);
         return {
           ...partBase,
-          id: `${record.id}:file:${index}`,
+          id: ids[index] ?? `${record.id}:file:${index}`,
           type: PartKind.File,
-          mime: file.mime,
+          mime: hint?.mime ?? file.mime,
           url: uri ?? `data:${file.mime};base64,${file.data}`,
           ...(file.name === undefined ? {} : { filename: file.name }),
           ...(source === undefined ? {} : { source }),

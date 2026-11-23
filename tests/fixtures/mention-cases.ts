@@ -34,7 +34,8 @@ type Range = { readonly value: string; readonly start: number; readonly end: num
 export type Mention = { readonly text: string; readonly start: number; readonly end: number };
 type File = { readonly path: string; readonly url: string; readonly contents: string };
 export type LegacyAttachment =
-  | Pick<FilePart, "type" | "filename" | "url" | "source">
+  | (Pick<FilePart, "type" | "filename" | "source"> &
+      Partial<Pick<FilePart, "id" | "mime" | "url">>)
   | Pick<AgentPart, "type" | "name" | "source">;
 
 export type NativeFile = {
@@ -42,11 +43,15 @@ export type NativeFile = {
   readonly source: { readonly type: "uri"; readonly uri: string } | { readonly type: "inline" };
   readonly mention?: Mention;
   readonly description?: string;
+  readonly mime?: string;
+  readonly data?: string;
 };
 
 export type MentionOutcome = {
+  readonly provenance?: true;
   readonly hook: LegacyPrompt;
   readonly native: {
+    readonly sidecar?: false;
     readonly text: string;
     readonly files: readonly NativeFile[];
     readonly agents: readonly { readonly name: string; readonly mention?: Mention }[];
@@ -92,6 +97,7 @@ export function legacyAgent(source?: Range): Pick<AgentPart, "type" | "name" | "
 
 export type SdkCase = {
   readonly method: "prompt" | "promptAsync";
+  readonly messageID?: string;
   readonly parts: NonNullable<SessionPromptData["body"]>["parts"];
   readonly expected: MentionOutcome;
 };

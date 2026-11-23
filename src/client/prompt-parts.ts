@@ -1,7 +1,14 @@
 import type { Plugin } from "@opencode/plugin";
+import { metadata, type JsonRecord } from "../domains/value.js";
 import { PartKind } from "../enums.js";
-import { joinedPromptText, nativeAgentMention, nativeFileMention } from "../prompt-mentions.js";
-import { encodePromptText } from "../prompt-text.js";
+import { draftFileProvenance, promptFilesMetadata } from "../prompt-files.js";
+import {
+  joinedPromptText,
+  nativeAgentMention,
+  nativeFileMention,
+  rebaseFileSource,
+} from "../prompt-mentions.js";
+import { encodePromptText, promptTextMetadata } from "../prompt-text.js";
 import { hideMarkers, markerEdits } from "../session/markers.js";
 import { reminderBlock } from "../session/messages.js";
 import { assertNever } from "./errors.js";
@@ -12,6 +19,7 @@ type PromptText = Extract<PromptPart, { type: typeof PartKind.Text }>;
 type NativeParts = {
   readonly text: string;
   readonly files: NonNullable<NativePrompt["files"]>;
+  readonly annotations: JsonRecord;
   readonly agents: NonNullable<NativePrompt["agents"]>;
   readonly annotatedParts: readonly PromptText[] | undefined;
 };
@@ -63,7 +71,7 @@ export function withoutPromptNotices(
   return { text: joined, annotations: encodePromptText(retained, joined) };
 }
 
-export function promptParts(parts: readonly PromptPart[]): NativeParts {
+export function promptParts(parts: readonly PromptPart[], messageID?: string): NativeParts {
   const texts = parts.filter((part) => part.type === PartKind.Text);
   const joined = joinedPromptText(texts);
   // Ignored-only input without annotations retains the established joined hook projection.
@@ -75,6 +83,7 @@ export function promptParts(parts: readonly PromptPart[]): NativeParts {
     : undefined;
 
   const files = [];
+  const fileProvenance = [];
   const agents = [];
   for (const part of parts) {
     switch (part.type) {
@@ -87,6 +96,11 @@ export function promptParts(parts: readonly PromptPart[]): NativeParts {
           ...(part.filename === undefined ? {} : { name: part.filename }),
           ...(mention === undefined ? {} : { mention }),
         });
+        fileProvenance.push({
+          id: part.id,
+          mime: part.mime === "" ? undefined : part.mime,
+          source: rebaseFileSource(part.source, part.url, mention),
+        });
         break;
       }
       case PartKind.Agent: {
@@ -98,5 +112,22 @@ export function promptParts(parts: readonly PromptPart[]): NativeParts {
         assertNever(part);
     }
   }
-  return { text: joined.text, files, agents, annotatedParts };
+  return {
+    text: joined.text,
+    files,
+    agents,
+    annotatedParts,
+    annotations: {
+      ...(files.length === 0
+        ? {}
+        : { [promptFilesMetadata]: draftFileProvenance(files, fileProvenance) }),
+      ...(annotatedParts === undefined
+        ? {}
+        : {
+            [promptTextMetadata]: metadata(
+              encodePromptText(annotatedParts, joined.text, messageID),
+            ),
+          }),
+    },
+  };
 }

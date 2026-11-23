@@ -11,6 +11,8 @@ import { offersVariant, requestContext } from "./model.js";
 import { stripPromptMarkers } from "./markers.js";
 import { cleanInternalPrompts, transformMessages } from "./messages.js";
 import { transformPrompt } from "./prompt.js";
+import { finishFileProvenance } from "../prompt-files.js";
+import { promptImageNormalizer } from "./prompt-image.js";
 
 type SystemPart = SessionRequest["system"][number];
 
@@ -70,18 +72,18 @@ export async function registerSessions(
   };
   stack.defer(
     (
-      await context.session.hook(NativeSessionHook.Prompt, (event) =>
-        forSession(event.sessionID, async () => {
+      await context.session.hook(NativeSessionHook.Prompt, (event) => {
+        const normalizeImage = promptImageNormalizer(context.app.version);
+        return forSession(event.sessionID, async () => {
           const command = slashCommand.exec(event.prompt.text.replace(codeBlock, "").trim())?.[1];
           const since = Date.now();
-          try {
-            await transformPrompt(context, event, hooks);
-          } finally {
+          const provenance = await transformPrompt(context, event, hooks).finally(() => {
             if (command !== undefined) observer.command(event.sessionID, command, since);
-          }
+          });
           stripPromptMarkers(event);
-        }),
-      )
+          await finishFileProvenance(event, provenance, normalizeImage);
+        });
+      })
     ).dispose,
   );
   stack.defer(

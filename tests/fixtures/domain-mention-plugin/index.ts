@@ -24,7 +24,18 @@ import {
   verifyNoticeAnnotationAdmission,
 } from "../mention-annotation-probes.js";
 import { mentionObservations, readParts, reply } from "../mention-observations.js";
+import {
+  editProvenanceParts,
+  legacyFileMime,
+  provenanceCases,
+  staleText,
+} from "../mention-provenance-cases.js";
 import { answer, scriptedProvider, testModel } from "../scripted-provider.js";
+import {
+  nativeSourceReview,
+  nativeEditReview,
+  provenanceReviewCases,
+} from "../mention-provenance-review-cases.js";
 
 const providerTexts = new Set<string>();
 const provider = scriptedProvider(async (request) => {
@@ -35,6 +46,7 @@ const provider = scriptedProvider(async (request) => {
     "compaction_continue",
     ignoredInputText,
     ignoredHookText,
+    legacyFileMime,
   ])
     assert.ok(
       !payload.includes(hidden),
@@ -70,6 +82,12 @@ export default Plugin.define({
       },
       async "chat.message"(input, output) {
         observations.hook.set(input.sessionID, structuredClone(output.parts));
+        const provenance = editProvenanceParts(output.parts, directory);
+        if (provenance !== undefined) {
+          output.parts = provenance;
+          observations.accepted.set(input.sessionID, structuredClone(provenance));
+          return;
+        }
         const continuation = output.parts.find((part) => part.id === rewrittenID);
         if (continuation?.type === PartKind.Text) {
           const instruction = output.parts.find((part) => part.id === instructionID);
@@ -123,7 +141,16 @@ export default Plugin.define({
         bridge.observer,
       ),
     );
+    scope.defer((await context.session.hook("prompt", nativeSourceReview)).dispose);
     scope.defer(await registerSessions(context, hooks, bridge.sessionState, bridge.observer));
+    scope.defer(
+      (
+        await context.session.hook("prompt", (event) => {
+          if (event.prompt.text === staleText) event.prompt.files?.reverse();
+          nativeEditReview(event);
+        })
+      ).dispose,
+    );
     await bridge.start(observations.sink, { notices: false });
     scope.defer(
       (
@@ -140,7 +167,12 @@ export default Plugin.define({
               const probeSession = Session.ID.make(probe.data.id);
               await rejectMalformedAnnotations(context, client, probeSession);
               const annotated = [];
-              for (const scenario of [...sdkCases(directory), ...annotationCases(directory)]) {
+              for (const scenario of [
+                ...sdkCases(directory),
+                ...annotationCases(directory),
+                ...provenanceCases(directory),
+                ...provenanceReviewCases(directory),
+              ]) {
                 const signal = AbortSignal.timeout(10_000);
                 const created = await client.session.create({
                   body: { title: scenario.method },
@@ -150,6 +182,7 @@ export default Plugin.define({
                 const id = created.data.id;
                 const body = {
                   parts: scenario.parts,
+                  ...(scenario.messageID === undefined ? {} : { messageID: scenario.messageID }),
                   model: { providerID: testModel.providerID, modelID: testModel.id },
                 };
                 if (scenario.method === "prompt") {
@@ -165,7 +198,11 @@ export default Plugin.define({
                   assert.equal(await result.response.text(), "");
                 }
                 const readback = await observations.verify(Session.ID.make(id), scenario.expected);
-                if (scenario.expected.legacy.parts !== undefined) annotated.push(readback);
+                if (
+                  scenario.expected.legacy.parts !== undefined ||
+                  scenario.expected.provenance === true
+                )
+                  annotated.push(readback);
               }
               const chatMessage = hooks[LegacyHook.ChatMessage];
               delete hooks[LegacyHook.ChatMessage];
@@ -182,7 +219,7 @@ export default Plugin.define({
                 assert.deepEqual(
                   await readParts(reopened.input.client, identity, AbortSignal.timeout(10_000)),
                   parts,
-                  "the reopened bridge must read back the original emitted text part IDs and annotations",
+                  "the reopened bridge must read back the original emitted parts",
                 );
             },
           });

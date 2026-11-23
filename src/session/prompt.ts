@@ -6,27 +6,32 @@ import type { Part, UserMessage } from "@opencode-ai/sdk";
 import { CompatibilityError, metadata } from "../domains/value.js";
 import { clientMetadata, promptOverrides } from "../client/state.js";
 import { BridgeError, assertNever } from "../client/errors.js";
-import { MessageRole, PartKind, PromptFileSourceKind } from "../enums.js";
+import { MessageRole, PartKind } from "../enums.js";
 import { LegacyHook } from "../hooks.js";
 import {
   checkedMention,
   joinedPromptText,
-  legacyFileSource,
   legacyMention,
   nativeAgentMention,
-  nativeFileMention,
   withMention,
 } from "../prompt-mentions.js";
 import { applySwitch, resolveSwitch } from "./model.js";
 import { encodePromptText, promptTextMetadata, readPromptText } from "../prompt-text.js";
+import {
+  promptFilesMetadata,
+  readDraftFileProvenance,
+  type FileProvenance,
+} from "../prompt-files.js";
+import { acceptPromptFile, projectPromptFiles } from "./prompt-hook-files.js";
 
 export async function transformPrompt(
   context: Plugin.Context,
   event: SessionPrompt,
   hooks: Hooks,
-): Promise<void> {
+): Promise<readonly (FileProvenance | undefined)[]> {
   const chatMessageKey = LegacyHook.ChatMessage;
-  if (hooks[chatMessageKey] === undefined) return;
+  if (hooks[chatMessageKey] === undefined)
+    return readDraftFileProvenance(event.metadata?.[promptFilesMetadata], event.prompt.files ?? []);
   const session = await context.session.get({ sessionID: event.sessionID });
   const selected =
     session.model ??
@@ -56,31 +61,8 @@ export async function transformPrompt(
   ];
   const originalText = joinedPromptText(textParts.map((part) => ({ ...part })));
   const parts: Part[] = [...textParts];
-  const originalFiles = new Map(
-    (event.prompt.files ?? []).map((file, index) => {
-      const mention = checkedMention(file.mention, originalText.text);
-      const uri =
-        file.source?.type === PromptFileSourceKind.Uri
-          ? file.source.uri
-          : file.source === undefined
-            ? file.uri
-            : undefined;
-      const source = legacyFileSource(uri, mention);
-      const id: string = `${event.messageID}:file:${index}`;
-      return [id, { file, source, mention, uri }] as const;
-    }),
-  );
-  for (const [id, { file, source }] of originalFiles) {
-    parts.push({
-      ...identity,
-      id,
-      type: PartKind.File,
-      mime: "application/octet-stream",
-      url: file.uri,
-      ...(file.name === undefined ? {} : { filename: file.name }),
-      ...(source === undefined ? {} : { source }),
-    });
-  }
+  const originalFiles = projectPromptFiles(event, textParts);
+  for (const { projected } of originalFiles.values()) parts.push(projected);
   for (const [index, agent] of (event.prompt.agents ?? []).entries()) {
     const mention = checkedMention(agent.mention, originalText.text);
     parts.push({
@@ -121,33 +103,16 @@ export async function transformPrompt(
       : joined.resolve(mention);
   };
   const files = [];
+  const provenance = [];
   const agents = [];
   for (const part of output.parts) {
     switch (part.type) {
       case PartKind.Text:
         break;
       case PartKind.File: {
-        const candidate = originalFiles.get(part.id);
-        const original = candidate?.file.uri === part.url ? candidate : undefined;
-        const mention = restoreMention(
-          part.source === undefined
-            ? original?.source === undefined
-              ? original?.mention
-              : undefined
-            : nativeFileMention(part.source, original === undefined ? part.url : original.uri),
-          original?.mention,
-        );
-        const { name: _name, ...rest } = original?.file ?? {};
-        files.push(
-          withMention(
-            {
-              ...rest,
-              uri: part.url,
-              ...(part.filename === undefined ? {} : { name: part.filename }),
-            },
-            mention,
-          ),
-        );
+        const attachment = acceptPromptFile(part, originalFiles, restoreMention);
+        files.push(attachment.file);
+        provenance.push(attachment.provenance);
         break;
       }
       case PartKind.Agent: {
@@ -220,4 +185,5 @@ export async function transformPrompt(
       },
     };
   }
+  return provenance;
 }
