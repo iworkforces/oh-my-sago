@@ -11,7 +11,11 @@ const storedEdits = z.array(z.object({ offset: z.number().int().nonnegative(), t
 // OmO reads these comments from legacy history to recognize its notices.
 const marker = /\s*<!--\s*OMO_[A-Z_]+\s*-->/g;
 
-function markerEdits(text: string) {
+export function markerEdits(text: string): {
+  readonly text: string;
+  readonly markers: string[];
+  readonly edits: { offset: number; text: string }[];
+} {
   let clean = "";
   let cursor = 0;
   const edits = [];
