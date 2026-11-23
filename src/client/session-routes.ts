@@ -1,7 +1,12 @@
 import type { Plugin } from "@opencode/plugin";
 import { SessionOperation } from "../enums.js";
 import { BridgeError, unsupported } from "./errors.js";
-import { legacyMessage, legacyMessages } from "./messages.js";
+import {
+  legacyMessage,
+  legacyMessagePage,
+  legacyMessages,
+  parseMessageCursor,
+} from "./messages.js";
 import { body, createBody, updateBody } from "./requests.js";
 import {
   type BackgroundWaits,
@@ -151,12 +156,24 @@ export function sessionRoutes(
         if (message === undefined) throw new BridgeError(404, `Message ${messageID} was not found`);
         return Response.json(message);
       }
-      const limit = new URL(request.url).searchParams.get("limit");
-      if (limit === null) return Response.json(legacyMessages(session, records));
+      const query = new URL(request.url).searchParams;
+      const limit = query.get("limit");
+      const before = query.get("before") ?? "";
+      if (limit === null) {
+        if (before !== "") throw new BridgeError(400, "Message cursor requires a limit");
+        return Response.json(legacyMessages(session, records));
+      }
       const count = Number(limit);
       if (!Number.isSafeInteger(count) || count < 0)
         throw new BridgeError(400, "Message limit must be a nonnegative integer");
-      return Response.json(legacyMessages(session, records, count));
+      const { messages, nextCursor } = legacyMessagePage(session, records, {
+        limit: count,
+        before: before === "" ? undefined : parseMessageCursor(before),
+      });
+      return Response.json(
+        messages,
+        nextCursor === undefined ? undefined : { headers: { "x-next-cursor": nextCursor } },
+      );
     }
     if (
       request.method === "POST" &&
