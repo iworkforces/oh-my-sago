@@ -9,7 +9,11 @@ import type {
   SessionMessageCompaction,
   SessionMessageInfo,
 } from "@opencode/client";
-import type { SessionModelResolve, SessionRequest } from "@opencode/plugin/promise/session";
+import type {
+  SessionIdleBackground,
+  SessionModelResolve,
+  SessionRequest,
+} from "@opencode/plugin/promise/session";
 import type { Goal } from "@opencode/schema/goal";
 import type {
   AgentConfig,
@@ -487,6 +491,25 @@ export const SubagentStatus = {
   Waiting: "waiting",
 } as const;
 export type SubagentStatus = (typeof SubagentStatus)[keyof typeof SubagentStatus];
+
+/**
+ * The kinds of background work OpenCode lists as a session goes idle, in the order a waiting
+ * subagent's row names them.
+ */
+export const BackgroundWorkKind: {
+  readonly Shell: "shell";
+  readonly CodeMode: "codemode";
+  readonly Subagent: "subagent";
+  readonly Image: "image";
+  readonly Video: "video";
+} = {
+  Shell: "shell",
+  CodeMode: "codemode",
+  Subagent: "subagent",
+  Image: "image",
+  Video: "video",
+} as const satisfies Record<string, SessionIdleBackground["kind"]>;
+export type BackgroundWorkKind = (typeof BackgroundWorkKind)[keyof typeof BackgroundWorkKind];
 
 export const RpcErrorKind = {
   Unavailable: "rpc.unavailable",

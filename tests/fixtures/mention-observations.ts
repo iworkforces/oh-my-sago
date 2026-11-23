@@ -5,6 +5,7 @@ import type { Part, TextPartInput } from "@opencode-ai/sdk";
 import type { ClientBridge } from "../../src/client/index.js";
 import type { LegacyEventSink } from "../../src/client/events.js";
 import { raceAbort } from "../../src/client/signal.js";
+import { promptFilesMetadata } from "../../src/prompt-files.js";
 import type { LegacyAttachment, MentionOutcome } from "./mention-cases.js";
 
 export const reply = "mention fixture reply";
@@ -18,15 +19,18 @@ export function mentionObservations(
 ): {
   readonly sink: LegacyEventSink;
   readonly hook: Map<string, readonly Part[]>;
+  readonly accepted: Map<string, readonly Part[]>;
   readonly verify: (sessionID: Session.ID, expected: MentionOutcome) => Promise<Readback>;
 } {
   const hook = new Map<string, readonly Part[]>();
+  const accepted = new Map<string, readonly Part[]>();
   const updates = new Map<string, Part[]>();
   const settled = new Set<string>();
   const waiting = new Map<string, () => void>();
   const client = bridge.input.client;
   return {
     hook,
+    accepted,
     sink: {
       async event({ event }) {
         if (event.type === "message.part.updated") {
@@ -73,14 +77,17 @@ export function mentionObservations(
       const identity = { sessionID, messageID: user.id };
       const hooked = hook.get(sessionID);
       assert.ok(hooked, "chat.message did not see the turn");
-      checkLegacy(hooked, expected.hook, identity);
       assert.equal(user.text, expected.native.text, "stored native text");
-      const files = (user.files ?? []).map(({ name, source, mention, description }) => ({
-        name,
-        source,
-        ...(mention === undefined ? {} : { mention }),
-        ...(description === undefined ? {} : { description }),
-      }));
+      const files = (user.files ?? []).map(
+        ({ name, source, mention, description, mime, data }, index) => ({
+          name,
+          source,
+          ...(mention === undefined ? {} : { mention }),
+          ...(description === undefined ? {} : { description }),
+          ...(expected.native.files[index]?.mime === undefined ? {} : { mime }),
+          ...(expected.native.files[index]?.data === undefined ? {} : { data }),
+        }),
+      );
       assert.deepEqual(
         files,
         expected.native.files,
@@ -94,6 +101,34 @@ export function mentionObservations(
       }
 
       const parts = await readParts(client, identity, signal);
+      if (expected.native.sidecar === false)
+        assert.equal(user.metadata?.[promptFilesMetadata], undefined, "redundant provenance");
+      if (expected.provenance === true) {
+        const receipt = {
+          hooked,
+          accepted: accepted.get(sessionID) ?? hooked,
+          native: user,
+          parts,
+          emitted: updates.get(sessionID),
+        };
+        await Bun.write(
+          `${context.location.directory}/${sessionID}-provenance.json`,
+          JSON.stringify(receipt, null, 2),
+        );
+        const stored = JSON.stringify(user.metadata);
+        assert.ok(!stored?.includes("data:"), "attachment URL leaked into metadata");
+        if (files.length === 0) assert.equal(user.metadata?.[promptFilesMetadata], undefined);
+        const legacyFiles = parts.filter((part) => part.type === "file");
+        for (const [index, file] of (user.files ?? []).entries()) {
+          if (file.source.type === "inline")
+            assert.equal(legacyFiles[index]?.url, `data:${file.mime};base64,${file.data}`);
+          assert.ok(
+            file.data === "" || !stored?.includes(file.data),
+            "attachment bytes leaked into metadata",
+          );
+        }
+      }
+      checkLegacy(hooked, expected.hook, identity);
       checkLegacy(parts, expected.legacy, identity);
       const emitted = (updates.get(sessionID) ?? []).filter((part) => part.messageID === user.id);
       assert.deepEqual(emitted, parts, "legacy message.part.updated must describe the same parts");
@@ -138,10 +173,13 @@ function checkLegacy(
       texts.push(text);
     }
     if (part.type === "file") {
-      const { type, filename, url, source } = part;
+      const { type, id, mime, filename, url, source } = part;
+      const fixture = expected.attachments[attachments.length];
       attachments.push({
         type,
-        url,
+        ...(fixture?.type === "file" && fixture.url !== undefined ? { url } : {}),
+        ...(fixture?.type === "file" && fixture.id !== undefined ? { id } : {}),
+        ...(fixture?.type === "file" && fixture.mime !== undefined ? { mime } : {}),
         ...(filename === undefined ? {} : { filename }),
         ...(source === undefined ? {} : { source }),
       });

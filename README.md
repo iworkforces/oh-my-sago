@@ -66,8 +66,10 @@ In the session sidebar, **Subagents** appears below **Todo** when the open sessi
 has active subagents at any depth. The sidebar watches for status, model, and
 reasoning variant changes. It polls about once a second only when the server
 does not expose the watch method. Each row disappears when its own work ends,
-even if its descendants are still active. `default` means OpenCode did not
-select a named reasoning variant. No tmux configuration is needed.
+even if its descendants are still active. A waiting row names the kinds of work
+the subagent itself waits for, such as a shell or video generation; work a
+descendant started stays on that descendant's row. `default` means OpenCode
+did not select a named reasoning variant. No tmux configuration is needed.
 
 ## Implemented server behavior
 

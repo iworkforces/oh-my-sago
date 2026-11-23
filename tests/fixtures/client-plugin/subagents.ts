@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Model, type Plugin } from "@opencode/plugin";
+import type {
+  SessionHooks,
+  SessionIdle,
+  SessionIdleBackground,
+} from "@opencode/plugin/promise/session";
+import { Session } from "@opencode/schema/session";
 import { createClientBridge } from "../../../src/client/index.js";
 import { isBusy } from "../../../src/client/sessions.js";
 import { raceAbort } from "../../../src/client/signal.js";
@@ -26,6 +32,12 @@ const text = (value: string) => [{ type: ContentKind.Text, text: value }];
 const notice =
   "<system-reminder>\n[BACKGROUND TASK COMPLETED]\n[ALL BACKGROUND TASKS COMPLETE]\n\nCLIENT_NOTICE\n</system-reminder>";
 
+const isIdle = <Name extends keyof SessionHooks>(
+  name: Name,
+  input: SessionHooks[Name],
+): input is SessionHooks[Name] & SessionIdle =>
+  name === NativeSessionHook.Idle && "background" in input;
+
 /**
  * A session's active descendants as the bridge lists them for the `omsago.subagents` RPC: a
  * child counts while its turn runs, retries or waits on work it owns, and never once it is idle,
@@ -36,8 +48,41 @@ export async function verifySubagents(
   model: ClientModel,
 ): Promise<"passed"> {
   await using cleanup = new AsyncDisposableStack();
+  /**
+   * The latest idle the bridge saw of each session: the work OpenCode listed, and a replay of that
+   * idle listing other work. The scripted model starts only background shells, while OpenCode
+   * also lists Code Mode, subagent and media work.
+   */
+  const idles = new Map<
+    string,
+    {
+      readonly background: SessionIdle["background"];
+      readonly replay: (background: SessionIdle["background"]) => Promise<void>;
+    }
+  >();
+  const observed: Plugin.Context = {
+    ...context,
+    session: {
+      ...context.session,
+      hook: (name, callback, options) =>
+        context.session.hook(
+          name,
+          (input) => {
+            if (isIdle(name, input))
+              idles.set(input.sessionID, {
+                background: input.background,
+                async replay(background) {
+                  await callback({ ...input, background });
+                },
+              });
+            return callback(input);
+          },
+          options,
+        ),
+    },
+  };
   const bridge = createClientBridge(
-    context,
+    observed,
     { emit: () => Promise.resolve() },
     { idleHold: { claimMs: 60_000, notifyMs: 60_000 } },
   );
@@ -379,25 +424,216 @@ export async function verifySubagents(
   assert.deepEqual(bridge.subagents(retryParent), []);
 
   // A child idle while its background shell runs waits, until the shell's notice runs it again.
+  // Its row names the kinds of work it owns, in a fixed order, and never a descendant's.
   const waitingParent = await create("subagents waiting parent");
   const waiting = await create("waiting child", waitingParent);
-  await rm(release, { force: true });
-  const waited = log.mark();
-  const reply = await client.session.prompt({
-    path: { id: waiting },
-    body: { parts: text("CLIENT_BACKGROUND") },
+  const waitingGrandchild = await create("waiting grandchild", waiting);
+  const own = Session.ID.make(waiting);
+  const descendant = Session.ID.make(waitingGrandchild);
+  const shell = (sessionID: Session.ID): SessionIdleBackground => ({
+    kind: "shell",
+    sessionID,
+    shellID: "fixture-shell",
+    command: "fixture",
   });
-  assert.ok(reply.data, JSON.stringify(reply.error));
+  const video = (sessionID: Session.ID): SessionIdleBackground => ({
+    kind: "video",
+    sessionID,
+    path: "fixture.mp4",
+  });
+  const image = (sessionID: Session.ID): SessionIdleBackground => ({
+    kind: "image",
+    sessionID,
+    path: "fixture.png",
+    model: "fixture",
+  });
+  const subagentWork = (
+    sessionID: Session.ID,
+    childSessionID: Session.ID,
+  ): SessionIdleBackground => ({
+    kind: "subagent",
+    sessionID,
+    childSessionID,
+    agent: "fixture",
+    description: "fixture subagent",
+  });
+  /**
+   * Replays the session's latest idle, so a replay follows a turn that ended as usual: OpenCode
+   * runs no idle hook after an interruption, a failure or a move.
+   */
+  const replayIdle = async (
+    sessionID: string,
+    background: SessionIdle["background"],
+  ): Promise<void> => {
+    const idle = idles.get(sessionID);
+    assert.ok(idle, "the bridge saw the session's idle");
+    await idle.replay(background);
+  };
+  /** Like `caughtUp`, once the bridge has also published what it applied by then. */
+  const published = async (id: string): Promise<void> => {
+    await caughtUp(id);
+    await caughtUp(id);
+  };
+  const waitingRow = (
+    id: string,
+    title: string,
+    work: NonNullable<Subagent["work"]>,
+  ): Subagent => ({ id, title, status: "waiting", work, model: testModel });
+  const child = (work: NonNullable<Subagent["work"]>) => waitingRow(waiting, "waiting child", work);
+  const grandchildShell = waitingRow(waitingGrandchild, "waiting grandchild", ["shell"]);
+  const turn = async (id: string, prompt: string): Promise<void> => {
+    const reply = await client.session.prompt({ path: { id }, body: { parts: text(prompt) } });
+    assert.ok(reply.data, JSON.stringify(reply.error));
+    await caughtUp(id);
+    assert.ok(!isBusy(await context.session.get({ sessionID: id })));
+  };
+  await rm(release, { force: true });
+  await turn(waitingGrandchild, "CLIENT_BACKGROUND");
+  assert.deepEqual(bridge.subagents(waitingParent), [grandchildShell]);
+  // OpenCode lists the grandchild's shell as the child's turn ends, but the shell wakes the
+  // grandchild, so the child is done.
+  await turn(waiting, "subagent turn");
+  assert.deepEqual(
+    idles.get(waiting)?.background.map((work) => [work.kind, work.sessionID]),
+    [["shell", waitingGrandchild]],
+  );
+  assert.deepEqual(bridge.subagents(waitingParent), [grandchildShell]);
+  assert.deepEqual(bridge.subagents(waiting), [grandchildShell]);
+  await turn(waiting, "CLIENT_BACKGROUND");
+  const shells = [child(["shell"]), grandchildShell];
+  assert.deepEqual(bridge.subagents(waitingParent), shells);
+  assert.deepEqual(await rpc.list({ sessionID: waitingParent }), shells);
+  const listedShells = await watch(waitingParent);
+  assert.deepEqual(listedShells.rows, shells);
+
+  // A fresh bridge saw no idle, so it names no wait, even for the cursor of the bridge before it.
+  const fresh = createClientBridge(context, { emit: () => Promise.resolve() });
+  try {
+    const reread = fresh.watchSubagents(
+      { sessionID: waitingParent, cursor: listedShells.cursor },
+      AbortSignal.timeout(20_000),
+    );
+    await fresh.start(new EventLog().sink);
+    assert.deepEqual((await reread).rows, []);
+    assert.deepEqual(fresh.subagents(waitingParent), []);
+  } finally {
+    await fresh.close();
+  }
+
+  // A change of kinds alone publishes the row again.
+  await replayIdle(waiting, [video(own), shell(descendant)]);
   await caughtUp(waiting);
-  assert.ok(!isBusy(await context.session.get({ sessionID: waiting })));
-  assert.deepEqual(bridge.subagents(waitingParent), [
-    { id: waiting, title: "waiting child", status: "waiting", model: testModel },
+  const switched = await watch(waitingParent, listedShells.cursor);
+  assert.deepEqual(switched.rows, [child(["video"]), grandchildShell]);
+  assert.deepEqual(bridge.subagents(waitingParent), switched.rows);
+  // A subagent belongs to the parent that owns it, not to the child it runs in.
+  await replayIdle(waiting, [
+    video(own),
+    shell(descendant),
+    subagentWork(own, descendant),
+    shell(own),
+    video(own),
   ]);
-  assert.deepEqual((await watch(waitingParent)).rows, [
-    { id: waiting, title: "waiting child", status: "waiting", model: testModel },
+  await caughtUp(waiting);
+  const mixed = [child(["shell", "subagent", "video"]), grandchildShell];
+  const listedMixed = await watch(waitingParent, switched.cursor);
+  assert.deepEqual(listedMixed.rows, mixed);
+  assert.deepEqual(await rpc.list({ sessionID: waitingParent }), mixed);
+  await replayIdle(waiting, [
+    subagentWork(own, descendant),
+    shell(own),
+    image(descendant),
+    shell(own),
+    video(own),
   ]);
+  await replayIdle(waitingGrandchild, [subagentWork(own, descendant), shell(descendant)]);
+  await published(waiting);
+  assert.deepEqual(await watch(waitingParent), listedMixed, "the same kinds are not a change");
+  await replayIdle(waiting, [shell(own), shell(descendant)]);
+  await caughtUp(waiting);
+  assert.deepEqual((await watch(waitingParent, listedMixed.cursor)).rows, shells);
+
+  const released = log.mark();
   await Bun.write(release, "");
-  await log.until(idleOf(waiting), "the idle after the background shell's notice", waited);
+  await log.until(idleOf(waiting), "the child's idle after its shell's notice", released);
+  await log.until(idleOf(waitingGrandchild), "the grandchild's idle after its notice", released);
+  assert.deepEqual(bridge.subagents(waitingParent), []);
+
+  // A newer OpenCode can list a kind of work this release cannot name: the child still waits on
+  // it and stays busy, as a plain Waiting row that keeps no kind named before.
+  await replayIdle(waiting, [video(own)]);
+  await published(waiting);
+  const named = await watch(waitingParent);
+  assert.deepEqual(named.rows, [child(["video"])]);
+  const unnamed = idles.get(waiting);
+  assert.ok(unnamed, "the bridge saw the child's idle");
+  const audio: unknown = { kind: "audio", sessionID: own, path: "fixture.wav" };
+  const replaying: unknown = Reflect.apply(unnamed.replay, undefined, [[audio]]);
+  await Promise.resolve(replaying);
+  await caughtUp(waiting);
+  const plainWait: Subagent = {
+    id: waiting,
+    title: "waiting child",
+    status: "waiting",
+    model: testModel,
+  };
+  assert.deepEqual((await watch(waitingParent, named.cursor)).rows, [plainWait]);
+  assert.deepEqual(await rpc.list({ sessionID: waitingParent }), [plainWait]);
+  assert.equal((await client.session.status()).data?.[waiting]?.type, SessionStatusKind.Busy);
+
+  // Interrupting a later turn drops the wait.
+  const held = model.hold();
+  cleanup.defer(() => {
+    held.release();
+  });
+  const interrupting = log.mark();
+  await start(waiting, "CLIENT_HOLD a turn to interrupt");
+  await held.entered;
+  assert.equal((await context.session.interrupt({ sessionID: waiting })).interrupted, true);
+  await log.until(idleOf(waiting), "the interrupted turn's idle", interrupting);
+  await published(waiting);
+  assert.deepEqual(bridge.subagents(waitingParent), []);
+  assert.deepEqual((await watch(waitingParent)).rows, []);
+  assert.equal((await client.session.status()).data?.[waiting]?.type, SessionStatusKind.Idle);
+  await turn(waiting, "subagent turn");
+  assert.deepEqual(bridge.subagents(waitingParent), []);
+
+  // Moving out of the location drops the wait, which does not come back with the child.
+  await replayIdle(waiting, [video(own)]);
+  await published(waiting);
+  const leaving = await watch(waitingParent);
+  assert.deepEqual(leaving.rows, [child(["video"])]);
+  const elsewhere = `${context.location.directory}-elsewhere`;
+  await mkdir(elsewhere, { recursive: true });
+  await context.session.move({ sessionID: waiting, directory: elsewhere });
+  assert.deepEqual((await watch(waitingParent, leaving.cursor)).rows, []);
+  const returning = log.mark();
+  await context.session.move({ sessionID: waiting, directory: context.location.directory });
+  await log.until(
+    (event) =>
+      event.type === LegacyEventType.SessionUpdated && event.properties.info.id === waiting,
+    "the child's return to the location",
+    returning,
+  );
+  await published(waiting);
+  assert.deepEqual(bridge.subagents(waitingParent), []);
+  assert.deepEqual((await watch(waitingParent)).rows, []);
+  assert.equal((await client.session.status()).data?.[waiting]?.type, SessionStatusKind.Idle);
+  await turn(waiting, "subagent turn");
+
+  // A failed turn drops the wait it started from, and a deleted session takes its wait along.
+  await replayIdle(waiting, [video(own)]);
+  assert.deepEqual(bridge.subagents(waitingParent), [child(["video"])]);
+  const failure = log.mark();
+  await start(waiting, "CLIENT_FAILURE");
+  await log.until(idleOf(waiting), "the failed turn's idle", failure);
+  assert.deepEqual(bridge.subagents(waitingParent), []);
+  await replayIdle(waitingGrandchild, [image(descendant)]);
+  await published(waitingGrandchild);
+  const imaging = await watch(waitingParent);
+  assert.deepEqual(imaging.rows, [waitingRow(waitingGrandchild, "waiting grandchild", ["image"])]);
+  await context.session.remove({ sessionID: descendant });
+  assert.deepEqual((await watch(waitingParent, imaging.cursor)).rows, []);
   assert.deepEqual(bridge.subagents(waitingParent), []);
 
   // A child OmO holds at its idle has finished its work, though OpenCode still reports it busy.

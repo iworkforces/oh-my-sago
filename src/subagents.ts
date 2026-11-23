@@ -1,8 +1,8 @@
 import { Rpc } from "@opencode/plugin";
 import { z } from "zod";
-import { SubagentStatus } from "./enums.js";
+import { BackgroundWorkKind, SubagentStatus } from "./enums.js";
 
-export type { SubagentStatus } from "./enums.js";
+export type { BackgroundWorkKind, SubagentStatus } from "./enums.js";
 
 const subagentsRpcID = "omsago.subagents";
 
@@ -25,6 +25,7 @@ type SubagentShape = {
   status: z.ZodEnum<{ [Status in SubagentStatus]: Status }>;
   model: z.ZodOptional<z.ZodReadonly<z.ZodObject<ModelShape>>>;
   retry: z.ZodOptional<z.ZodReadonly<z.ZodObject<RetryShape>>>;
+  work: z.ZodOptional<z.ZodReadonly<z.ZodArray<z.ZodEnum<typeof BackgroundWorkKind>>>>;
 };
 /** A subagent session that is running, retrying a provider call or waiting. */
 export const subagent: z.ZodObject<SubagentShape> = z.object({
@@ -40,6 +41,8 @@ export const subagent: z.ZodObject<SubagentShape> = z.object({
     .readonly()
     .optional(),
   retry: z.object({ attempt: z.number(), next: z.number() }).readonly().optional(),
+  // Only the kinds of a waiting subagent's own work, never their commands, IDs or paths.
+  work: z.array(z.enum(BackgroundWorkKind)).readonly().optional(),
 });
 export type Subagent = z.infer<typeof subagent>;
 

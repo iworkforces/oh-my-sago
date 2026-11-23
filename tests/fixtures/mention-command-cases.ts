@@ -80,6 +80,7 @@ export function commandCases(directory: string): readonly {
         hook: { text: once, attachments: [inlinePart, ...retained] },
         native: {
           text: once,
+          sidecar: false,
           files: [
             { ...nativeFile(a, shiftedFile), description: "native file description" },
             {
@@ -100,6 +101,7 @@ export function commandCases(directory: string): readonly {
         hook: { text: twice, attachments: ambiguous },
         native: {
           text: twice,
+          sidecar: false,
           files: [
             { ...nativeFile(a), description: "native file description" },
             { ...nativeInline, description: "native inline description" },

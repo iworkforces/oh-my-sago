@@ -20,7 +20,7 @@ import { nativeAction } from "../domains/permissions.js";
 import { metadata } from "../domains/value.js";
 import { hideMarkers } from "../session/markers.js";
 import { applySwitch, resolveSwitch } from "../session/model.js";
-import { encodePromptText, promptTextMetadata } from "../prompt-text.js";
+import { promptTextMetadata } from "../prompt-text.js";
 
 type NativePrompt = Parameters<Plugin.Context["session"]["prompt"]>[0];
 type NoticeAdmission = {
@@ -196,7 +196,10 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
         options,
       );
     }
-    const { text, files, agents, annotatedParts } = promptParts(input.parts);
+    const { text, files, agents, annotatedParts, annotations } = promptParts(
+      input.parts,
+      input.messageID,
+    );
     const prompt = {
       sessionID,
       text,
@@ -204,13 +207,7 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
       agents,
       metadata: {
         [clientMetadata]: metadata(overrides),
-        ...(annotatedParts === undefined
-          ? {}
-          : {
-              [promptTextMetadata]: metadata(
-                encodePromptText(annotatedParts, text, input.messageID),
-              ),
-            }),
+        ...annotations,
       },
       // OmO records a notice it wants answered without a reply while the parent was active moments
       // ago, and wakes the parent for it seconds later. The parent wakes for it now, unless

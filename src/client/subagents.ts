@@ -34,6 +34,8 @@ export function subagentSnapshot(
   return { session, model: resolved ?? session.model };
 }
 
+type Activity = Pick<Subagent, "status" | "retry" | "work">;
+
 /** What the bridge already tracks per session; `sessions` holds only this location's. */
 type SubagentSources = {
   readonly sessions: ReadonlyMap<string, SubagentSnapshot>;
@@ -58,12 +60,13 @@ export function addSubagentScopes(
 
 /**
  * Running work wins over a recorded wait, which only a session that went idle with its own work
- * still running keeps: a later execution's start does not clear it.
+ * still running keeps: a later execution's start does not clear it. A wait names the kinds of
+ * that work it knows.
  */
 function activityOf(
   session: SessionInfo,
   { retries, waits }: SubagentSources,
-): Pick<Subagent, "status" | "retry"> | undefined {
+): Activity | undefined {
   const status = retries.status(session);
   switch (status.type) {
     case SessionStatusKind.Retry:
@@ -73,8 +76,13 @@ function activityOf(
       };
     case SessionStatusKind.Busy:
       return { status: SubagentStatus.Running };
-    case SessionStatusKind.Idle:
-      return waits.has(session.id) ? { status: SubagentStatus.Waiting } : undefined;
+    case SessionStatusKind.Idle: {
+      const work = waits.work(session.id);
+      if (work === undefined) return undefined;
+      return work.length === 0
+        ? { status: SubagentStatus.Waiting }
+        : { status: SubagentStatus.Waiting, work };
+    }
     default:
       return assertNever(status);
   }
@@ -89,7 +97,7 @@ export function activeSubagents(sources: SubagentSources, parentID: string): Sub
   const children = Map.groupBy(sources.sessions.values(), ({ session }) => session.parentID);
   const pending = [parentID];
   const seen = new Set(pending);
-  const active: (SubagentSnapshot & Pick<Subagent, "status" | "retry">)[] = [];
+  const active: (SubagentSnapshot & Activity)[] = [];
   for (let ancestor = pending.pop(); ancestor !== undefined; ancestor = pending.pop()) {
     for (const snapshot of children.get(ancestor) ?? []) {
       const { session } = snapshot;

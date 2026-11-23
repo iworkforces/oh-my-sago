@@ -41,6 +41,8 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   The server delegates both methods to the bridge: `list({ sessionID })` returns rows, and
   `watch({ sessionID, cursor? })` returns `{ cursor, rows }`. Rows are active descendants
   (running, retrying, or waiting), oldest first, and may include `retry: { attempt, next }`.
+  A waiting row may include `work`: only the kinds of its own background work, in
+  `BackgroundWorkKind` order, never commands, job IDs, or paths.
 - Use [enums.ts](./enums.ts) for shared discriminators and [hooks.ts](./hooks.ts) for hook names
   checked against the native and legacy SDKs. Keep dynamic wire keys with the schema or
   protocol that owns them; ordinary typed object properties do not need separate constants.

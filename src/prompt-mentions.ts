@@ -1,25 +1,36 @@
 import { isAbsolute, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentPart, FileSource } from "@opencode-ai/sdk";
+import type { AgentPart, FilePart } from "@opencode-ai/sdk";
 import type { PromptMention } from "@opencode/schema/prompt";
 import { z } from "zod";
 import { LegacyFileSourceKind } from "./enums.js";
 
+type FileSource = NonNullable<FilePart["source"]>;
 const span = z.object({ value: z.string(), start: z.number(), end: z.number() });
 const position = z.object({
   line: z.number().int().nonnegative(),
   character: z.number().int().nonnegative(),
 });
-const fileSource = z.discriminatedUnion("type", [
-  z.object({ type: z.literal(LegacyFileSourceKind.File), path: z.string().min(1), text: span }),
+const sourceLocation = { path: z.string().min(1), text: span };
+export const fileSourceSchema: z.ZodType<FileSource> = z.union([
   z.object({
+    ...sourceLocation,
     type: z.literal(LegacyFileSourceKind.Symbol),
-    path: z.string().min(1),
-    text: span,
-    name: z.string(),
-    kind: z.number(),
-    range: z.object({ start: position, end: position }),
+    name: z.string().min(1),
+    kind: z.number().int().nonnegative(),
+    range: z
+      .object({ start: position, end: position })
+      .refine(
+        ({ start, end }) =>
+          start.line < end.line || (start.line === end.line && start.character <= end.character),
+      ),
   }),
+  z
+    .object({
+      ...sourceLocation,
+      type: z.enum([LegacyFileSourceKind.File, LegacyFileSourceKind.Symbol]),
+    })
+    .transform(({ path, text }) => ({ type: LegacyFileSourceKind.File, path, text })),
 ]);
 
 export function nativeAgentMention(source: unknown): PromptMention | undefined {
@@ -33,16 +44,18 @@ export function nativeFileMention(
   source: unknown,
   uri: string | undefined,
 ): PromptMention | undefined {
-  const parsed = fileSource.safeParse(source);
+  const valid = sourceForURI(source, uri);
+  return valid === undefined ? undefined : nativeAgentMention(valid.text);
+}
+
+function sourceForURI(source: unknown, uri: string | undefined): FileSource | undefined {
+  const parsed = fileSourceSchema.safeParse(source);
   if (!parsed.success) return undefined;
-  const {
-    path,
-    text: { start, end, value },
-  } = parsed.data;
+  const { path } = parsed.data;
   const local = filePath(uri);
   // The URL supplies the file, not the legacy source. Conflicting provenance drops only the span.
   return local !== undefined && isAbsolute(path) && normalize(path) === normalize(local)
-    ? { start, end, text: value }
+    ? parsed.data
     : undefined;
 }
 
@@ -163,15 +176,34 @@ export function legacyMention(mention: PromptMention): NonNullable<AgentPart["so
 export function legacyFileSource(
   uri: string | undefined,
   mention: PromptMention | undefined,
+  provenance?: FileSource,
 ): FileSource | undefined {
   if (mention === undefined) return undefined;
+  const validated = sourceForURI(provenance, uri);
+  if (
+    validated?.text.start === mention.start &&
+    validated.text.end === mention.end &&
+    validated.text.value === mention.text
+  )
+    return validated;
   const path = filePath(uri);
   return path === undefined
     ? undefined
     : { type: LegacyFileSourceKind.File, path, text: legacyMention(mention) };
 }
 
-function filePath(uri: string | undefined): string | undefined {
+export function rebaseFileSource(
+  source: unknown,
+  uri: string | undefined,
+  mention: PromptMention | undefined,
+): FileSource | undefined {
+  const valid = sourceForURI(source, uri);
+  return valid === undefined || mention === undefined
+    ? undefined
+    : { ...valid, text: legacyMention(mention) };
+}
+
+export function filePath(uri: string | undefined): string | undefined {
   if (uri === undefined) return undefined;
   const url = URL.parse(uri);
   if (url?.protocol !== "file:") return undefined;
