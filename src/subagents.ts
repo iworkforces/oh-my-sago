@@ -1,12 +1,14 @@
 import { Rpc } from "@opencode/plugin";
 import { z } from "zod";
+import { SubagentStatus } from "./enums.js";
 
-export const subagentStatuses: readonly ["running", "retrying", "waiting"] = [
-  "running",
-  "retrying",
-  "waiting",
-];
-export type SubagentStatus = (typeof subagentStatuses)[number];
+export type { SubagentStatus } from "./enums.js";
+
+export const subagentStatuses: readonly [
+  typeof SubagentStatus.Running,
+  typeof SubagentStatus.Retrying,
+  typeof SubagentStatus.Waiting,
+] = [SubagentStatus.Running, SubagentStatus.Retrying, SubagentStatus.Waiting];
 
 type ModelShape = {
   providerID: z.ZodString;

@@ -1,5 +1,5 @@
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
-import { RecordType, SessionStatusKind } from "../enums.js";
+import { RecordType, SessionStatusKind, SubagentStatus } from "../enums.js";
 import type { Subagent } from "../subagents.js";
 import { assertNever } from "./errors.js";
 import { type BackgroundWaits, type IdleHolds, type SessionRetries, isBusy } from "./sessions.js";
@@ -67,11 +67,14 @@ function activityOf(
   const status = retries.status(session);
   switch (status.type) {
     case SessionStatusKind.Retry:
-      return { status: "retrying", retry: { attempt: status.attempt, next: status.next } };
+      return {
+        status: SubagentStatus.Retrying,
+        retry: { attempt: status.attempt, next: status.next },
+      };
     case SessionStatusKind.Busy:
-      return { status: "running" };
+      return { status: SubagentStatus.Running };
     case SessionStatusKind.Idle:
-      return waits.has(session.id) ? { status: "waiting" } : undefined;
+      return waits.has(session.id) ? { status: SubagentStatus.Waiting } : undefined;
     default:
       return assertNever(status);
   }

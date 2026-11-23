@@ -438,6 +438,13 @@ export const LegacyTool = {
 } as const;
 export type LegacyTool = (typeof LegacyTool)[keyof typeof LegacyTool];
 
+export const SubagentStatus = {
+  Running: "running",
+  Retrying: "retrying",
+  Waiting: "waiting",
+} as const;
+export type SubagentStatus = (typeof SubagentStatus)[keyof typeof SubagentStatus];
+
 export const TodoStatus = {
   Pending: "pending",
   InProgress: "in_progress",
