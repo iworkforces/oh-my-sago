@@ -24,6 +24,8 @@ export function cliVersion(): string {
 }
 
 export interface CliHost extends AsyncDisposable {
+  readonly executable: string;
+  readonly password: string;
   readonly runtime: string;
   readonly url: string;
   readonly locationFetch: typeof globalThis.fetch;
@@ -132,6 +134,8 @@ export async function cliHost(
       return fetch(located);
     };
     return {
+      executable: installed.executable,
+      password,
       runtime,
       url: base,
       locationFetch: Object.assign(scoped, { preconnect: fetch.preconnect }),
