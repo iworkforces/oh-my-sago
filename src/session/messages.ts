@@ -13,6 +13,7 @@ import {
   ToolResultKind,
   ToolStateStatus,
 } from "../enums.js";
+import { LegacyHook } from "../hooks.js";
 import { hideMarkers, showMarkers, storedMarkers } from "./markers.js";
 import { type Backing, answering, restore, unsupported } from "./message-restore.js";
 
@@ -453,7 +454,7 @@ export function cleanInternalPrompts(messages: readonly RequestMessage[]): Reque
 }
 
 export async function transformMessages(event: SessionRequest, hooks: Hooks): Promise<void> {
-  const hook = hooks["experimental.chat.messages.transform"];
+  const hook = hooks[LegacyHook.MessagesTransform];
   if (hook === undefined) return;
   const messages = new Map<string, RequestMessage>();
   const parts = new Map<string, Backing>();

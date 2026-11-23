@@ -7,6 +7,7 @@ import { CompatibilityError, metadata } from "../domains/value.js";
 import { clientMetadata, promptOverrides } from "../client/state.js";
 import { BridgeError, assertNever } from "../client/errors.js";
 import { MessageRole, PartKind, PromptFileSourceKind } from "../enums.js";
+import { LegacyHook } from "../hooks.js";
 import {
   checkedMention,
   joinedPromptText,
@@ -24,7 +25,8 @@ export async function transformPrompt(
   event: SessionPrompt,
   hooks: Hooks,
 ): Promise<void> {
-  if (hooks["chat.message"] === undefined) return;
+  const chatMessageKey = LegacyHook.ChatMessage;
+  if (hooks[chatMessageKey] === undefined) return;
   const session = await context.session.get({ sessionID: event.sessionID });
   const selected =
     session.model ??
@@ -90,7 +92,7 @@ export async function transformPrompt(
     });
   }
   const output = { message, parts };
-  await hooks["chat.message"](
+  await hooks[chatMessageKey](
     {
       sessionID: event.sessionID,
       agent: message.agent,

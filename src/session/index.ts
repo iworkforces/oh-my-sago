@@ -6,6 +6,7 @@ import type { ClientSessionState, Turn } from "../client/state.js";
 import type { LegacyObserver } from "../domains/tools.js";
 import { forSession } from "../client/toast-session.js";
 import { ContentKind, NativeTool, SessionRequestKind } from "../enums.js";
+import { LegacyHook, NativeSessionHook } from "../hooks.js";
 import { offersVariant, requestContext } from "./model.js";
 import { stripPromptMarkers } from "./markers.js";
 import { cleanInternalPrompts, transformMessages } from "./messages.js";
@@ -13,18 +14,17 @@ import { transformPrompt } from "./prompt.js";
 
 type SystemPart = SessionRequest["system"][number];
 
-const generationKeys = new Set(
-  Object.keys({
-    temperature: true,
-    topP: true,
-    topK: true,
-    maxTokens: true,
-    frequencyPenalty: true,
-    presencePenalty: true,
-    seed: true,
-    stop: true,
-  } satisfies Record<keyof GenerationOptionsFields, true>),
-);
+const generationKey = {
+  temperature: "temperature",
+  topP: "topP",
+  topK: "topK",
+  maxTokens: "maxTokens",
+  frequencyPenalty: "frequencyPenalty",
+  presencePenalty: "presencePenalty",
+  seed: "seed",
+  stop: "stop",
+} as const satisfies { readonly [Key in keyof GenerationOptionsFields]-?: Key };
+const generationKeys = new Set<string>(Object.values(generationKey));
 
 /** Legacy plugins run a prompt that starts with a command's slash name, outside code, as it. */
 const slashCommand = /^\/([a-zA-Z@][\w.:@/-]*)/;
@@ -55,13 +55,11 @@ export async function registerSessions(
   await using stack = new AsyncDisposableStack();
   const request = async (event: SessionRequest): Promise<void> => {
     let system = event.system;
-    if (hooks["experimental.chat.system.transform"] !== undefined) {
+    const systemTransformKey = LegacyHook.SystemTransform;
+    if (hooks[systemTransformKey] !== undefined) {
       const output = { system: event.system.map((part) => part.text) };
       const input = await requestContext(context, event);
-      await hooks["experimental.chat.system.transform"](
-        { sessionID: event.sessionID, model: input.model },
-        output,
-      );
+      await hooks[systemTransformKey]({ sessionID: event.sessionID, model: input.model }, output);
       system = systemParts(event.system, output.system);
     }
     // transformMessages assigns event.messages only after its hook and repair succeed, so a failure
@@ -72,7 +70,7 @@ export async function registerSessions(
   };
   stack.defer(
     (
-      await context.session.hook("prompt", (event) =>
+      await context.session.hook(NativeSessionHook.Prompt, (event) =>
         forSession(event.sessionID, async () => {
           const command = slashCommand.exec(event.prompt.text.replace(codeBlock, "").trim())?.[1];
           const since = Date.now();
@@ -88,7 +86,7 @@ export async function registerSessions(
   );
   stack.defer(
     (
-      await context.session.hook("experimental.model.resolve", async (event) => {
+      await context.session.hook(NativeSessionHook.ModelResolve, async (event) => {
         if (event.kind !== SessionRequestKind.Primary) return;
         const { sessionID } = event;
         const variant = await state.variant(sessionID, () =>
@@ -111,7 +109,8 @@ export async function registerSessions(
   const primary = async (event: SessionContext, turn?: Turn): Promise<void> => {
     state.apply(event, turn);
     await request(event);
-    if (hooks["chat.params"] !== undefined) {
+    const chatParamsKey = LegacyHook.ChatParams;
+    if (hooks[chatParamsKey] !== undefined) {
       const input = await requestContext(context, event);
       const { temperature, topP, topK, maxTokens, ...rest } = event.options;
       const entries = Object.entries(rest);
@@ -121,21 +120,21 @@ export async function registerSessions(
         topK: topK ?? 0,
         maxOutputTokens: maxTokens,
         options: Object.fromEntries(entries.filter(([key]) => !generationKeys.has(key))),
-      };
-      await hooks["chat.params"](input, output);
+      } satisfies Parameters<NonNullable<Hooks[typeof LegacyHook.ChatParams]>>[1];
+      await hooks[chatParamsKey](input, output);
       // Native model and variant defaults were resolved before this hook and are not writable here.
       const options: SessionRequest["options"] = Object.fromEntries([
         ...entries.filter(([key]) => generationKeys.has(key)),
         ...Object.entries(output.options).filter(([key]) => !generationKeys.has(key)),
       ]);
       if (
-        Object.hasOwn(output, "temperature") &&
+        Object.hasOwn(output, generationKey.temperature) &&
         (temperature !== undefined || output.temperature !== 1)
       )
         options.temperature = output.temperature;
-      if (Object.hasOwn(output, "topP") && (topP !== undefined || output.topP !== 1))
+      if (Object.hasOwn(output, generationKey.topP) && (topP !== undefined || output.topP !== 1))
         options.topP = output.topP;
-      if (Object.hasOwn(output, "topK") && (topK !== undefined || output.topK !== 0))
+      if (Object.hasOwn(output, generationKey.topK) && (topK !== undefined || output.topK !== 0))
         options.topK = output.topK;
       if (output.maxOutputTokens !== undefined) options.maxTokens = output.maxOutputTokens;
       event.options = options;
@@ -144,7 +143,7 @@ export async function registerSessions(
   // Only a primary request's own `context` hook takes the turn its model resolution recorded.
   stack.defer(
     (
-      await context.session.hook("context", (event) =>
+      await context.session.hook(NativeSessionHook.Context, (event) =>
         forSession(event.sessionID, async () => {
           await primary(event, state.take(event.sessionID));
           const todo = event.tools[NativeTool.TodoWrite];
@@ -167,25 +166,27 @@ export async function registerSessions(
   );
   stack.defer(
     (
-      await context.session.hook("generate", (event) =>
+      await context.session.hook(NativeSessionHook.Generate, (event) =>
         forSession(event.sessionID, () => primary(event)),
       )
     ).dispose,
   );
   stack.defer(
     (
-      await context.session.hook("title", (event) =>
+      await context.session.hook(NativeSessionHook.Title, (event) =>
         forSession(event.sessionID, () => request(event)),
       )
     ).dispose,
   );
   stack.defer(
     (
-      await context.session.hook("compaction", (event) =>
+      await context.session.hook(NativeSessionHook.Compaction, (event) =>
         forSession(event.sessionID, async () => {
           await primary(event);
-          const output: { context: string[]; prompt?: string } = { context: [] };
-          await hooks["experimental.session.compacting"]?.({ sessionID: event.sessionID }, output);
+          const output: Parameters<NonNullable<Hooks[typeof LegacyHook.SessionCompacting]>>[1] = {
+            context: [],
+          };
+          await hooks[LegacyHook.SessionCompacting]?.({ sessionID: event.sessionID }, output);
           if (output.prompt !== undefined)
             event.system = [{ type: ContentKind.Text, text: output.prompt }];
           event.system.push(...output.context.map((text) => ({ type: ContentKind.Text, text })));
@@ -195,8 +196,8 @@ export async function registerSessions(
   );
   stack.defer(
     (
-      await context.session.hook("model.request", async (event) => {
-        const headers = hooks["chat.headers"];
+      await context.session.hook(NativeSessionHook.ModelRequest, async (event) => {
+        const headers = hooks[LegacyHook.ChatHeaders];
         if (headers === undefined) return;
         const output = { headers: { ...event.headers } };
         const input = await requestContext(context, event);
