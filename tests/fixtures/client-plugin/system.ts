@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { CacheHint } from "@opencode/ai";
 import type { Plugin } from "@opencode/plugin";
 import type { SessionRequest } from "@opencode/plugin/promise/session";
 import { NativeSessionHook } from "../../../src/hooks.js";
@@ -29,7 +30,7 @@ export function systemProbe(context: Plugin.Context): SystemProbe {
         if (event.system.length > 0) tagged++;
         event.system = event.system.map((part, index): SystemPart => ({
           ...part,
-          ...(index === 0 ? { cache: { type: "ephemeral" } } : {}),
+          ...(index === 0 ? { cache: new CacheHint({ type: "ephemeral" }) } : {}),
           metadata: { ...part.metadata, [marker]: part.text },
         }));
       }),
