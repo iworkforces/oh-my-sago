@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin/tui";
 import type { BaseRenderable, RGBA } from "@opentui/core";
 import { createElement, type JSX, spread } from "@opentui/solid";
 import { type Accessor, createEffect, createSignal, Index, on, onCleanup } from "solid-js";
+import { RpcErrorKind } from "./enums.js";
 import { type Subagent, type SubagentStatus, subagentsRpc } from "./subagents.js";
 
 type Theme = Plugin.Context["theme"];
@@ -35,8 +36,8 @@ const isExpected = (error: unknown): boolean =>
     error.name === "ClientError" &&
     "reason" in error &&
     error.reason === "Transport") ||
-  hasRpcType(error, "rpc.unavailable") ||
-  hasRpcType(error, "rpc.method_not_found");
+  hasRpcType(error, RpcErrorKind.Unavailable) ||
+  hasRpcType(error, RpcErrorKind.MethodNotFound);
 
 // Titles are user or model text: a line break or control character would break the one-line row.
 const plain = (title: string): string => title.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim();
@@ -199,7 +200,7 @@ export function subagentSidebar(
               warned = false;
             } catch (error) {
               if (signal.aborted) return;
-              if (!listOnly && hasRpcType(error, "rpc.method_not_found")) {
+              if (!listOnly && hasRpcType(error, RpcErrorKind.MethodNotFound)) {
                 listOnly = true;
                 continue;
               }

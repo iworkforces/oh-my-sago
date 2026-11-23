@@ -9,6 +9,7 @@ import {
   ErrorName,
   GoalStatus,
   LegacyEventType,
+  RpcErrorKind,
   SessionEventType,
   SessionStatusKind,
   goalStatuses,
@@ -111,7 +112,7 @@ const goalRpc = Rpc.define({
   events: {},
 });
 /** OpenCode's answer to a call no plugin serves, as when its `/goal` plugin is disabled. */
-const unavailableRpc = z.object({ type: z.literal("rpc.unavailable") });
+const unavailableRpc = z.object({ type: z.literal(RpcErrorKind.Unavailable) });
 
 /** Delay before resubscribing after the native stream fails or ends, doubled per failed attempt. */
 const reconnectDelay = { initialMs: 100, maxMs: 5_000 } as const;

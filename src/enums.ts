@@ -445,6 +445,12 @@ export const SubagentStatus = {
 } as const;
 export type SubagentStatus = (typeof SubagentStatus)[keyof typeof SubagentStatus];
 
+export const RpcErrorKind = {
+  Unavailable: "rpc.unavailable",
+  MethodNotFound: "rpc.method_not_found",
+} as const;
+export type RpcErrorKind = (typeof RpcErrorKind)[keyof typeof RpcErrorKind];
+
 export const TodoStatus = {
   Pending: "pending",
   InProgress: "in_progress",
