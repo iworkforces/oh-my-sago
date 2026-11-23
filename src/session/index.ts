@@ -4,7 +4,7 @@ import type { Hooks } from "@opencode-ai/plugin";
 import type { ClientSessionState, Turn } from "../client/state.js";
 import type { LegacyObserver } from "../domains/tools.js";
 import { forSession } from "../client/toast-session.js";
-import { ContentKind, SessionRequestKind } from "../enums.js";
+import { ContentKind, NativeTool, SessionRequestKind } from "../enums.js";
 import { offersVariant, requestContext } from "./model.js";
 import { stripPromptMarkers } from "./markers.js";
 import { cleanInternalPrompts, transformMessages } from "./messages.js";
@@ -15,6 +15,12 @@ type SystemPart = SessionRequest["system"][number];
 /** Legacy plugins run a prompt that starts with a command's slash name, outside code, as it. */
 const slashCommand = /^\/([a-zA-Z@][\w.:@/-]*)/;
 const codeBlock = /```[\s\S]*?```/g;
+
+const parallelTodoPolicy = [
+  "For parallel work, this Todo policy supersedes OmO's generic one-in-progress rule in agent, ultrawork, and task-tool guidance. Follow explicit user instructions about Todo tracking.",
+  "At parallel launch, publish one full todowrite snapshot. Mark only items that actually start as in_progress; multiple independently started items may be in_progress. Keep queued or blocked items pending. Publish the full list immediately at each later actual start and each known completion, without waiting for siblings. Preserve all other items and their statuses.",
+  "If you track this work with task_create or task_update, also publish todowrite at these checkpoints. Do not assume the task tools update the native Todo list.",
+].join("\n");
 
 /** Gives each unchanged text its original part, using each part at most once; new text is plain. */
 function systemParts(original: readonly SystemPart[], texts: readonly string[]): SystemPart[] {
@@ -115,7 +121,23 @@ export async function registerSessions(
   stack.defer(
     (
       await context.session.hook("context", (event) =>
-        forSession(event.sessionID, () => primary(event, state.take(event.sessionID))),
+        forSession(event.sessionID, async () => {
+          await primary(event, state.take(event.sessionID));
+          const todo = event.tools[NativeTool.TodoWrite];
+          if (todo === undefined) return;
+          // Correct the pinned OmO description on this request only; compaction also sees the tool.
+          todo.description = todo.description
+            .replace(
+              "\n- `priority`: string, one of `high`, `medium`, `low`\n\n" +
+                "`priority` is a string field. Never send numeric priorities such as `0`, `1`, `2`, or labels such as `P0`, `P1`, `P2`.",
+              "",
+            )
+            .replace(
+              "One in_progress at a time. Complete it before starting the next.",
+              "Send the full list on every call. Mark items in_progress only when they start. Independent work may have multiple in_progress items; keep queued or blocked items pending.",
+            );
+          event.system.push({ type: ContentKind.Text, text: parallelTodoPolicy });
+        }),
       )
     ).dispose,
   );
