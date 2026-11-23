@@ -1,4 +1,12 @@
-import type { ContentPart, ToolCallPart, ToolResultPart } from "@opencode/ai";
+import {
+  AssistantMessage,
+  type ContentPart,
+  SystemMessage,
+  type ToolCallPart,
+  ToolMessage,
+  type ToolResultPart,
+  UserMessage,
+} from "@opencode/ai";
 import type { SessionRequest } from "@opencode/plugin/promise/session";
 import type { Hooks } from "@opencode-ai/plugin";
 import type { Message as LegacyMessage, Part, ToolPart } from "@opencode-ai/sdk";
@@ -169,13 +177,23 @@ function pairResults(messages: readonly RequestMessage[]): Map<ContentPart, Tool
   return pairs;
 }
 
-/** Copies a native message's identity and metadata field by field; schema classes cannot be spread. */
+/** Copies the identity and metadata fields the adapter carries into a rebuilt message. */
 function nativeFields(native: RequestMessage) {
   return {
     ...("id" in native ? { id: native.id } : {}),
     ...("metadata" in native ? { metadata: native.metadata } : {}),
     ...("providerMetadata" in native ? { providerMetadata: native.providerMetadata } : {}),
   };
+}
+
+// Schema constructors copy nested values and omit plugin metadata. Assign after construction
+// to preserve references to restored native parts and metadata.
+function withNativeParts<M extends RequestMessage>(
+  instance: M,
+  content: NoInfer<M["content"]>,
+  fields?: ReturnType<typeof nativeFields>,
+): M {
+  return Object.assign(instance, fields, { content });
 }
 
 function message(
@@ -207,24 +225,24 @@ function message(
         (part) => part.type === ContentKind.Text || part.type === ContentKind.Effort,
       );
       if (parts.length !== content.length) return unsupported("system message content");
-      return { ...base, role, content: parts };
+      return withNativeParts(new SystemMessage({ role, content: [] }), parts, base);
     }
     case MessageRole.User: {
       const parts = content.filter(
         (part) => part.type === ContentKind.Text || part.type === ContentKind.Media,
       );
       if (parts.length !== content.length) return unsupported("user message content");
-      return { ...base, role, content: parts };
+      return withNativeParts(new UserMessage({ role, content: [] }), parts, base);
     }
     case MessageRole.Assistant: {
       const parts = content.filter((part) => part.type !== ContentKind.Effort);
       if (parts.length !== content.length) return unsupported("assistant message content");
-      return { ...base, role, content: parts };
+      return withNativeParts(new AssistantMessage({ role, content: [] }), parts, base);
     }
     case MessageRole.Tool: {
       const parts = content.filter((part) => part.type === ContentKind.ToolResult);
       if (parts.length !== content.length) return unsupported("tool message content");
-      return { ...base, role, content: parts };
+      return withNativeParts(new ToolMessage({ role, content: [] }), parts, base);
     }
     default:
       return assertNever(role);
@@ -263,7 +281,11 @@ function answerTurn(
         leading.push(
           content.length === native.content.length
             ? native
-            : { ...nativeFields(native), role: native.role, content },
+            : withNativeParts(
+                new AssistantMessage({ role: native.role, content: [] }),
+                content,
+                nativeFields(native),
+              ),
         );
         break;
       }
@@ -277,7 +299,11 @@ function answerTurn(
         const kept =
           content.length === native.content.length
             ? native
-            : { ...nativeFields(native), role: native.role, content };
+            : withNativeParts(
+                new ToolMessage({ role: native.role, content: [] }),
+                content,
+                nativeFields(native),
+              );
         if (rest.length === 0) leading.push(kept);
         else moved.push(kept);
         break;
@@ -291,7 +317,13 @@ function answerTurn(
     }
   }
   const answers = pending.flatMap(({ call, answered, lifted }) =>
-    answered ? [] : [{ role: MessageRole.Tool, content: [lifted ?? fallback(call)] }],
+    answered
+      ? []
+      : [
+          withNativeParts(new ToolMessage({ role: MessageRole.Tool, content: [] }), [
+            lifted ?? fallback(call),
+          ]),
+        ],
   );
   return [...leading, ...moved, ...answers, ...rest];
 }
@@ -426,7 +458,15 @@ function cleanTurn(
       return cleaned === "" ? [] : [{ ...part, text: cleaned }];
     });
     if (!changed) return [native];
-    return content.length === 0 ? [] : [{ ...nativeFields(native), role: native.role, content }];
+    return content.length === 0
+      ? []
+      : [
+          withNativeParts(
+            new UserMessage({ role: native.role, content: [] }),
+            content,
+            nativeFields(native),
+          ),
+        ];
   });
   return { messages, kept, results };
 }

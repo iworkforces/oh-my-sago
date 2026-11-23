@@ -1,7 +1,14 @@
 import { expect, test } from "bun:test";
 import assert from "node:assert/strict";
-import { Media } from "@opencode/ai";
-import type { ContentPart, ToolCallPart, ToolResultPart } from "@opencode/ai";
+import {
+  AssistantMessage,
+  type ContentPart,
+  Media,
+  type ToolCallPart,
+  ToolMessage,
+  type ToolResultPart,
+  UserMessage,
+} from "@opencode/ai";
 import { Model } from "@opencode/plugin";
 import type { SessionRequest } from "@opencode/plugin/promise/session";
 import { Session } from "@opencode/schema/session";
@@ -20,6 +27,15 @@ import {
 } from "../src/enums.js";
 import { hideMarkers, markerMetadata, showMarkers } from "../src/session/markers.js";
 import { cleanInternalPrompts, transformMessages } from "../src/session/messages.js";
+
+// Keep fixture content and metadata references rather than having the schema normalize them.
+const userMessage = (
+  fields: Pick<UserMessage, "id" | "content"> & { readonly metadata?: Record<string, unknown> },
+) => Object.assign(new UserMessage({ role: MessageRole.User, content: [] }), fields);
+const assistantMessage = (fields: Pick<AssistantMessage, "id" | "content" | "providerMetadata">) =>
+  Object.assign(new AssistantMessage({ role: MessageRole.Assistant, content: [] }), fields);
+const toolMessage = (fields: Pick<ToolMessage, "id" | "content">) =>
+  Object.assign(new ToolMessage({ role: MessageRole.Tool, content: [] }), fields);
 
 function request(messages: SessionRequest["messages"]): SessionRequest {
   return {
@@ -53,19 +69,17 @@ test("a text edit and injected message retain native media, reasoning, tool resu
     name: NativeTool.ReadFile,
     result: { type: ToolResultKind.Text, value: "original output" },
   };
-  const user = {
+  const user = userMessage({
     id: "user-1",
-    role: MessageRole.User,
     metadata: { owner: "user" },
     content: [{ type: ContentKind.Text, text: "original" }, media],
-  };
-  const assistant = {
+  });
+  const assistant = assistantMessage({
     id: "assistant-1",
-    role: MessageRole.Assistant,
     providerMetadata: { test: { message: "signed" } },
     content: [reasoning, call],
-  };
-  const tool = { id: "tool-1", role: MessageRole.Tool, content: [result] };
+  });
+  const tool = toolMessage({ id: "tool-1", content: [result] });
   const event = request([user, assistant, tool]);
   await transformMessages(event, {
     async "experimental.chat.messages.transform"(_input, output) {
@@ -117,13 +131,12 @@ test("cloned legacy messages can remove history and repair a tool result without
     },
   };
   const event = request([
-    {
+    userMessage({
       id: "discard",
-      role: MessageRole.User,
       content: [{ type: ContentKind.Text, text: "discard me" }],
-    },
-    { id: "call", role: MessageRole.Assistant, content: [call] },
-    { id: "result", role: MessageRole.Tool, content: [result] },
+    }),
+    assistantMessage({ id: "call", content: [call] }),
+    toolMessage({ id: "result", content: [result] }),
   ]);
   await transformMessages(event, {
     async "experimental.chat.messages.transform"(_input, output) {
@@ -155,15 +168,14 @@ test("cloned legacy messages can remove history and repair a tool result without
 
 test("unrepresentable media edits fail explicitly instead of losing the asset", async () => {
   const event = request([
-    {
-      role: MessageRole.User,
+    userMessage({
       content: [
         {
           type: ContentKind.Media,
           media: Media.url("https://example.invalid/a.png", { mediaType: "image/png" }),
         },
       ],
-    },
+    }),
   ]);
   await assert.rejects(
     transformMessages(event, {
@@ -211,17 +223,16 @@ function expectPaired(messages: SessionRequest["messages"]): void {
 
 test("a call id reused across turns shows and edits only the result of its own turn", async () => {
   const firstResult = readResult("call-1", "first output");
-  const secondTool = {
+  const secondTool = toolMessage({
     id: "tool-2",
-    role: MessageRole.Tool,
     content: [readResult("call-1", "second output")],
-  };
+  });
   const event = request([
-    { id: "user-1", role: MessageRole.User, content: [textPart("first")] },
-    { id: "assistant-1", role: MessageRole.Assistant, content: [readCall("call-1", "/first")] },
-    { id: "tool-1", role: MessageRole.Tool, content: [firstResult] },
-    { id: "user-2", role: MessageRole.User, content: [textPart("second")] },
-    { id: "assistant-2", role: MessageRole.Assistant, content: [readCall("call-1", "/second")] },
+    userMessage({ id: "user-1", content: [textPart("first")] }),
+    assistantMessage({ id: "assistant-1", content: [readCall("call-1", "/first")] }),
+    toolMessage({ id: "tool-1", content: [firstResult] }),
+    userMessage({ id: "user-2", content: [textPart("second")] }),
+    assistantMessage({ id: "assistant-2", content: [readCall("call-1", "/second")] }),
     secondTool,
   ]);
   const shown: string[] = [];
@@ -245,17 +256,16 @@ test("a call id reused across turns shows and edits only the result of its own t
 });
 
 test("a hook that drops a tool message leaves every call answered", async () => {
-  const assistant = {
+  const assistant = assistantMessage({
     id: "assistant",
-    role: MessageRole.Assistant,
     content: [readCall("call-1", "/answered"), readCall("call-2", "/interrupted")],
-  };
+  });
   const result = readResult("call-1", "output");
   const event = request([
-    { id: "user", role: MessageRole.User, content: [textPart("read both")] },
+    userMessage({ id: "user", content: [textPart("read both")] }),
     assistant,
-    { id: "tool", role: MessageRole.Tool, content: [result] },
-    { id: "next", role: MessageRole.User, content: [textPart("continue")] },
+    toolMessage({ id: "tool", content: [result] }),
+    userMessage({ id: "next", content: [textPart("continue")] }),
   ]);
   await transformMessages(event, {
     async "experimental.chat.messages.transform"(_input, output) {
@@ -284,22 +294,20 @@ test("a hook that drops a tool message leaves every call answered", async () => 
 
 test("a hook that drops a tool call also drops its orphaned result", async () => {
   const kept = readCall("call-1", "/kept");
-  const assistant = {
+  const assistant = assistantMessage({
     id: "assistant",
-    role: MessageRole.Assistant,
     providerMetadata: { test: { message: "signed" } },
     content: [textPart("reading"), kept, readCall("call-2", "/dropped")],
-  };
-  const keptTool = {
+  });
+  const keptTool = toolMessage({
     id: "tool-1",
-    role: MessageRole.Tool,
     content: [readResult("call-1", "kept")],
-  };
+  });
   const event = request([
-    { id: "user", role: MessageRole.User, content: [textPart("read")] },
+    userMessage({ id: "user", content: [textPart("read")] }),
     assistant,
     keptTool,
-    { id: "tool-2", role: MessageRole.Tool, content: [readResult("call-2", "dropped")] },
+    toolMessage({ id: "tool-2", content: [readResult("call-2", "dropped")] }),
   ]);
   await transformMessages(event, {
     async "experimental.chat.messages.transform"(_input, output) {
@@ -323,8 +331,8 @@ test("a hook that drops a tool call also drops its orphaned result", async () =>
 
 test("hook-created tool parts restore to native names and arguments from either legacy shape", async () => {
   const event = request([
-    { id: "user", role: MessageRole.User, content: [textPart("read")] },
-    { id: "assistant", role: MessageRole.Assistant, content: [textPart("reading")] },
+    userMessage({ id: "user", content: [textPart("read")] }),
+    assistantMessage({ id: "assistant", content: [textPart("reading")] }),
   ]);
   await transformMessages(event, {
     async "experimental.chat.messages.transform"(_input, output) {
@@ -355,9 +363,8 @@ test("hook-created tool parts restore to native names and arguments from either 
   });
   const ids = ["legacy-name", "native-name", "legacy-shape"];
   expect(event.messages[1]?.content.slice(1)).toEqual(ids.map((id) => readCall(id, `/${id}`)));
-  expect(event.messages.slice(2)).toEqual(
-    ids.map((id) => ({ role: MessageRole.Tool, content: [readResult(id, id)] })),
-  );
+  const tools = ids.map((id) => toolMessage({ content: [readResult(id, id)] }));
+  expect(event.messages.slice(2)).toEqual(tools);
   expectPaired(event.messages);
 });
 
@@ -368,10 +375,9 @@ test("an edited reasoning part is sent without its signature while unchanged rea
     providerMetadata: { test: { signature: "kept" } },
   };
   const event = request([
-    { id: "user", role: MessageRole.User, content: [textPart("think")] },
-    {
+    userMessage({ id: "user", content: [textPart("think")] }),
+    assistantMessage({
       id: "assistant",
-      role: MessageRole.Assistant,
       content: [
         {
           type: ContentKind.Reasoning,
@@ -381,7 +387,7 @@ test("an edited reasoning part is sent without its signature while unchanged rea
         },
         kept,
       ],
-    },
+    }),
   ]);
   await transformMessages(event, {
     async "experimental.chat.messages.transform"(_input, output) {
@@ -397,16 +403,12 @@ test("an edited reasoning part is sent without its signature while unchanged rea
 });
 
 test("a duplicated record does not reuse its native message identity or provider metadata", async () => {
-  const assistant = {
+  const assistant = assistantMessage({
     id: "assistant",
-    role: MessageRole.Assistant,
     providerMetadata: { test: { itemId: "item-1" } },
     content: [textPart("answer")],
-  };
-  const event = request([
-    { id: "user", role: MessageRole.User, content: [textPart("ask")] },
-    assistant,
-  ]);
+  });
+  const event = request([userMessage({ id: "user", content: [textPart("ask")] }), assistant]);
   await transformMessages(event, {
     async "experimental.chat.messages.transform"(_input, output) {
       const record = output.messages[1];
@@ -414,14 +416,15 @@ test("a duplicated record does not reuse its native message identity or provider
     },
   });
   expect(event.messages[1]).toBe(assistant);
-  expect(event.messages[2]).toEqual({ role: MessageRole.Assistant, content: assistant.content });
+  const duplicate = assistantMessage({ content: assistant.content });
+  expect(event.messages[2]).toEqual(duplicate);
 });
 
 test("a transform that throws leaves the request untouched", async () => {
   const messages: SessionRequest["messages"] = [
-    { id: "user", role: MessageRole.User, content: [textPart("read")] },
-    { id: "assistant", role: MessageRole.Assistant, content: [readCall("call-1", "/fixture")] },
-    { id: "tool", role: MessageRole.Tool, content: [readResult("call-1", "output")] },
+    userMessage({ id: "user", content: [textPart("read")] }),
+    assistantMessage({ id: "assistant", content: [readCall("call-1", "/fixture")] }),
+    toolMessage({ id: "tool", content: [readResult("call-1", "output")] }),
   ];
   const snapshot = structuredClone(messages);
   const failures: NonNullable<Hooks["experimental.chat.messages.transform"]>[] = [
@@ -450,31 +453,30 @@ const noReply = "<!-- OMO_INTERNAL_NOREPLY -->";
 
 test("the model gets OmO notices without markers or a reminder repeated within the turn", () => {
   const next = "<system-reminder>\n[BACKGROUND TASK ERROR]\n</system-reminder>";
-  const deposit = {
+  const metadata = { owner: "omo" };
+  const deposit = userMessage({
     id: "deposit",
-    role: MessageRole.User,
-    metadata: { owner: "omo" },
+    metadata,
     content: [textPart(`${done}\n${initiator}\n\n${noReply}`)],
-  };
-  const reply = {
+  });
+  const reply = userMessage({
     id: "reply",
-    role: MessageRole.User,
     content: [textPart(`${done}\n${initiator}`)],
-  };
-  const merged = {
+  });
+  const merged = userMessage({
     id: "merged",
-    role: MessageRole.User,
     content: [textPart(`${done}\n\n${next}`)],
-  };
-  const assistant = { id: "assistant", role: MessageRole.Assistant, content: [textPart("ack")] };
-  const repeated = { id: "repeated", role: MessageRole.User, content: [textPart(done)] };
+  });
+  const assistant = assistantMessage({ id: "assistant", content: [textPart("ack")] });
+  const repeated = userMessage({ id: "repeated", content: [textPart(done)] });
   const messages = cleanInternalPrompts([deposit, reply, merged, assistant, repeated]);
-  expect(messages).toEqual([
-    { ...deposit, content: [textPart(done)] },
-    { ...merged, content: [textPart(next)] },
-    assistant,
-    repeated,
-  ]);
+  const cleanedDeposit = userMessage({
+    id: deposit.id,
+    metadata,
+    content: [textPart(done)],
+  });
+  const cleanedMerged = userMessage({ id: merged.id, content: [textPart(next)] });
+  expect(messages).toEqual([cleanedDeposit, cleanedMerged, assistant, repeated]);
   expect(messages[2]).toBe(assistant);
   expect(messages[3]).toBe(repeated);
 });
@@ -482,23 +484,21 @@ test("the model gets OmO notices without markers or a reminder repeated within t
 test("the model gets an OmO notice it read in an earlier turn again only when OmO asks with it alone", () => {
   const next = "<system-reminder>\n[BACKGROUND TASK ERROR]\n</system-reminder>";
   const metadata = { [markerMetadata]: [initiator, noReply] };
-  const notice = { id: "notice", role: MessageRole.User, metadata, content: [textPart(done)] };
-  const read = { id: "read", role: MessageRole.Assistant, content: [textPart("noted")] };
-  const merged = {
+  const notice = userMessage({ id: "notice", metadata, content: [textPart(done)] });
+  const read = assistantMessage({ id: "read", content: [textPart("noted")] });
+  const merged = userMessage({
     id: "merged",
-    role: MessageRole.User,
     metadata,
     content: [textPart(`${done}\n\n${next}`)],
-  };
-  const woken = { id: "woken", role: MessageRole.User, content: [textPart("<subagent />")] };
-  const idle = { id: "idle", role: MessageRole.Assistant, content: [textPart("waiting")] };
-  const asked = { id: "asked", role: MessageRole.User, metadata, content: [textPart(done)] };
-  const answered = { id: "answered", role: MessageRole.Assistant, content: [textPart("again")] };
-  const quoted = {
+  });
+  const woken = userMessage({ id: "woken", content: [textPart("<subagent />")] });
+  const idle = assistantMessage({ id: "idle", content: [textPart("waiting")] });
+  const asked = userMessage({ id: "asked", metadata, content: [textPart(done)] });
+  const answered = assistantMessage({ id: "answered", content: [textPart("again")] });
+  const quoted = userMessage({
     id: "quoted",
-    role: MessageRole.User,
     content: [textPart(`Why twice?\n${done}`)],
-  };
+  });
   const messages = cleanInternalPrompts([
     notice,
     read,
@@ -509,16 +509,8 @@ test("the model gets an OmO notice it read in an earlier turn again only when Om
     answered,
     quoted,
   ]);
-  expect(messages).toEqual([
-    notice,
-    read,
-    { ...merged, content: [textPart(next)] },
-    woken,
-    idle,
-    asked,
-    answered,
-    quoted,
-  ]);
+  const cleanedMerged = userMessage({ id: merged.id, metadata, content: [textPart(next)] });
+  expect(messages).toEqual([notice, read, cleanedMerged, woken, idle, asked, answered, quoted]);
   expect(messages[5]).toBe(asked);
   expect(messages[7]).toBe(quoted);
 });
@@ -529,16 +521,16 @@ const childReport = (
   answer: string,
   state = "completed",
   description = "look around",
-) => ({
-  id,
-  role: MessageRole.User,
-  metadata: { source: "subagent", childID, agent: OmoAgentName.Explore, state },
-  content: [
-    textPart(
-      `<subagent sessionID="${childID}" state="${state}" description="${description}">\n${answer}\n</subagent>`,
-    ),
-  ],
-});
+) =>
+  userMessage({
+    id,
+    metadata: { source: "subagent", childID, agent: OmoAgentName.Explore, state },
+    content: [
+      textPart(
+        `<subagent sessionID="${childID}" state="${state}" description="${description}">\n${answer}\n</subagent>`,
+      ),
+    ],
+  });
 const taskCall = (id: string): ToolCallPart => ({
   type: ContentKind.ToolCall,
   id,
@@ -555,20 +547,18 @@ const syncOutput =
   "Task completed in 2s.\n\n---\n\nFirst finding.\nweighing it\nSecond   finding.\n\n<task_metadata>\nsession_id: ses_sync\n</task_metadata>";
 
 test("the model gets a child's answer once when a tool of the parent already returned it", () => {
-  const asked = { id: "asked", role: MessageRole.User, content: [textPart("delegate")] };
-  const calls = {
+  const asked = userMessage({ id: "asked", content: [textPart("delegate")] });
+  const calls = assistantMessage({
     id: "calls",
-    role: MessageRole.Assistant,
     content: [taskCall("sync"), taskCall("look")],
-  };
-  const results = {
+  });
+  const results = toolMessage({
     id: "results",
-    role: MessageRole.Tool,
     content: [
       taskResult("sync", syncOutput),
       { ...taskResult("look", "The image shows\na cat."), name: "look_at" },
     ],
-  };
+  });
   const messages = cleanInternalPrompts([
     asked,
     calls,
@@ -580,29 +570,27 @@ test("the model gets a child's answer once when a tool of the parent already ret
 });
 
 test("the model keeps a child's report no tool returned in full, and one that alone asks", () => {
-  const asked = { id: "asked", role: MessageRole.User, content: [textPart("delegate")] };
-  const call = {
+  const asked = userMessage({ id: "asked", content: [textPart("delegate")] });
+  const call = assistantMessage({
     id: "call",
-    role: MessageRole.Assistant,
     content: [
       taskCall("sync"),
       taskCall("launch"),
       { ...taskCall("count"), name: "bash" },
       { ...taskCall("look"), name: "look_at" },
     ],
-  };
+  });
   const launched =
     "Background task launched.\n\nWait for <system-reminder> notification first.\n\n<task_metadata>\nsession_id: ses_short\n</task_metadata>";
-  const result = {
+  const result = toolMessage({
     id: "result",
-    role: MessageRole.Tool,
     content: [
       taskResult("sync", syncOutput),
       taskResult("launch", launched),
       { ...taskResult("count", "0"), name: "bash" },
       { ...taskResult("look", "No"), name: "look_at" },
     ],
-  };
+  });
   const partial = childReport("partial", "ses_sync", "First finding.\n\nA finding not returned.");
   const background = childReport("background", "ses_background", "First finding.");
   const short = childReport("short", "ses_short", "no");
@@ -614,7 +602,7 @@ test("the model keeps a child's report no tool returned in full, and one that al
     "First finding.\n\nBackground work still running:\n- shell (sh_1): sleep 9",
     "running",
   );
-  const answered = { id: "answered", role: MessageRole.Assistant, content: [textPart("done")] };
+  const answered = assistantMessage({ id: "answered", content: [textPart("done")] });
   const woken = childReport("woken", "ses_sync", "First finding.");
   const history = [
     asked,
@@ -637,12 +625,11 @@ test("the model keeps a child's report no tool returned in full, and one that al
 test("OmO reads back the markers a stored prompt was saved without", async () => {
   const hidden = hideMarkers(`${done}\n${initiator}\n\n${noReply}`);
   expect(hidden).toEqual({ text: done, markers: [initiator, noReply] });
-  const stored = {
+  const stored = userMessage({
     id: "notice",
-    role: MessageRole.User,
     metadata: { [markerMetadata]: hidden.markers },
     content: [textPart(hidden.text)],
-  };
+  });
   const event = request([stored]);
   const shown: string[] = [];
   await transformMessages(event, {
