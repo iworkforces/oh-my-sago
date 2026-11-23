@@ -53,6 +53,7 @@
   },
   "dependencies": {
     "@opencode-ai/sdk": "1.19.6",
+    "@opencode/ai": "2.4.1",
     "@opencode/plugin": "2.4.1",
     "jsonc-parser": "3.3.1",
     "oh-my-openagent": "5.1.81",
@@ -61,7 +62,6 @@
   "devDependencies": {
     "@ai-sdk/provider": "4.0.39",
     "@opencode-ai/plugin": "1.19.6",
-    "@opencode/ai": "2.4.1",
     "@opencode/cli": "2.4.1",
     "@opencode/schema": "2.4.1",
     "@opencode/sdk": "2.4.1",
