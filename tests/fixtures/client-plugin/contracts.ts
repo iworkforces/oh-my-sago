@@ -4,6 +4,7 @@ import type { SessionInfo } from "@opencode/client";
 import { z } from "zod";
 import { ErrorName, SessionStatusKind, ToastVariant } from "../../../src/enums.js";
 import { createClientBridge } from "../../../src/client/index.js";
+import { verifySelectiveHistory } from "./history.js";
 
 const notFoundBody = z.strictObject({
   name: z.literal(ErrorName.NotFound),
@@ -21,20 +22,7 @@ export async function verifyClient(fixture: {
   readonly context: Plugin.Context;
   readonly bridge: ReturnType<typeof createClientBridge>;
   readonly session: SessionInfo;
-}): Promise<
-  Readonly<
-    Record<
-      | "discovery"
-      | "sessions"
-      | "notFound"
-      | "pagination"
-      | "cursorCycle"
-      | "invalidReleaseDate"
-      | "toasts",
-      "passed"
-    >
-  >
-> {
+}): Promise<Readonly<Record<string, "passed">>> {
   const directory = fixture.context.location.directory;
   {
     const { input } = fixture.bridge;
@@ -247,6 +235,7 @@ export async function verifyClient(fixture: {
     assert.equal(invalid.response.status, 400);
     assert.equal((await tui.openHelp()).response.status, 501);
   }
+  await verifySelectiveHistory(fixture.context, fixture.session);
   return {
     discovery: "passed",
     sessions: "passed",
@@ -254,6 +243,7 @@ export async function verifyClient(fixture: {
     pagination: "passed",
     cursorCycle: "passed",
     invalidReleaseDate: "passed",
+    selectiveHistory: "passed",
     toasts: "passed",
   } as const;
 }

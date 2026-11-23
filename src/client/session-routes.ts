@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
 import { SessionOperation } from "../enums.js";
 import { BridgeError, unsupported } from "./errors.js";
-import { legacyMessages } from "./messages.js";
+import { legacyMessage, legacyMessages } from "./messages.js";
 import { body, createBody, updateBody } from "./requests.js";
 import {
   type BackgroundWaits,
@@ -139,19 +139,18 @@ export function sessionRoutes(
     if (operation === SessionOperation.Message && request.method === "GET") {
       const session = await context.session.get({ sessionID }, options);
       const records = await context.session.context({ sessionID }, options);
-      const messages = legacyMessages(session, records);
       const messageID = path[3];
       if (messageID !== undefined) {
-        const message = messages.find((entry) => entry.info.id === messageID);
+        const message = legacyMessage(session, records, messageID);
         if (message === undefined) throw new BridgeError(404, `Message ${messageID} was not found`);
         return Response.json(message);
       }
       const limit = new URL(request.url).searchParams.get("limit");
-      if (limit === null) return Response.json(messages);
+      if (limit === null) return Response.json(legacyMessages(session, records));
       const count = Number(limit);
       if (!Number.isSafeInteger(count) || count < 0)
         throw new BridgeError(400, "Message limit must be a nonnegative integer");
-      return Response.json(count === 0 ? [] : messages.slice(-count));
+      return Response.json(legacyMessages(session, records, count));
     }
     if (
       request.method === "POST" &&

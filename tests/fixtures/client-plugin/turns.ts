@@ -179,14 +179,37 @@ export async function verifyTurns(
     JSON.stringify(reply.data),
   );
   const history = await client.session.messages({ path: { id: success.id } });
-  const read = history.data
-    ?.flatMap((message) => message.parts)
-    .find((part) => part.type === PartKind.Tool);
+  assert.ok(history.data, JSON.stringify(history.error));
+  const [admittedUser, ...afterAdmission] = history.data;
+  assert.equal(admittedUser?.info.role, MessageRole.User);
+  const lastAssistant = afterAdmission.findLast(
+    (message) => message.info.role === MessageRole.Assistant,
+  );
+  assert.deepEqual(
+    reply.data,
+    lastAssistant,
+    "sync reply differs from the last assistant after admission",
+  );
+  const toolStep = afterAdmission.find((message) =>
+    message.parts.some((part) => part.type === PartKind.Tool),
+  );
+  assert.ok(toolStep);
+  const read = toolStep.parts.find((part) => part.type === PartKind.Tool);
   assert.equal(read?.type, PartKind.Tool);
   assert.equal(read.tool, "read");
   assert.equal(read.state.status, ToolStateStatus.Completed, JSON.stringify(read));
   assert.equal(read.state.input["filePath"], "client.txt");
   assert.ok(read.state.output.includes("client fixture content"));
+  const [toolTail, toolByID] = await Promise.all([
+    client.session.messages({ path: { id: success.id }, query: { limit: 2 } }),
+    client.session.message({ path: { id: success.id, messageID: toolStep.info.id } }),
+  ]);
+  assert.deepEqual(
+    toolTail.data,
+    [toolStep, lastAssistant],
+    "tool-loop tail differs from full history",
+  );
+  assert.deepEqual(toolByID.data, toolStep, "tool-step lookup differs from full history");
 
   const compaction = log.mark();
   const compacted = await client.session.summarize({
@@ -289,20 +312,28 @@ export async function verifyTurns(
   const failed = await create();
   rejectErrorsOf.add(failed.id);
   const failure = log.mark();
-  await client.session.prompt({
+  const failedReply = await client.session.prompt({
     path: { id: failed.id },
     body: { parts: [{ type: ContentKind.Text, text: "CLIENT_FAILURE" }] },
   });
-  const errors = await client.session.messages({ path: { id: failed.id } });
-  assert.ok(
-    errors.data?.some(
-      (message) =>
-        message.info.role === MessageRole.Assistant &&
-        typeof message.info.error?.data["message"] === "string" &&
-        message.info.error.data["message"].includes("scripted model failure"),
-    ) === true,
-  );
   await log.until(idleOf(failed.id), "idle after a failed turn", failure);
+  const errors = await client.session.messages({ path: { id: failed.id } });
+  assert.ok(errors.data, JSON.stringify(errors.error));
+  const [failedUser, ...afterFailedAdmission] = errors.data;
+  assert.equal(failedUser?.info.role, MessageRole.User);
+  const failedAssistant = afterFailedAdmission.findLast(
+    (message) => message.info.role === MessageRole.Assistant,
+  );
+  assert.ok(failedAssistant?.info.role === MessageRole.Assistant);
+  const failureMessage = failedAssistant.info.error?.data["message"];
+  assert.ok(
+    typeof failureMessage === "string" && failureMessage.includes("scripted model failure"),
+  );
+  assert.deepEqual(
+    failedReply.data,
+    failedAssistant,
+    "failed sync reply differs from full history",
+  );
   const failedOrder = settledOrder(log.since(failure, failed.id));
   assert.ok(
     failedOrder.indexOf(LegacyEventType.SessionError) <
@@ -325,12 +356,27 @@ export async function verifyTurns(
     SessionOutcome.Interrupted,
   );
   const interrupted = await client.session.messages({ path: { id: cancelled.id } });
+  const interruptedReply = interrupted.data?.findLast(
+    (message) => message.info.role === MessageRole.Assistant,
+  );
   assert.ok(
-    interrupted.data?.some(
-      (message) =>
-        message.info.role === MessageRole.Assistant &&
-        message.info.error?.name === ErrorName.Aborted,
-    ) === true,
+    interruptedReply?.info.role === MessageRole.Assistant,
+    JSON.stringify(interrupted.error),
+  );
+  assert.equal(interruptedReply.info.error?.name, ErrorName.Aborted);
+  const [interruptedTail, interruptedByID] = await Promise.all([
+    client.session.messages({ path: { id: cancelled.id }, query: { limit: 1 } }),
+    client.session.message({ path: { id: cancelled.id, messageID: interruptedReply.info.id } }),
+  ]);
+  assert.deepEqual(
+    interruptedTail.data,
+    [interruptedReply],
+    "interrupted tail differs from full history",
+  );
+  assert.deepEqual(
+    interruptedByID.data,
+    interruptedReply,
+    "interrupted lookup differs from full history",
   );
   await log.until(idleOf(cancelled.id), "idle after an interrupted turn", interruption);
   const interruptedOrder = settledOrder(log.since(interruption, cancelled.id));
