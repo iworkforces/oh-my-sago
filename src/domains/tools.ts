@@ -199,11 +199,6 @@ export async function registerTools(
     event.input = nativeArguments(name, output.args);
   });
   scope.defer(before.dispose);
-  // After-hooks the call stopped waiting for; disposal settles them once no new call can start one.
-  const detached = new Set<Promise<void>>();
-  scope.defer(async () => {
-    await Promise.allSettled(detached);
-  });
   // The tool already ran: a failing after-hook keeps its result instead of failing the call, and a
   // typed tool error would read as a declined call that interrupts the turn.
   const after = await context.tool.hook("execute.after", async (event) => {
@@ -225,7 +220,8 @@ export async function registerTools(
         output: text,
         metadata: structuredClone(event.result.metadata ?? {}),
       };
-      const legacy = forSession(event.sessionID, async () => {
+      // OpenCode publishes the result (and therefore the native Todo list) after this hook returns.
+      await forSession(event.sessionID, async () => {
         await hooks["tool.execute.after"]?.(
           {
             tool: legacyName(event.tool),
@@ -236,36 +232,33 @@ export async function registerTools(
           output,
         );
       });
-      // The host shows a todo list only once its `todowrite` call completes, and legacy hooks can
-      // take seconds (OmO runs Claude Code hook commands in login shells), so the list does not
-      // wait for them; what they would add to the result is dropped.
-      if (event.tool === NativeTool.TodoWrite) {
-        const pending = legacy
-          .catch((error: unknown) => {
-            console.warn("omsago: tool.execute.after failed after the todo list was published", {
-              tool: event.tool,
-              reason: errorMessage(error),
-            });
-          })
-          .finally(() => detached.delete(pending));
-        detached.add(pending);
-        return;
-      }
-      await legacy;
+      const edited = z
+        .object({
+          output: z.string(),
+          title: z.string(),
+          metadata: z.record(z.string(), z.unknown()),
+        })
+        .parse(output);
       const changedContent =
-        output.output === text
+        edited.output === text
           ? content
           : [
-              { type: ToolContentKind.Text, text: output.output },
+              { type: ToolContentKind.Text, text: edited.output },
               ...(typeof content === "string"
                 ? []
                 : (content ?? []).filter((part) => part.type !== ToolContentKind.Text)),
             ];
+      const todos: unknown =
+        event.tool === NativeTool.TodoWrite ? event.result.metadata?.["todos"] : undefined;
       event.result = {
         ...event.result,
-        ...(typeof event.result.output === "string" ? { output: output.output } : {}),
+        ...(typeof event.result.output === "string" ? { output: edited.output } : {}),
         ...(changedContent === undefined ? {} : { content: changedContent }),
-        metadata: metadata({ ...output.metadata, title: output.title }),
+        metadata: metadata({
+          ...edited.metadata,
+          ...(todos === undefined ? {} : { todos }),
+          title: edited.title,
+        }),
       };
     } catch (error) {
       console.warn("omsago: Keeping the tool result after tool.execute.after failed", {
