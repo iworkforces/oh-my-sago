@@ -17,3 +17,9 @@ test("the real OmO factory runs its agent and skill tool on the pinned OpenCode 
     lifecycle: "passed",
   });
 }, 110_000);
+
+test("a queued OmO task wakes its idle parent to update native Todo before it finishes", async () => {
+  const result = await runScenario("./omsago-queue-scenario.ts");
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ queuedStart: "passed" });
+}, 110_000);
