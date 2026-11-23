@@ -29,13 +29,17 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 ## Events, prompts, and messages
 
 - In [events.ts](./events.ts), scope delivery by the session's location directory, including
-  moves. Seed snapshots silently; reconcile after stream gaps without repeating settled
-  idles. Preserve lifecycle order and emit message diffs before settling events.
+  moves. Open the live subscription before seeding or reconciling snapshots. For the current
+  busy execution, queued live retry transitions take precedence over snapshot recovery.
+  Seed snapshots silently; reconcile after stream gaps without repeating settled idles.
+  Preserve lifecycle order and emit message diffs before settling events.
 - In [prompts.ts](./prompts.ts), return an empty 204 for async prompts after admission
   handling. Synchronous prompts wait and return a projected assistant message tied to the
   admitted user message, not a native admission record.
 - Keep prompt overrides in the user record's `omsago.client` metadata. In [state.ts](./state.ts),
   resolve and consume them per primary turn so a queued prompt can't change an earlier request.
+  A native model switch recorded after the latest user record supersedes only that record's
+  variant override. Keep its other overrides for the same turn.
 - Use the same projection in [messages.ts](./messages.ts) for reads, sync replies, and event
   diffs. Keep message and part IDs stable across snapshots.
 

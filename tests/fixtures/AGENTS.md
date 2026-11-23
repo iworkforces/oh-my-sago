@@ -10,12 +10,18 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   The [client-plugin guide](client-plugin/AGENTS.md) owns individual probes and their matching JSON changes.
 - [Discovery tests](../discovery.test.ts) run the [discovery scenario](discovery-scenario.ts);
   [discovery-plugin](discovery-plugin/) wraps the server entry for command and skill discovery.
-- [Domain tests](../domains.test.ts) run the [domain scenario](domain-scenario.ts);
-  [domain-plugin](domain-plugin/), the host default, exercises native registration and legacy hooks.
+- [Domain tests](../domains.test.ts) run the [domain scenario](domain-scenario.ts) for native
+  registration and legacy hooks with [domain-plugin](domain-plugin/), the host default.
+  The [mentions scenario](domain-mentions-scenario.ts) uses
+  [domain-mention-plugin](domain-mention-plugin/) to check file and agent mentions through SDK
+  prompts and commands.
 - [OmO integration](../omsg.test.ts) runs the [omsago scenario](omsago-scenario.ts), with
   [delegation](omsago-delegation.ts) and [lifecycle](omsago-lifecycle.ts) helpers.
   [omsago-plugin](omsago-plugin/) wraps the real server entry and records setup and cleanup;
   [provider-plugin](provider-plugin/) scripts the model responses for that scenario.
+  The [queue scenario](omsago-queue-scenario.ts) pairs the same server wrapper with
+  [queue-provider-plugin](queue-provider-plugin/) to check that a queued task wakes its idle
+  parent and updates native Todo before it finishes.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)
   directly with JSON on stdin. It does not use the CLI harness.
 

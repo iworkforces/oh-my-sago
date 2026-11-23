@@ -34,6 +34,7 @@ export async function transformPrompt(
   const model = { providerID: selected.providerID, modelID: selected.id };
   const identity = { sessionID: event.sessionID, messageID: event.messageID };
   const stored = promptOverrides.parse(event.metadata?.[clientMetadata] ?? {});
+  const variant = stored.variant ?? session.model?.variant;
   const message: UserMessage & { variant?: unknown } = {
     id: event.messageID,
     sessionID: event.sessionID,
@@ -41,7 +42,7 @@ export async function transformPrompt(
     time: { created: Date.now() },
     agent: session.agent ?? "",
     model,
-    ...(stored.variant === undefined ? {} : { variant: stored.variant }),
+    ...(variant === undefined ? {} : { variant }),
   };
   const annotated = readPromptText(
     event.metadata?.[promptTextMetadata],
@@ -89,7 +90,6 @@ export async function transformPrompt(
     });
   }
   const output = { message, parts };
-  const variant = stored.variant ?? session.model?.variant;
   await hooks["chat.message"](
     {
       sessionID: event.sessionID,
@@ -204,7 +204,9 @@ export async function transformPrompt(
   if (annotations !== undefined)
     event.metadata = { ...event.metadata, [promptTextMetadata]: annotations };
   const chosen = typeof updated.variant === "string" ? updated.variant : undefined;
-  if (updated.system !== undefined || updated.tools !== undefined || chosen !== stored.variant) {
+  // An unchanged inherited variant is not a per-turn override.
+  const override = chosen === variant ? stored.variant : chosen;
+  if (updated.system !== undefined || updated.tools !== undefined || override !== stored.variant) {
     const { variant: _variant, ...overrides } = stored;
     event.metadata = {
       ...event.metadata,
@@ -212,7 +214,7 @@ export async function transformPrompt(
         ...overrides,
         ...(updated.system === undefined ? {} : { system: updated.system }),
         ...(updated.tools === undefined ? {} : { tools: updated.tools }),
-        ...(chosen === undefined ? {} : { variant: chosen }),
+        ...(override === undefined ? {} : { variant: override }),
       },
     };
   }

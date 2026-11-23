@@ -1,6 +1,6 @@
 # Project knowledge base
 
-**Generated:** 2026-11-22 · **Source commit:** `83d0d9d` · **Branch:** `develop`
+**Generated:** 2026-11-23 · **Source commit:** `419d431` · **Branch:** `develop`
 
 ## Overview
 
@@ -30,8 +30,8 @@ lint/oxlint-plugin/
 | Adapt a legacy SDK request, event, or session response      | [Client guide](src/client/AGENTS.md)                                                               |
 | Adapt agent, command, permission, MCP, or tool registration | [Domains guide](src/domains/AGENTS.md)                                                             |
 | Change prompt, model switching, or history transformations  | [Session guide](src/session/AGENTS.md)                                                             |
-| Add a compatibility check against OpenCode                  | [Fixture harness guide](tests/fixtures/AGENTS.md)                                                  |
-| Extend a legacy client probe                                | [Client fixture guide](tests/fixtures/client-plugin/AGENTS.md)                                     |
+| Choose the test surface for a change                        | [Test guide](tests/AGENTS.md)                                                                      |
+| Change the real OpenCode CLI harness or a scenario          | [Fixture harness guide](tests/fixtures/AGENTS.md)                                                  |
 | Change install defaults                                     | [Installer](scripts/postinstall.mjs), [isolated install tests](tests/postinstall.test.ts)          |
 | Change published entry points or checks                     | [Manifest](package.json), [CI](.github/workflows/ci.yml), [release](.github/workflows/release.yml) |
 
@@ -46,8 +46,8 @@ lint/oxlint-plugin/
 | `registerSessions`   | Function       | [src/session/index.ts](src/session/index.ts)                     | Registers session hook adapters                            |
 | `runScenario`        | Function       | [tests/fixtures/run-scenario.ts](tests/fixtures/run-scenario.ts) | Runs a scenario in an isolated child process               |
 
-The map uses ast-grep, graph edges and source checks. TypeScript LSP reference counts were
-unavailable; graph call edges are not equivalent to LSP references.
+The map uses ast-grep, codebase-memory call edges, and source checks. TypeScript LSP reference
+counts were unavailable; graph call edges are not equivalent to LSP references.
 
 ## Conventions
 
@@ -56,8 +56,9 @@ unavailable; graph call edges are not equivalent to LSP references.
 - Keep Effect as a host-provided peer; do not bundle a second runtime. Check the manifest
   rather than the README when updating pins or the package export map.
 - Use named exports except where the lint config permits defaults, including plugin entries.
-- Type-aware Oxlint denies warnings. The local lint plugin requires reasons for applicable
-  suppression directives and rejects em dashes in production string/template/JSX copy.
+- [Type-aware Oxlint](.oxlintrc.json) denies warnings. The [local plugin](lint/oxlint-plugin/index.js)
+  requires reasons for applicable suppression directives and rejects em dashes in production
+  string, template, and JSX text. A reason does not permit a banned TypeScript directive.
 - Oxfmt uses 100 columns, two spaces, double quotes, and semicolons.
 
 ## Commands
@@ -79,5 +80,5 @@ bun run format:check
   separate local command. The workflows pin Bun separately from `packageManager`.
 - Installation can create `~/.omsago/omsago.json`; postinstall seeds a missing file and
   never overwrites an existing one. Test install behavior through the redirected-home test.
-- Release follows successful push CI on `main`; the workflow publishes the tested SHA
-  and manages tags/releases. Ordinary local verification does not publish.
+- Release checks out the tested SHA after successful push CI on `main`. It skips npm publication
+  for an already-published version and still checks for a missing tag or GitHub release.

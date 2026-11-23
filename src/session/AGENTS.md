@@ -16,8 +16,14 @@
 
 - [`prompt.ts`](./prompt.ts) projects prompts into `chat.message` and accepts only text,
   file, and agent parts back. Other legacy part types raise `CompatibilityError`; don't
-  silently drop them. Keep native file and agent fields when a part matches its original ID.
-- [`model.ts`](./model.ts) validates the agent, target model, and any explicit variant in
+  silently drop them. Reuse original native file fields only when the part ID and file URI
+  match, and original native agent fields only when the part ID and agent name match.
+- `chat.message` sees the stored `omsago.client` variant or, if absent, the session model's
+  variant. Don't save an unchanged inherited variant as a per-turn override.
+- In [`index.ts`](./index.ts), `experimental.model.resolve` applies a stored primary-turn
+  variant only if the resolved model offers it.
+- [`model.ts`](./model.ts) projects the resolved request's variant into the legacy
+  `chat.params` message. It validates the agent, target model, and any explicit variant in
   `resolveSwitch` before `applySwitch` changes session state. With no explicit variant,
   keep the current one only if the target model offers it.
 - Strip OmO markers after the prompt hook, before the host stores the prompt. Keep them

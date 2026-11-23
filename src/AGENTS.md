@@ -6,15 +6,17 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
 
 - In [index.ts](./index.ts), register toast RPC before creating the bridge so the bridge
   has a toast emitter. Register user discovery before initializing OmO.
-- Once OmO returns hooks, register subagent RPC, then fetch legacy config. Merge discovered
-  commands first so config commands win on name collisions; register domains before sessions.
+- Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
+  Merge discovered commands first so config commands win on name collisions; register domains
+  before sessions.
 - Read OmO config only after OmO has had a chance to migrate older config files. Start the bridge
   last, after registration, with the background notification flag and task TTL from that config.
 - Defer each disposer as setup succeeds so a later failure unwinds earlier registrations.
   Move the async disposal stack to the host only after startup succeeds.
 - Preserve reverse disposal: sessions, domains, subagent RPC, event delivery, OmO (if it exposes
-  a disposer), discovery, bridge request routing, then toast RPC. OmO needs that routing while
-  it aborts child sessions during shutdown.
+  a disposer), discovery, bridge request routing, then toast RPC. Abort in-flight watches before
+  disposing the subagent RPC registration. OmO needs bridge request routing while it aborts
+  child sessions during shutdown.
 - Start in [user-discovery.ts](./user-discovery.ts) for home-directory command and skill discovery.
   It checks `~/.agents` and `~/.opencode`, skipping commands and skills the host already knows.
 
@@ -24,7 +26,10 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   on the current route being a session with the same root as the event's session.
   Compare roots, not the exact session IDs. Unscoped RPC toasts bypass that check.
 - Append [subagent-sidebar.ts](./subagent-sidebar.ts) to `sidebar.content` and pass the slot
-  input through. Its session ID scopes the list request; it doesn't use the toast's family filter.
+  input through. Its session ID scopes subagent requests; it doesn't use the toast's family filter.
+- Start with a cursorless `watch` for the snapshot, then pass the returned cursor to wait for
+  changes. Fall back to polling `list` only on `rpc.method_not_found`. Cancel pending requests
+  on session change or unmount. The sidebar shows the retry attempt and its scheduled local time.
 - Keep the slot and subscriptions on the same disposable stack so a failed registration
   unwinds earlier listeners and normal teardown removes both the slot and listeners.
 
@@ -32,8 +37,10 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
 
 - [toast.ts](./toast.ts) owns the legacy toast body, the RPC event payload, and the emitter type.
   `omsago` is event-only; only the RPC payload carries an optional `sessionID`.
-- [subagents.ts](./subagents.ts) owns `omsago.subagents.list` and the row and status types.
-  The server delegates to the bridge; the sidebar sends `{ sessionID }` and reads active rows.
+- [subagents.ts](./subagents.ts) owns the `omsago.subagents` methods and shared row types.
+  The server delegates both methods to the bridge: `list({ sessionID })` returns rows, and
+  `watch({ sessionID, cursor? })` returns `{ cursor, rows }`. Rows are active descendants
+  (running, retrying, or waiting), oldest first, and may include `retry: { attempt, next }`.
 - Use [enums.ts](./enums.ts) for shared native and legacy string literals, including the toast
   variants used by the schema. Change the shared RPC definitions rather than duplicating payloads
   in either entry point.

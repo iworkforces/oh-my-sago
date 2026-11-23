@@ -107,10 +107,13 @@ export class ClientSessionState {
   ): Promise<string | undefined> {
     // A request whose resolution fails must not leave an earlier request's turn behind.
     this.#resolved.delete(sessionID);
-    const latest = (await records()).findLast((record) => record.type === RecordType.User);
-    const turn = { overrides: storedOverrides(latest?.metadata) };
+    const history = await records();
+    const userIndex = history.findLastIndex((record) => record.type === RecordType.User);
+    const turn = { overrides: storedOverrides(history[userIndex]?.metadata) };
     this.#resolved.set(sessionID, turn);
-    return turn.overrides?.variant;
+    // A later native model switch wins over the prompt's variant, not its other overrides.
+    const switchIndex = history.findLastIndex((record) => record.type === RecordType.ModelSwitched);
+    return switchIndex > userIndex ? undefined : turn.overrides?.variant;
   }
 
   /** Removes and returns the turn the session's latest primary resolution recorded. */

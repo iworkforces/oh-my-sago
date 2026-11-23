@@ -181,11 +181,12 @@ export async function requestContext(
     agent: session.agent ?? "",
     model: { providerID: model.providerID, modelID: model.id },
   };
+  const { variant } = request.model;
   return {
     sessionID: request.sessionID,
     agent: request.agent ?? session.agent ?? "",
     model,
     provider,
-    message,
+    message: { ...message, ...(variant === undefined ? {} : { variant }) },
   };
 }
