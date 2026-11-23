@@ -10,6 +10,15 @@ import { Model } from "@opencode/schema/model";
 import { Provider } from "@opencode/schema/provider";
 import { Session } from "@opencode/schema/session";
 import { createClientBridge } from "../../../src/client/index.js";
+import {
+  AssistantContentKind,
+  PartKind,
+  PromptFileSourceKind,
+  RecordType,
+  SessionOutcome,
+  ToolContentKind,
+  ToolRunStatus,
+} from "../../../src/enums.js";
 import { requestContext } from "../../../src/session/model.js";
 import { testModel } from "../scripted-provider.js";
 
@@ -24,13 +33,13 @@ export async function verifySelectiveHistory(
   };
   const fileUser = (id: string, created: number) =>
     ({
-      type: "user",
+      type: RecordType.User,
       id,
       time: { created },
       text: id,
       files: [
         {
-          source: { type: "inline" },
+          source: { type: PromptFileSourceKind.Inline },
           mime: "text/plain",
           get data() {
             touched.add(`${id}:file`);
@@ -40,25 +49,25 @@ export async function verifySelectiveHistory(
       ],
     }) satisfies SessionMessageInfo;
   const toolReply = (id: string, created: number): SessionMessageAssistant => ({
-    type: "assistant",
+    type: RecordType.Assistant,
     id,
     time: { created },
     agent: "reply-agent",
     model: testModel,
     content: [
       {
-        type: "tool",
+        type: AssistantContentKind.Tool,
         id: "call",
         name: "fixture-tool",
         time: { created, ran: created + 1, completed: created + 2 },
         get state(): SessionMessageAssistantTool["state"] {
           touched.add(`${id}:tool`);
           return {
-            status: "completed",
+            status: ToolRunStatus.Completed,
             input: { argument: "tool input" },
             content: [
-              { type: "text", text: "tool output" },
-              { type: "file", mime: "text/plain", uri: "file:///result.txt" },
+              { type: ToolContentKind.Text, text: "tool output" },
+              { type: ToolContentKind.File, mime: "text/plain", uri: "file:///result.txt" },
             ],
           };
         },
@@ -71,30 +80,61 @@ export async function verifySelectiveHistory(
   const middle = toolReply("middle-reply", 12);
   const reply = toolReply("reply", 16);
   const extraUsers = [
-    { type: "synthetic", id: "synthetic", time: { created: 7 }, text: "synthetic" },
-    { type: "system", id: "system", time: { created: 8 }, text: "system" },
-    { type: "skill", id: "skill", time: { created: 9 }, text: "skill", skill: "id", name: "skill" },
+    { type: RecordType.Synthetic, id: "synthetic", time: { created: 7 }, text: "synthetic" },
+    { type: RecordType.System, id: "system", time: { created: 8 }, text: "system" },
+    {
+      type: RecordType.Skill,
+      id: "skill",
+      time: { created: 9 },
+      text: "skill",
+      skill: "id",
+      name: "skill",
+    },
   ] satisfies SessionMessageInfo[];
   const earlier: SessionMessageInfo[] = [
     fileUser("old-user", 1),
     oldReply,
-    { type: "idle", id: "old-idle", time: { created: 5 }, outcome: "failed" },
-    { type: "agent-switched", id: "agent-switch", time: { created: 6 }, agent: "switched-agent" },
-    { type: "model-switched", id: "model-switch", time: { created: 6 }, model },
+    { type: RecordType.Idle, id: "old-idle", time: { created: 5 }, outcome: SessionOutcome.Failed },
+    {
+      type: RecordType.AgentSwitched,
+      id: "agent-switch",
+      time: { created: 6 },
+      agent: "switched-agent",
+    },
+    { type: RecordType.ModelSwitched, id: "model-switch", time: { created: 6 }, model },
     ...extraUsers,
-    { type: "idle", id: "orphan-idle", time: { created: 10 }, outcome: "failed" },
+    {
+      type: RecordType.Idle,
+      id: "orphan-idle",
+      time: { created: 10 },
+      outcome: SessionOutcome.Failed,
+    },
   ];
   const rows: SessionMessageInfo[] = [
     ...earlier,
     user,
     middle,
-    { type: "idle", id: "middle-idle", time: { created: 15 }, outcome: "interrupted" },
+    {
+      type: RecordType.Idle,
+      id: "middle-idle",
+      time: { created: 15 },
+      outcome: SessionOutcome.Interrupted,
+    },
     reply,
-    { type: "idle", id: "reply-idle", time: { created: 19 }, outcome: "succeeded" },
+    {
+      type: RecordType.Idle,
+      id: "reply-idle",
+      time: { created: 19 },
+      outcome: SessionOutcome.Succeeded,
+    },
   ];
   const sessionID = Session.ID.make(session.id);
   const path = { id: sessionID };
-  const nativeSession = { ...session, agent: "initial-agent", outcome: "succeeded" } as const;
+  const nativeSession = {
+    ...session,
+    agent: "initial-agent",
+    outcome: SessionOutcome.Succeeded,
+  } as const;
   let visible = rows;
   const context = {
     ...native,
@@ -247,7 +287,7 @@ export async function verifySelectiveHistory(
   visible = earlier;
   const sync = await client.prompt({
     path,
-    body: { messageID: user.id, parts: [{ type: "text", text: user.text }] },
+    body: { messageID: user.id, parts: [{ type: PartKind.Text, text: user.text }] },
     throwOnError: true,
   });
   assertReads("synchronous reply", [`${reply.id}:tool`]);

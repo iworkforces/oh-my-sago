@@ -9,7 +9,10 @@ import type { Hooks } from "@opencode-ai/plugin";
 import type { Part } from "@opencode-ai/sdk";
 import {
   ContentKind,
+  LegacyTool,
   MessageRole,
+  NativeTool,
+  OmoAgentName,
   PartKind,
   ToolContentKind,
   ToolResultKind,
@@ -41,13 +44,13 @@ test("a text edit and injected message retain native media, reasoning, tool resu
   const call: ContentPart = {
     type: ContentKind.ToolCall,
     id: "call-1",
-    name: "read_file",
+    name: NativeTool.ReadFile,
     input: { path: "/fixture" },
   };
   const result: ToolResultPart = {
     type: ContentKind.ToolResult,
     id: "call-1",
-    name: "read_file",
+    name: NativeTool.ReadFile,
     result: { type: ToolResultKind.Text, value: "original output" },
   };
   const user = {
@@ -100,14 +103,14 @@ test("cloned legacy messages can remove history and repair a tool result without
   const call: ContentPart = {
     type: ContentKind.ToolCall,
     id: "call-1",
-    name: "read_file",
+    name: NativeTool.ReadFile,
     input: { path: "/fixture" },
   };
   const file = { type: ToolContentKind.File, uri: "file:///fixture/image.png", mime: "image/png" };
   const result: ToolResultPart = {
     type: ContentKind.ToolResult,
     id: "call-1",
-    name: "read_file",
+    name: NativeTool.ReadFile,
     result: {
       type: ToolResultKind.Content,
       value: [{ type: ToolContentKind.Text, text: "old output" }, file],
@@ -177,13 +180,13 @@ const textPart = (value: string) => ({ type: ContentKind.Text, text: value });
 const readCall = (id: string, path: string): ToolCallPart => ({
   type: ContentKind.ToolCall,
   id,
-  name: "read_file",
+  name: NativeTool.ReadFile,
   input: { path },
 });
 const readResult = (id: string, value: string): ToolResultPart => ({
   type: ContentKind.ToolResult,
   id,
-  name: "read_file",
+  name: NativeTool.ReadFile,
   result: { type: ToolResultKind.Text, value },
 });
 
@@ -344,9 +347,9 @@ test("hook-created tool parts restore to native names and arguments from either 
         },
       });
       record.parts.push(
-        created("legacy-name", "read", { path: "/legacy-name" }),
-        created("native-name", "read_file", { filePath: "/native-name" }),
-        created("legacy-shape", "read", { filePath: "/legacy-shape" }),
+        created("legacy-name", LegacyTool.Read, { path: "/legacy-name" }),
+        created("native-name", NativeTool.ReadFile, { filePath: "/native-name" }),
+        created("legacy-shape", LegacyTool.Read, { filePath: "/legacy-shape" }),
       );
     },
   });
@@ -529,7 +532,7 @@ const childReport = (
 ) => ({
   id,
   role: MessageRole.User,
-  metadata: { source: "subagent", childID, agent: "explore", state },
+  metadata: { source: "subagent", childID, agent: OmoAgentName.Explore, state },
   content: [
     textPart(
       `<subagent sessionID="${childID}" state="${state}" description="${description}">\n${answer}\n</subagent>`,
