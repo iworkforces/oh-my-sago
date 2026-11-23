@@ -4,6 +4,7 @@ import type { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 import { permissionEffects } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
+import { LegacyHook, NativePermissionHook, NativeShellHook } from "../hooks.js";
 import { registerAgents } from "./agents.js";
 import { registerCommands } from "./commands.js";
 import { registerMcp } from "./mcp.js";
@@ -14,7 +15,10 @@ const effect = z.enum(permissionEffects);
 const environment = z.record(z.string(), z.string());
 
 /** Runs a legacy hook that may only refine a native outcome; `false` keeps the native one. */
-async function contained(hook: string, run: () => Promise<void>): Promise<boolean> {
+async function contained(
+  hook: typeof LegacyHook.ShellEnv | typeof LegacyHook.PermissionAsk,
+  run: () => Promise<void>,
+): Promise<boolean> {
   try {
     await run();
     return true;
@@ -42,7 +46,7 @@ export async function registerDomains(
   );
   scope.defer(
     (
-      await context.shell.hook("create.before", async (event) => {
+      await context.shell.hook(NativeShellHook.CreateBefore, async (event) => {
         const output = {
           env: Object.fromEntries(
             Object.entries(event.env).flatMap(([key, value]) =>
@@ -50,10 +54,10 @@ export async function registerDomains(
             ),
           ),
         };
-        const shellEnv = hooks["shell.env"];
+        const shellEnv = hooks[LegacyHook.ShellEnv];
         if (
           shellEnv !== undefined &&
-          !(await contained("shell.env", () => shellEnv({ cwd: event.cwd }, output)))
+          !(await contained(LegacyHook.ShellEnv, () => shellEnv({ cwd: event.cwd }, output)))
         )
           return;
         const env = environment.safeParse(output.env);
@@ -64,11 +68,11 @@ export async function registerDomains(
   );
   scope.defer(
     (
-      await context.permission.hook("evaluate", async (event) => {
+      await context.permission.hook(NativePermissionHook.Evaluate, async (event) => {
         const output = { status: event.effect };
-        const ask = hooks["permission.ask"];
+        const ask = hooks[LegacyHook.PermissionAsk];
         if (ask === undefined) return;
-        const asked = await contained("permission.ask", () =>
+        const asked = await contained(LegacyHook.PermissionAsk, () =>
           forSession(event.sessionID, () =>
             ask(
               {

@@ -93,7 +93,7 @@ export async function verifyLifecycle(
     .data.map((agent) => agent.id)
     .sort();
   await host.request("/api/location/reload", {});
-  await host.request("/api/model");
+  await host.waitForPlugins(plugins);
   assert.deepEqual(
     agents
       .parse(await host.request("/api/agent"))
@@ -109,7 +109,7 @@ export async function verifyLifecycle(
     .parse(JSON.parse(await readFile(config, "utf8")));
   await Bun.write(config, JSON.stringify({ ...settings, plugins: plugins.slice(0, 1) }));
   await host.request("/api/location/reload", {});
-  await host.request("/api/model");
+  await host.waitForPlugins(plugins.slice(0, 1));
   assert.equal(
     agents
       .parse(await host.request("/api/agent"))
@@ -120,7 +120,7 @@ export async function verifyLifecycle(
   assert.equal((await active()).length, 0);
   await Bun.write(config, JSON.stringify({ ...settings, plugins }));
   await host.request("/api/location/reload", {});
-  await host.request("/api/model");
+  await host.waitForPlugins(plugins);
   assert.deepEqual(
     agents
       .parse(await host.request("/api/agent"))

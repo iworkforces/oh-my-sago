@@ -4,6 +4,8 @@ import { SubagentStatus } from "./enums.js";
 
 export type { SubagentStatus } from "./enums.js";
 
+const subagentsRpcID = "omsago.subagents";
+
 export const subagentStatuses: readonly [
   typeof SubagentStatus.Running,
   typeof SubagentStatus.Retrying,
@@ -57,11 +59,11 @@ export type SubagentWatchSnapshot = z.infer<WatchShape["output"]>;
 
 /** Lists or watches a session's active descendants, oldest first; empty when none is active. */
 export const subagentsRpc: {
-  readonly id: "omsago.subagents";
+  readonly id: typeof subagentsRpcID;
   readonly methods: { readonly list: ListShape; readonly watch: WatchShape };
   readonly events: Readonly<Record<string, never>>;
 } = Rpc.define({
-  id: "omsago.subagents",
+  id: subagentsRpcID,
   methods: {
     list: { input: z.object({ sessionID: z.string() }), output: z.array(subagent) },
     watch: {

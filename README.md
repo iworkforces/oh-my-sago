@@ -6,7 +6,8 @@ prompts, tools, hooks, and managers rather than maintaining copies of them.
 
 ## Installation
 
-Add `omsago` as a OpenCode v2 plugin:
+Add the npm package to `plugins` in your OpenCode v2 `opencode.json` or
+`opencode.jsonc`:
 
 ```json
 {
@@ -15,11 +16,10 @@ Add `omsago` as a OpenCode v2 plugin:
 }
 ```
 
-Replace the example path with your checkout. Do not load `oh-my-openagent` or
-`oh-my-opencode` alongside `omsago`; `omsago` starts OmO itself. Quit and restart
-OpenCode after changing the plugin configuration. No global configuration is
-changed by the build or tests, and this package has not been published by these
-instructions.
+OpenCode loads the package from npm. Use a specific version such as
+`omsago@1.1.16` to pin it. Do not load `oh-my-openagent` or `oh-my-opencode`
+alongside `omsago`; it starts OmO itself. OpenCode watches for config changes.
+To force a reload, run `/reload` in the TUI or `opencode reload` from a shell.
 
 OmO retains ownership of its own configuration and migrations. In its shared
 `.omo/omo.json` or `.omo/omo.jsonc`, OpenCode engine settings belong under the
@@ -40,14 +40,17 @@ with OpenCode v2; the bridge does not implement another authentication system.
 
 ## OpenCode sidebar
 
-To enable the sidebar and toasts, also add the same `omsago` plugin spec to the
-`plugins` array in your OpenCode `tui.json` (normally
-`~/.config/opencode/tui.json`). In OpenCode's session sidebar, **Subagents**
-appears below **Todo** when the open session has active subagents at any depth.
-Their status, current model, and reasoning variant update about once a second.
-Each row disappears when its own work ends, even if its descendants are still
-active. `default` means OpenCode did not select a named reasoning variant.
-This works when running OpenCode inside tmux; no tmux configuration is needed.
+The single server config entry also enables the sidebar and toasts. The
+[OpenCode CLI](https://opencode.ai/docs/cli/plugins) discovers `omsago/tui`
+from the connected server's plugin list, including when the server is remote.
+Do not add a second `omsago` entry to `cli.json`; that list is for CLI-only plugins.
+
+In the session sidebar, **Subagents** appears below **Todo** when the open session
+has active subagents at any depth. The sidebar watches for status, model, and
+reasoning variant changes. It polls about once a second only when the server
+does not expose the watch method. Each row disappears when its own work ends,
+even if its descendants are still active. `default` means OpenCode did not
+select a named reasoning variant. No tmux configuration is needed.
 
 ## Implemented server behavior
 
@@ -55,7 +58,10 @@ This works when running OpenCode inside tmux; no tmux configuration is needed.
   custom tools, and lifecycle cleanup.
 - Native domain registrations translate tool schemas, tool input/output hooks,
   permission checks, shell environment hooks, and legacy configuration changes.
-  Tool execution still uses the original OmO validators.
+  Tool execution still uses the original OmO validators. Edits from a legacy
+  TodoWrite after-hook reach the model without replacing the native todo list.
+  OpenCode publishes the list when the tool completes, so a slow configured
+  post-tool hook also delays the sidebar update.
 - Session hooks adapt prompts, message and system transformations, generation
   parameters, request headers, and compaction context. Unchanged native media,
   signed reasoning, and provider metadata are retained.
@@ -182,10 +188,14 @@ use OpenCode's native TUI. OmO workspace adapters are not ported.
 
 The client facade is deliberately limited to implemented routes. Unsupported
 legacy calls return an error, usually HTTP 501, rather than an empty successful
-response. In particular, the legacy session-todo endpoint is unavailable: the v2
-plugin context has no authoritative current-todo read API. Legacy history is
-projected from the native context window, so it does not expose the full
-pre-compaction archive.
+response. Legacy message reads support `limit` and `before`, and return
+`x-next-cursor` when an older page is available. Pages cover the native context
+window, not the full pre-compaction archive.
+
+The legacy todo endpoint reads the latest completed native TodoWrite, even if
+omsago did not observe the write. The bridge checkpoints the list when it
+observes compaction. If a compaction hides the write and the bridge has no
+matching checkpoint, the lookup fails instead of reporting an empty list.
 
 OmO's configuration hook runs against a view that omsago builds from the native
 v2 runtime, not against your merged `opencode.json`. That view carries only
@@ -236,10 +246,19 @@ explicitly. Native v2 features without a legacy equivalent, and legacy hooks
 without a v2 equivalent such as compaction autocontinue, are not claimed as
 compatible.
 
-Development retains Effect 4.1.4. OpenCode supplies its own Effect and plugin
-runtime instances when loading the plugin; do not bundle a second runtime into
-the plugin. The integration suite uses that native loader rather than importing
-an embedded host with a different dependency graph.
+Legacy `chat.params` hooks can remove request-level settings and replace their
+provider options. OpenCode chooses the model and variant before this hook runs
+and applies model defaults afterward. A late variant change, or deletion of a
+configured default, does not change that native selection or default.
+
+Legacy prompt `tools` maps are appended to the native session's permission
+list. Later maps do not remove omitted rules. OpenCode exposes one list and
+does not distinguish rules added by the bridge from native rules.
+
+Development and the peer dependency pin Effect 4.1.5. OpenCode supplies its
+own Effect and plugin runtime instances when loading the plugin; do not bundle
+a second runtime into the plugin. The integration suite uses that native loader
+rather than importing an embedded host with a different dependency graph.
 
 ## Development
 

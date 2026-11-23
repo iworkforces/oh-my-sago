@@ -2,7 +2,16 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type ParseError, parse } from "jsonc-parser";
+import type { OhMyOpenCodeConfig } from "oh-my-openagent";
 import { z } from "zod";
+
+const omoConfigKey = {
+  Profiles: "profiles",
+  OpenCode: "[opencode]",
+  DisabledHooks: "disabled_hooks" satisfies keyof OhMyOpenCodeConfig,
+  BackgroundTask: "background_task" satisfies keyof OhMyOpenCodeConfig,
+  TaskTtlMs: "taskTtlMs" satisfies keyof NonNullable<OhMyOpenCodeConfig["background_task"]>,
+} as const;
 
 const configObject = z.record(z.string(), z.unknown());
 const hookList = z.array(z.unknown());
@@ -108,15 +117,17 @@ export function readOmoConfig(directory: string, env: NodeJS.ProcessEnv): OmoCon
     const config = readConfig(path);
     if (config === undefined) continue;
     const selected =
-      profile === undefined ? undefined : configRecord(configRecord(config["profiles"])?.[profile]);
+      profile === undefined
+        ? undefined
+        : configRecord(configRecord(config[omoConfigKey.Profiles])?.[profile]);
     for (const view of [
-      configRecord(config["[opencode]"]),
-      configRecord(selected?.["[opencode]"]),
+      configRecord(config[omoConfigKey.OpenCode]),
+      configRecord(selected?.[omoConfigKey.OpenCode]),
     ]) {
-      const listed = hookList.safeParse(view?.["disabled_hooks"]);
+      const listed = hookList.safeParse(view?.[omoConfigKey.DisabledHooks]);
       if (listed.success)
         for (const hook of listed.data) if (typeof hook === "string") disabledHooks.add(hook);
-      const ttl = configRecord(view?.["background_task"])?.["taskTtlMs"];
+      const ttl = configRecord(view?.[omoConfigKey.BackgroundTask])?.[omoConfigKey.TaskTtlMs];
       if (typeof ttl === "number") taskTtlMs = Math.max(taskTtlMs, ttl);
     }
   }

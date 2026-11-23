@@ -6,6 +6,7 @@ import { BridgeError } from "../client/errors.js";
 import { latestUserInfo } from "../client/messages.js";
 import { metadata } from "../domains/value.js";
 import { MessageRole, ModelCapabilityFormat } from "../enums.js";
+import type { LegacyHook } from "../hooks.js";
 
 type ModelSelection = { readonly providerID: string; readonly id: string };
 type Options = { readonly signal: AbortSignal };
@@ -101,7 +102,7 @@ export async function applySwitch(
 export async function requestContext(
   context: Plugin.Context,
   request: Pick<SessionRequest, "sessionID" | "model"> & { readonly agent?: string },
-): Promise<Parameters<NonNullable<Hooks["chat.params"]>>[0]> {
+): Promise<Parameters<NonNullable<Hooks[typeof LegacyHook.ChatParams]>>[0]> {
   const location = { directory: context.location.directory };
   const [models, providers, session, records] = await Promise.all([
     context.model.list({ location }),

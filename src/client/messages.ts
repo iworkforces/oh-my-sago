@@ -1,7 +1,8 @@
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
 import type { SessionMessagesResponse, UserMessage } from "@opencode-ai/sdk";
+import { z } from "zod";
 import { RecordType, SessionOutcome } from "../enums.js";
-import { assertNever } from "./errors.js";
+import { assertNever, BridgeError } from "./errors.js";
 import {
   assistantEntry,
   type LegacyAssistant,
@@ -13,6 +14,24 @@ import {
 } from "./message-entries.js";
 
 export { legacyError } from "./message-entries.js";
+
+type MessageCursor = { readonly id: string; readonly time: number };
+const encodedCursor = z.base64url();
+const messageCursor: z.ZodType<MessageCursor> = z.object({
+  id: z.string().min(1),
+  time: z.number().nonnegative(),
+});
+
+export function parseMessageCursor(input: string): MessageCursor {
+  try {
+    const encoded = encodedCursor.parse(input);
+    const decoded: unknown = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    return messageCursor.parse(decoded);
+  } catch (error) {
+    if (!(error instanceof SyntaxError || error instanceof z.ZodError)) throw error;
+    throw new BridgeError(400, "Invalid message cursor");
+  }
+}
 
 function* projectedMessages(
   session: SessionInfo,
@@ -65,24 +84,41 @@ function* projectedMessages(
 export function legacyMessages(
   session: SessionInfo,
   records: readonly SessionMessageInfo[],
-  limit?: number,
 ): SessionMessagesResponse {
-  if (limit === 0) return [];
-  const entries = projectedMessages(session, records);
-  const materialize = (entry: ProjectedMessage) => messageEntry(session, entry);
-  if (limit === undefined || limit >= records.length) return Array.from(entries, materialize);
+  return Array.from(projectedMessages(session, records), (entry) => messageEntry(session, entry));
+}
 
+export function legacyMessagePage(
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[],
+  { limit, before }: { readonly limit: number; readonly before: MessageCursor | undefined },
+): { readonly messages: SessionMessagesResponse; readonly nextCursor?: string } {
+  if (limit === 0) return { messages: [] };
   // Grow with the history, not the requested limit; rotate only if a slot was overwritten.
   const tail: ProjectedMessage[] = [];
   let next = 0;
-  for (const entry of entries) {
+  let more = false;
+  let found = before === undefined;
+  for (const entry of projectedMessages(session, records)) {
+    if (entry.record.id === before?.id && entry.record.time.created === before.time) {
+      found = true;
+      break;
+    }
     if (tail.length < limit) tail.push(entry);
     else {
+      more = true;
       tail[next] = entry;
       next = (next + 1) % limit;
     }
   }
-  return (next === 0 ? tail : tail.slice(next).concat(tail.slice(0, next))).map(materialize);
+  if (!found) throw new BridgeError(400, "Message cursor is no longer in session context");
+
+  const page = next === 0 ? tail : tail.slice(next).concat(tail.slice(0, next));
+  const messages = page.map((entry) => messageEntry(session, entry));
+  const oldest = page[0]?.record;
+  if (!more || oldest === undefined) return { messages };
+  const anchor: MessageCursor = { id: oldest.id, time: oldest.time.created };
+  return { messages, nextCursor: Buffer.from(JSON.stringify(anchor)).toString("base64url") };
 }
 
 export function legacyMessage(

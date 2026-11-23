@@ -36,7 +36,9 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
    `omsago-test/scripted` generation. Keep test turns offline and credential-free.
 3. Use `host.request` for JSON routes or `host.locationFetch` for the SDK. The host checks the
    installed platform CLI against its package version, binds to `127.0.0.1` on an ephemeral port,
-   and adds a generated Basic auth credential and `location[directory]` to each request.
+   and adds a generated Basic auth credential and `location[directory]` to each request. Startup waits
+   for the configured local plugin paths to be active in `/api/plugin`. After location reload,
+   call `host.waitForPlugins` with the paths expected in the new config.
 4. Emit one JSON result on stdout and put diagnostics on stderr. The caller checks
    `expect(result.exitCode, result.stderr).toBe(0)` before comparing the parsed JSON.
 
@@ -44,6 +46,7 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
 
 - `host.request` has a 60 s deadline, the CLI a 90 s deadline, and the scenario child a 100 s
   deadline. Set the test timeout explicitly and bound any SDK streams or waits you add.
+- Each plugin activation wait has a 5 s deadline, including in-flight inventory requests.
 - Close scenario-owned subscriptions and timers in `finally`. The host closes stdin, stops and
   awaits the CLI, cancels its stdout reader, and reports teardown on stderr. The runner kills
   and awaits a still-running scenario child and removes the temp tree in its outer `finally`.

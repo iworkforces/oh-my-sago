@@ -7,6 +7,7 @@ import type {
 import type { SessionIdle } from "@opencode/plugin/promise/session";
 import type { Session, SessionStatus } from "@opencode-ai/sdk";
 import { RecordType, SessionStatusKind } from "../enums.js";
+import { LegacyQuery } from "./http.js";
 import {
   concerns,
   finishedTasks,
@@ -617,7 +618,7 @@ export async function listSessions(
   context: Plugin.Context,
   request: Request,
 ): Promise<SessionInfo[]> {
-  const directory = new URL(request.url).searchParams.get("directory") ?? undefined;
+  const directory = new URL(request.url).searchParams.get(LegacyQuery.Directory) ?? undefined;
   const sessions = new Map<string, SessionInfo>();
   const requested = new Set<string>();
   let cursor: string | undefined;

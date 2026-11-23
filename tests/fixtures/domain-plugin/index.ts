@@ -27,8 +27,7 @@ const nativeServer = "bridge-native";
 /** Probe modes whose permission request reached the legacy `permission.ask` hook. */
 const probed = new Set<string>();
 const probeArgs = z.object({ mode: z.string() });
-/** Holds a `todowrite` call's legacy after-hook until the scenario has seen the call complete. */
-const todoAfter = { release: Promise.withResolvers<void>(), done: Promise.withResolvers<void>() };
+const todoProbes = ["fixture todo", "throw-after", "invalid-after"] as const;
 
 const hooks: Hooks = {
   tool: {
@@ -99,8 +98,14 @@ const hooks: Hooks = {
     if (event.tool === "bridge_echo") output.output += " after";
     if (event.tool === NativeTool.TodoWrite) {
       output.output += " after";
-      await todoAfter.release.promise;
-      todoAfter.done.resolve();
+      output.title = "fixture todo after";
+      output.metadata = { owner: "legacy", todos: [] };
+      const args = z
+        .object({ todos: z.array(z.object({ content: z.string() })) })
+        .parse(event.args);
+      if (args.todos[0]?.content === "throw-after")
+        throw new Error("fixture todo after hook failure");
+      if (args.todos[0]?.content === "invalid-after") Object.assign(output, { output: 17 });
     }
     if (event.tool === "bridge_probe" && probeArgs.parse(event.args).mode === "throw-after") {
       output.output += " mutated";
@@ -151,7 +156,13 @@ let calls = 0;
 const script: Script = async (request) => {
   if (asked(request, "Report the active variant."))
     return answer(request.headers?.[variantHeader] ?? "no variant");
-  if (request.prompt.some((message) => message.role === MessageRole.Tool)) return answer("done");
+  const toolMessage = request.prompt.findLast((message) => message.role === MessageRole.Tool);
+  if (toolMessage) {
+    const todo = toolMessage.content.find(
+      (part) => part.type === ContentKind.ToolResult && part.toolName === NativeTool.TodoWrite,
+    );
+    return answer(todo?.type === ContentKind.ToolResult ? JSON.stringify(todo.output) : "done");
+  }
   const mode = probeMode(request);
   if (mode !== undefined)
     return {
@@ -166,7 +177,8 @@ const script: Script = async (request) => {
       ],
       finishReason: { unified: "tool-calls", raw: "tool_calls" },
     };
-  if (asked(request, "Write the todos."))
+  const todo = todoProbes.find((probe) => asked(request, `Write the todos: ${probe}.`));
+  if (todo !== undefined)
     return {
       ...answer(""),
       content: [
@@ -175,7 +187,7 @@ const script: Script = async (request) => {
           toolCallId: "todowrite-1",
           toolName: NativeTool.TodoWrite,
           input: JSON.stringify({
-            todos: [{ content: "fixture todo", status: TodoStatus.Pending }],
+            todos: [{ content: todo, status: TodoStatus.Pending }],
           }),
         },
       ],
@@ -276,13 +288,17 @@ export default Plugin.define({
         bridge_global: "sometimes",
         bridge_shape: 42,
         bridge_mixed: { "allowed/*": PermissionEffect.Allow, "odd/*": "maybe" },
+        experimental_image_generate: PermissionEffect.Deny,
       },
       default_agent: seededAgents.Permission,
       agent: {
         [DomainFixtureAgent.Main]: {
           prompt: "Fixture instructions",
           model: "omsago-test/scripted",
-          permission: { edit: PermissionEffect.Deny },
+          permission: {
+            edit: PermissionEffect.Deny,
+            experimental_video_generate: { "clips/*": PermissionEffect.Ask },
+          },
         },
         [seededAgents.Control]: { variant: ReasoningEffort.High },
         [DomainFixtureAgent.ExplicitVariant]: {
@@ -359,13 +375,6 @@ export default Plugin.define({
                 { sessionID: event.sessionID },
                 { signal: AbortSignal.timeout(10_000) },
               );
-            },
-          });
-          editor.add({
-            name: "fixture-release-todo",
-            async execute() {
-              todoAfter.release.resolve();
-              await todoAfter.done.promise;
             },
           });
           editor.add({

@@ -3,6 +3,7 @@ import type { AgentInfo, ModelInfo } from "@opencode/client";
 import type { Agent, Config, Project, ProviderListResponse } from "@opencode-ai/sdk";
 import { ModelCapabilityFormat, NativeAction, PermissionEffect } from "../enums.js";
 import { unsupported } from "./errors.js";
+import { LegacyMethod, LegacyPath, LegacyQuery } from "./http.js";
 
 export function currentProject(context: Plugin.Context): Project {
   return {
@@ -90,15 +91,17 @@ function providerModel(model: ModelInfo) {
 
 export async function discoveryRoute(context: Plugin.Context, request: Request): Promise<Response> {
   const url = new URL(request.url);
-  const location = { directory: url.searchParams.get("directory") ?? context.location.directory };
+  const location = {
+    directory: url.searchParams.get(LegacyQuery.Directory) ?? context.location.directory,
+  };
   const options = { signal: request.signal };
-  if (request.method !== "GET") return unsupported(`${request.method} ${url.pathname}`);
+  if (request.method !== LegacyMethod.Get) return unsupported(`${request.method} ${url.pathname}`);
   switch (url.pathname) {
-    case "/project/current":
+    case LegacyPath.CurrentProject:
       return Response.json(currentProject(context));
-    case "/agent":
+    case LegacyPath.Agent:
       return Response.json((await context.agent.list({ location }, options)).data.map(legacyAgent));
-    case "/skill":
+    case LegacyPath.Skill:
       return Response.json(
         (await context.skill.list({ location }, options)).data.map((skill) => ({
           name: skill.name,
@@ -107,7 +110,7 @@ export async function discoveryRoute(context: Plugin.Context, request: Request):
           content: skill.content,
         })),
       );
-    case "/config": {
+    case LegacyPath.Config: {
       const selected = (await context.model.default({ location }, options)).data;
       const agents = (await context.agent.list({ location }, options)).data;
       const config: Config = {
@@ -128,7 +131,7 @@ export async function discoveryRoute(context: Plugin.Context, request: Request):
       };
       return Response.json(config);
     }
-    case "/provider": {
+    case LegacyPath.Provider: {
       const providers = (await context.provider.list({ location }, options)).data;
       const models = (await context.model.list({ location }, options)).data;
       const selected = (await context.model.default({ location }, options)).data;

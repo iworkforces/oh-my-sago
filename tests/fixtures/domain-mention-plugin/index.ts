@@ -5,6 +5,7 @@ import { Session } from "@opencode/schema/session";
 import { createClientBridge } from "../../../src/client/index.js";
 import { registerDomains } from "../../../src/domains/index.js";
 import { AgentMode, ContentKind, MessageRole, PartKind } from "../../../src/enums.js";
+import { LegacyHook } from "../../../src/hooks.js";
 import { registerSessions } from "../../../src/session/index.js";
 import { toastRpc } from "../../../src/toast.js";
 import {
@@ -166,12 +167,12 @@ export default Plugin.define({
                 const readback = await observations.verify(Session.ID.make(id), scenario.expected);
                 if (scenario.expected.legacy.parts !== undefined) annotated.push(readback);
               }
-              const chatMessage = hooks["chat.message"];
-              delete hooks["chat.message"];
+              const chatMessage = hooks[LegacyHook.ChatMessage];
+              delete hooks[LegacyHook.ChatMessage];
               try {
                 await verifyNoticeAnnotationAdmission(context, client, probeSession);
               } finally {
-                if (chatMessage !== undefined) hooks["chat.message"] = chatMessage;
+                if (chatMessage !== undefined) hooks[LegacyHook.ChatMessage] = chatMessage;
               }
               await bridge.close();
               const reopened = createClientBridge(context, toasts.events, { successorMs: 0 });

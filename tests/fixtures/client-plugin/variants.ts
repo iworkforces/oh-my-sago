@@ -8,8 +8,99 @@ import {
   RecordType,
   ToolStateStatus,
 } from "../../../src/enums.js";
-import { testModel } from "../scripted-provider.js";
+import { type Script, testModel, variantHeader } from "../scripted-provider.js";
 import type { ClientModel } from "./model.js";
+
+type CallOptions = Parameters<Script>[0];
+const paramsRequests = new Map<string, CallOptions[]>();
+
+export function observeChatParams(request: CallOptions): void {
+  const sessionID = request.headers?.["x-opencode-session-id"];
+  if (sessionID !== undefined) paramsRequests.get(sessionID)?.push(request);
+}
+
+export async function verifyChatParams(
+  context: Plugin.Context,
+  bridge: ClientBridge,
+  model: ClientModel,
+): Promise<void> {
+  const location = { directory: context.location.directory };
+  const { id: sessionID } = await context.session.create({ location, title: "legacy chat.params" });
+  const requests: CallOptions[] = [];
+  paramsRequests.set(sessionID, requests);
+  const prompt = (paramsProbe: "delete" | "replace", text: string) => {
+    const body = {
+      variant: ReasoningEffort.High,
+      temperature: 0.45,
+      topP: 0.72,
+      topK: 8,
+      maxOutputTokens: 111,
+      options: {
+        paramsProbe,
+        reasoningEffort: ReasoningEffort.High,
+        fixtureOriginal: true,
+      },
+      params: { seed: 123 },
+      parts: [{ type: ContentKind.Text, text }],
+    };
+    return bridge.input.client.session.promptAsync({ path: { id: sessionID }, body });
+  };
+  try {
+    const hold = model.hold();
+    try {
+      const first = await prompt("delete", "params delete CLIENT_HOLD");
+      assert.equal(first.response.status, 204, JSON.stringify(first.error));
+      await hold.entered;
+      const queued = await prompt("replace", "params replace");
+      assert.equal(queued.response.status, 204, JSON.stringify(queued.error));
+    } finally {
+      hold.release();
+    }
+    await context.session.wait({ sessionID });
+    await context.session.prompt({ sessionID, text: "native after params", resume: true });
+    await context.session.wait({ sessionID });
+    await context.session.generate({ sessionID, prompt: "auxiliary after params" });
+    await context.session.compact({ sessionID });
+    await context.session.wait({ sessionID });
+  } finally {
+    paramsRequests.delete(sessionID);
+  }
+  const actual = requests.map((request) => ({
+    variant: request.headers?.[variantHeader],
+    temperature: request.temperature,
+    topP: request.topP,
+    topK: request.topK,
+    seed: request.seed,
+    options: request.providerOptions?.[testModel.providerID],
+  }));
+  const removed = {
+    // OpenCode 2.3.2 composes the native variant before chat.params can clear or change it.
+    variant: ReasoningEffort.High,
+    temperature: undefined,
+    topP: undefined,
+    topK: undefined,
+    seed: 123,
+  };
+  const unmodified = {
+    variant: undefined,
+    temperature: 0.25,
+    topP: undefined,
+    topK: undefined,
+    seed: undefined,
+    options: undefined,
+  };
+  assert.deepEqual(actual, [
+    { ...removed, options: { fixtureOriginal: true } },
+    { ...removed, options: { fixtureReplacement: true } },
+    unmodified,
+    unmodified,
+    unmodified,
+  ]);
+  assert.deepEqual(
+    requests.slice(0, 2).map((request) => request.maxOutputTokens),
+    [111, 111],
+  );
+}
 
 export async function verifyLiveVariants(
   context: Plugin.Context,

@@ -11,7 +11,6 @@ const directory = z.string().min(1).parse(process.argv[2]);
 await using host = await cliHost(directory, [
   fileURLToPath(new URL("./client-plugin/", import.meta.url)),
 ]);
-await host.request("/api/model");
 const toastEvent = `rpc.${toastRpc.id}.toast` as const;
 const subscription = new AbortController();
 const opencode = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });

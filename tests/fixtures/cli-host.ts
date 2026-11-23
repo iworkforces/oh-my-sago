@@ -1,11 +1,26 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { type Json, json } from "../../src/domains/value.js";
 
 const require = createRequire(import.meta.url);
+const pluginInventory = z.object({
+  data: z.array(
+    z.object({
+      source: z.discriminatedUnion("type", [
+        z.object({ type: z.literal("local"), path: z.string() }),
+        z.object({ type: z.enum(["builtin", "package", "sdk"]) }),
+      ]),
+      state: z.discriminatedUnion("status", [
+        z.object({ status: z.literal("active") }),
+        z.object({ status: z.literal("failed"), error: z.string() }),
+      ]),
+    }),
+  ),
+});
 
 function cliInstall() {
   const platform = process.platform === "win32" ? "windows" : process.platform;
@@ -24,10 +39,13 @@ export function cliVersion(): string {
 }
 
 export interface CliHost extends AsyncDisposable {
+  readonly executable: string;
+  readonly password: string;
   readonly runtime: string;
   readonly url: string;
   readonly locationFetch: typeof globalThis.fetch;
   request(path: string, body?: Json): Promise<Json | undefined>;
+  waitForPlugins(plugins: readonly string[]): Promise<void>;
 }
 
 export async function cliHost(
@@ -131,22 +149,66 @@ export async function cliHost(
       located.headers.set("authorization", authorization);
       return fetch(located);
     };
+    const request = async (
+      path: string,
+      body?: Json,
+      signal = AbortSignal.timeout(60_000),
+    ): Promise<Json | undefined> => {
+      const url = new URL(path, base);
+      const response = await scoped(url, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal,
+      });
+      const text = await response.text();
+      assert.ok(response.ok, `${response.status} ${url.pathname}: ${text}`);
+      return text === "" ? undefined : json.parse(JSON.parse(text));
+    };
+    const waitForPlugins = async (paths: readonly string[]): Promise<void> => {
+      const expected = new Set(paths.map((path) => resolve(directory, path)));
+      if (expected.size === 0) return;
+      let missing = [...expected];
+      const signal = AbortSignal.timeout(5_000);
+      try {
+        for (;;) {
+          assert.equal(child.exitCode, null, "CLI exited while waiting for fixture plugins");
+          const { data } = pluginInventory.parse(await request("/api/plugin", undefined, signal));
+          const active = new Set<string>();
+          for (const { source, state } of data) {
+            if (!("path" in source)) continue;
+            const path = resolve(directory, source.path);
+            if (!expected.has(path)) continue;
+            switch (state.status) {
+              case "active":
+                active.add(path);
+                break;
+              case "failed":
+                return assert.fail(`Fixture plugin failed: ${path}: ${state.error}`);
+              default:
+                return state satisfies never;
+            }
+          }
+          missing = [...expected].filter((path) => !active.has(path));
+          if (missing.length === 0) return;
+          await delay(25, undefined, { signal });
+        }
+      } catch (error) {
+        if (!signal.aborted) throw error;
+        throw new Error(`Timed out waiting for active fixture plugins: ${missing.join(", ")}`, {
+          cause: error,
+        });
+      }
+    };
+    await waitForPlugins(plugins);
     return {
+      executable: installed.executable,
+      password,
       runtime,
       url: base,
       locationFetch: Object.assign(scoped, { preconnect: fetch.preconnect }),
-      async request(path: string, body?: Json): Promise<Json | undefined> {
-        const url = new URL(path, base);
-        const response = await scoped(url, {
-          method: body === undefined ? "GET" : "POST",
-          headers: { "content-type": "application/json" },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          signal: AbortSignal.timeout(60_000),
-        });
-        const text = await response.text();
-        assert.ok(response.ok, `${response.status} ${url.pathname}: ${text}`);
-        return text === "" ? undefined : json.parse(JSON.parse(text));
-      },
+      request,
+      waitForPlugins,
       async [Symbol.asyncDispose]() {
         await stop();
       },

@@ -1,133 +1,21 @@
 import assert from "node:assert/strict";
-import type {
-  SessionInfo,
-  SessionMessageAssistant,
-  SessionMessageInfo,
-  SessionMessageAssistantTool,
-} from "@opencode/client";
+import type { SessionInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
 import { Model } from "@opencode/schema/model";
 import { Provider } from "@opencode/schema/provider";
 import { Session } from "@opencode/schema/session";
 import { createClientBridge } from "../../../src/client/index.js";
-import {
-  AssistantContentKind,
-  PartKind,
-  PromptFileSourceKind,
-  RecordType,
-  SessionOutcome,
-  ToolContentKind,
-  ToolRunStatus,
-} from "../../../src/enums.js";
+import { PartKind, SessionOutcome } from "../../../src/enums.js";
 import { requestContext } from "../../../src/session/model.js";
 import { testModel } from "../scripted-provider.js";
+import { historyRecords } from "./history-records.js";
 
 export async function verifySelectiveHistory(
   native: Plugin.Context,
   session: SessionInfo,
 ): Promise<void> {
-  const touched = new Set<string>();
-  const assertReads = (operation: string, expected: readonly string[]) => {
-    assert.deepEqual(touched, new Set(expected), operation);
-    touched.clear();
-  };
-  const fileUser = (id: string, created: number) =>
-    ({
-      type: RecordType.User,
-      id,
-      time: { created },
-      text: id,
-      files: [
-        {
-          source: { type: PromptFileSourceKind.Inline },
-          mime: "text/plain",
-          get data() {
-            touched.add(`${id}:file`);
-            return "YQ==";
-          },
-        },
-      ],
-    }) satisfies SessionMessageInfo;
-  const toolReply = (id: string, created: number): SessionMessageAssistant => ({
-    type: RecordType.Assistant,
-    id,
-    time: { created },
-    agent: "reply-agent",
-    model: testModel,
-    content: [
-      {
-        type: AssistantContentKind.Tool,
-        id: "call",
-        name: "fixture-tool",
-        time: { created, ran: created + 1, completed: created + 2 },
-        get state(): SessionMessageAssistantTool["state"] {
-          touched.add(`${id}:tool`);
-          return {
-            status: ToolRunStatus.Completed,
-            input: { argument: "tool input" },
-            content: [
-              { type: ToolContentKind.Text, text: "tool output" },
-              { type: ToolContentKind.File, mime: "text/plain", uri: "file:///result.txt" },
-            ],
-          };
-        },
-      },
-    ],
-  });
-  const model = { providerID: "switched-provider", id: "switched-model" };
-  const user = fileUser("latest-user", 11);
-  const oldReply = { ...toolReply("old", 2), error: { type: "api", message: "original error" } };
-  const middle = toolReply("middle-reply", 12);
-  const reply = toolReply("reply", 16);
-  const extraUsers = [
-    { type: RecordType.Synthetic, id: "synthetic", time: { created: 7 }, text: "synthetic" },
-    { type: RecordType.System, id: "system", time: { created: 8 }, text: "system" },
-    {
-      type: RecordType.Skill,
-      id: "skill",
-      time: { created: 9 },
-      text: "skill",
-      skill: "id",
-      name: "skill",
-    },
-  ] satisfies SessionMessageInfo[];
-  const earlier: SessionMessageInfo[] = [
-    fileUser("old-user", 1),
-    oldReply,
-    { type: RecordType.Idle, id: "old-idle", time: { created: 5 }, outcome: SessionOutcome.Failed },
-    {
-      type: RecordType.AgentSwitched,
-      id: "agent-switch",
-      time: { created: 6 },
-      agent: "switched-agent",
-    },
-    { type: RecordType.ModelSwitched, id: "model-switch", time: { created: 6 }, model },
-    ...extraUsers,
-    {
-      type: RecordType.Idle,
-      id: "orphan-idle",
-      time: { created: 10 },
-      outcome: SessionOutcome.Failed,
-    },
-  ];
-  const rows: SessionMessageInfo[] = [
-    ...earlier,
-    user,
-    middle,
-    {
-      type: RecordType.Idle,
-      id: "middle-idle",
-      time: { created: 15 },
-      outcome: SessionOutcome.Interrupted,
-    },
-    reply,
-    {
-      type: RecordType.Idle,
-      id: "reply-idle",
-      time: { created: 19 },
-      outcome: SessionOutcome.Succeeded,
-    },
-  ];
+  const { assertReads, model, user, oldReply, middle, reply, extraUsers, earlier, rows, appended } =
+    historyRecords();
   const sessionID = Session.ID.make(session.id);
   const path = { id: sessionID };
   const nativeSession = {
@@ -185,6 +73,7 @@ export async function verifySelectiveHistory(
   const client = bridge.input.client.session;
   const full = await client.messages({ path, throwOnError: true });
   assertReads("unrestricted history", allReads);
+  assert.equal(full.response.headers.get("x-next-cursor"), null);
   assert.equal(
     full.data.map(({ info }) => info.id).join(),
     "old-user,old,synthetic,system,skill,orphan-idle,latest-user,middle-reply,reply",
@@ -237,6 +126,8 @@ export async function verifySelectiveHistory(
     const tail = await client.messages({ path, query: { limit }, throwOnError: true });
     assertReads(`history limit: ${limit}`, reads);
     assert.deepEqual(tail.data, full.data.slice(Math.max(0, full.data.length - limit)));
+    if (limit === 0 || limit >= full.data.length)
+      assert.equal(tail.response.headers.get("x-next-cursor"), null);
   }
   const missing = await client.message({ path: { ...path, messageID: "model-switch" } });
   assertReads("discarded message lookup", []);
@@ -249,6 +140,44 @@ export async function verifySelectiveHistory(
     assert.equal((await client.messages({ path, query: { limit } })).response.status, 400);
     assertReads(`invalid limit: ${limit}`, []);
   }
+
+  // Use the same variable-shaped query as OmO: the legacy SDK declaration omits before.
+  const latestPage = await client.messages({ path, query: { limit: 3 }, throwOnError: true });
+  assertReads("latest history page", ["latest-user:file", "middle-reply:tool", "reply:tool"]);
+  assert.deepEqual(latestPage.data, full.data.slice(6));
+  const before = latestPage.response.headers.get("x-next-cursor");
+  assert.ok(before !== null && before !== "", "latest history page did not return x-next-cursor");
+
+  // Append a projected record after the cursor was issued. Older pages must not shift.
+  visible = [...rows, appended];
+  const query = { limit: 3, before };
+  const middlePage = await client.messages({ path, query, throwOnError: true });
+  assertReads("middle history page after append", []);
+  assert.deepEqual(middlePage.data, full.data.slice(3, 6));
+  const older = middlePage.response.headers.get("x-next-cursor");
+  assert.ok(older !== null && older !== "", "middle history page did not return x-next-cursor");
+
+  const oldestQuery = { limit: 3, before: older };
+  const oldest = await client.messages({ path, query: oldestQuery, throwOnError: true });
+  assertReads("oldest history page", ["old-user:file", "old:tool"]);
+  assert.deepEqual(oldest.data, full.data.slice(0, 3));
+  assert.equal(oldest.response.headers.get("x-next-cursor"), null);
+
+  const zeroQuery = { limit: 0, before };
+  const zero = await client.messages({ path, query: zeroQuery, throwOnError: true });
+  assertReads("zero limit with a cursor", []);
+  assert.deepEqual(zero.data, []);
+  assert.equal(zero.response.headers.get("x-next-cursor"), null);
+
+  const malformed = { limit: 3, before: "not a cursor" };
+  assert.equal((await client.messages({ path, query: malformed })).response.status, 400);
+  const withoutLimit = { directory: native.location.directory, before };
+  assert.equal((await client.messages({ path, query: withoutLimit })).response.status, 400);
+  assertReads("invalid cursor queries", []);
+
+  visible = [appended];
+  assert.equal((await client.messages({ path, query })).response.status, 400);
+  assertReads("cursor no longer in native context", []);
 
   const request = {
     sessionID,

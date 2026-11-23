@@ -41,6 +41,7 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   The server delegates both methods to the bridge: `list({ sessionID })` returns rows, and
   `watch({ sessionID, cursor? })` returns `{ cursor, rows }`. Rows are active descendants
   (running, retrying, or waiting), oldest first, and may include `retry: { attempt, next }`.
-- Use [enums.ts](./enums.ts) for shared native and legacy string literals, including the toast
-  variants used by the schema. Change the shared RPC definitions rather than duplicating payloads
-  in either entry point.
+- Use [enums.ts](./enums.ts) for shared discriminators and [hooks.ts](./hooks.ts) for hook names
+  checked against the native and legacy SDKs. Keep dynamic wire keys with the schema or
+  protocol that owns them; ordinary typed object properties do not need separate constants.
+- Change the shared RPC definitions rather than duplicating payloads in either entry point.

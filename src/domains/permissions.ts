@@ -26,6 +26,10 @@ export function nativeAction(action: string): string {
       return NativeAction.Subagent;
     case LegacyAction.Bash:
       return NativeAction.Shell;
+    case LegacyAction.ExperimentalImageGenerate:
+      return NativeAction.GenerateImage;
+    case LegacyAction.ExperimentalVideoGenerate:
+      return NativeAction.GenerateVideo;
     default:
       return action;
   }

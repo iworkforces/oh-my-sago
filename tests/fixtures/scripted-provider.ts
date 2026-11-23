@@ -1,8 +1,9 @@
 import type { AISDKHooks } from "@opencode/plugin/promise/aisdk";
 import { Model, Plugin, Provider } from "@opencode/plugin";
 import { assertNever } from "../../src/client/errors.js";
+import { NativeAiSdkHook, NativeSessionHook } from "../../src/hooks.js";
 
-type LanguageModelV3 = NonNullable<AISDKHooks["language"]["language"]>;
+type LanguageModelV3 = NonNullable<AISDKHooks[typeof NativeAiSdkHook.Language]["language"]>;
 type LanguageModelV3CallOptions = Parameters<LanguageModelV3["doGenerate"]>[0];
 type LanguageModelV3GenerateResult = Awaited<ReturnType<LanguageModelV3["doGenerate"]>>;
 type LanguageModelV3StreamPart =
@@ -118,20 +119,20 @@ export function scriptedProvider(script: Script, variants: readonly string[] = [
         });
       });
       await context.aisdk.hook(
-        "sdk",
+        NativeAiSdkHook.Sdk,
         (event) => {
           event.sdk = { languageModel: () => model };
         },
         { providerID },
       );
       await context.aisdk.hook(
-        "language",
+        NativeAiSdkHook.Language,
         (event) => {
           event.language = model;
         },
         { providerID },
       );
-      await context.session.hook("title", (event) => {
+      await context.session.hook(NativeSessionHook.Title, (event) => {
         event.result = "omsago test";
       });
     },
