@@ -16,6 +16,7 @@ import {
 import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
 import { BridgeError, assertNever } from "./errors.js";
 import { legacyError, legacyMessages } from "./messages.js";
+import { QueuedStarts } from "./queued-starts.js";
 import {
   type BackgroundWaits,
   type IdleHolds,
@@ -143,7 +144,8 @@ export interface LegacyEventSink {
 }
 
 export interface ClientEvents {
-  start(hooks: LegacyEventSink): Promise<void>;
+  start(hooks: LegacyEventSink, notices?: boolean): Promise<void>;
+  queued(parentID: string, taskID: string): void;
   /** Starts no handler from now on and waits up to `stopMs` for the one in flight; idempotent. */
   stop(): Promise<void>;
   /** A session's descendants doing work now, from the snapshots of this location's sessions. */
@@ -182,6 +184,7 @@ export function clientEvents(
   const foreign = new Set<string>();
   let running: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
+  let starts: QueuedStarts | undefined;
   const forget = (sessionID: string): void => {
     sessions.delete(sessionID);
     messages.delete(sessionID);
@@ -216,7 +219,8 @@ export function clientEvents(
     }
   };
   return {
-    async start(hooks: LegacyEventSink): Promise<void> {
+    queued: (parentID, taskID) => starts?.queued(parentID, taskID),
+    async start(hooks: LegacyEventSink, notices = true): Promise<void> {
       if (stopping !== undefined) throw new BridgeError(409, "The client bridge is stopped");
       if (running !== undefined)
         throw new BridgeError(409, "The client bridge event subscription already started");
@@ -786,10 +790,21 @@ export function clientEvents(
         }
       };
       // OpenCode runs this just before the session's `session.execution.succeeded`, which waits for it.
+      await using registering = new AsyncDisposableStack();
       const idleHook = await context.session.hook("experimental.idle", async (event) => {
         waits.record(event);
         await hold(event.sessionID);
       });
+      registering.defer(idleHook.dispose);
+      if (notices) {
+        const tracker = new QueuedStarts(context, signal);
+        const startHook = await context.session.hook("context", (event) =>
+          tracker.running(event.sessionID),
+        );
+        registering.defer(startHook.dispose);
+        starts = tracker;
+      }
+      const registered = registering.move();
 
       // A task that dies unexpectedly stops the other, so the bridge never runs half-deaf.
       const guard = (task: Promise<void>): Promise<void> =>
@@ -803,7 +818,7 @@ export function clientEvents(
         try {
           await Promise.all([pumping, guard(work())]);
         } finally {
-          await idleHook.dispose();
+          await registered.disposeAsync();
         }
       })();
       const deadline = setTimeout(() => {

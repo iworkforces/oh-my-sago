@@ -85,6 +85,9 @@ const launchedTask = z.object({
 const syncTask = z.object({ sync: z.literal(true), sessionId: z.string() });
 /** OmO's `skill` tool runs a command by its name, with or without the slash. */
 const skillCall = z.object({ name: z.string() });
+/** call_omo_agent has no task ID in its progress metadata, only in its result's fixed prefix. */
+const pendingAgentResult =
+  /^Background agent task launched successfully\.\n\nTask ID: (bg_[0-9a-f]{8})\nSession ID: pending\n/;
 
 /**
  * Open bridges by directory. The host closes a plugin before its reload finishes setup, and OmO work
@@ -339,6 +342,7 @@ export function createClientBridge(
       const launch = launchedTask.safeParse(metadata);
       if (!launch.success) return;
       const { backgroundTaskId, agent, description, category, prompt } = launch.data;
+      events.queued(sessionID, backgroundTaskId);
       holds.launched(
         sessionID,
         backgroundTaskId,
@@ -351,8 +355,12 @@ export function createClientBridge(
       if (skill?.success === true)
         observed.command(sessionID, skill.data.name.replace(/^\//, ""), since);
     },
-    toolResult(_sessionID, tool, output) {
+    toolResult(sessionID, tool, output) {
       if (tool === "background_cancel") holds.cancelled(cancelledTasks(output));
+      if (tool === "call_omo_agent") {
+        const taskID = pendingAgentResult.exec(output)?.[1];
+        if (taskID !== undefined) events.queued(sessionID, taskID);
+      }
     },
     command(sessionID, name, since) {
       // OmO's stop guard, unless disabled, cancels the session's background tasks without a notice.
@@ -427,7 +435,7 @@ export function createClientBridge(
     start: async (hooks, omo = { notices: true }) => {
       if (!omo.notices) holds.stop();
       if (omo.taskTtlMs !== undefined) holds.expireLaunchesAfter(omo.taskTtlMs);
-      await events.start(hooks);
+      await events.start(hooks, omo.notices);
     },
     stop: async () => {
       await events.stop();

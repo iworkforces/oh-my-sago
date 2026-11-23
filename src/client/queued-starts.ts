@@ -1,0 +1,131 @@
+import type { Plugin } from "@opencode/plugin";
+import { z } from "zod";
+import { TodoStatus } from "../enums.js";
+import { stoppedSince } from "./omo-files.js";
+import { isBusy } from "./sessions.js";
+import { raceAbort } from "./signal.js";
+import { sessionTodos } from "./todos.js";
+
+/**
+ * OmO 5.1.81 registers a live snapshot reader for each task. bindAttemptSession projects the
+ * current attempt onto that snapshot before prompting the child. Retries append another attempt
+ * and have their own parent notice. Read only: never create or modify OmO's cross-runtime registry.
+ */
+function activeTasks(): ReadonlyMap<unknown, unknown> | undefined {
+  const registry: unknown = Reflect.get(globalThis, "__omoBackgroundTaskRegistry");
+  if (typeof registry !== "object" || registry === null) return undefined;
+  const tasks: unknown = Reflect.get(registry, "activeTasks");
+  return tasks instanceof Map ? tasks : undefined;
+}
+
+type Reader = () => unknown;
+
+function isReader(value: unknown): value is Reader {
+  return typeof value === "function";
+}
+
+const firstAttempt = z.object({
+  id: z.string(),
+  parentSessionId: z.string(),
+  queuedAt: z.date(),
+  sessionId: z.string().optional(),
+  status: z.enum(["pending", "running"]),
+  attempts: z.tuple([z.object({ attemptNumber: z.literal(1) })]),
+});
+
+function binding(read: Reader, taskID: string, parentID: string) {
+  const task = firstAttempt.safeParse(read());
+  return task.success && task.data.id === taskID && task.data.parentSessionId === parentID
+    ? task.data
+    : undefined;
+}
+
+type Launch = { readonly parentID: string; delivery?: Promise<unknown> };
+
+/** The primary request hook runs before the model, even if the native event stream is behind. */
+export class QueuedStarts {
+  readonly #context: Plugin.Context;
+  readonly #signal: AbortSignal;
+  /** A launch and its admission promise disappear when OmO retires its reader. */
+  readonly #launches = new WeakMap<Reader, Launch>();
+
+  constructor(context: Plugin.Context, signal: AbortSignal) {
+    this.#context = context;
+    this.#signal = signal;
+  }
+
+  queued(parentID: string, taskID: string): void {
+    const read = activeTasks()?.get(taskID);
+    if (this.#signal.aborted || !isReader(read) || this.#launches.has(read)) return;
+    const task = binding(read, taskID, parentID);
+    if (task === undefined) return;
+    const launch = { parentID };
+    this.#launches.set(read, launch);
+    // The child's execution may already have started when the pending metadata arrives.
+    if (task.status === "running" && task.sessionId !== undefined)
+      void this.#notify(read, taskID, launch, task.sessionId);
+  }
+
+  async running(childID: string): Promise<void> {
+    if (this.#signal.aborted) return;
+    for (const [id, read] of activeTasks() ?? []) {
+      if (typeof id !== "string" || !isReader(read)) continue;
+      const launch = this.#launches.get(read);
+      if (launch === undefined) continue;
+      const task = binding(read, id, launch.parentID);
+      if (task?.status === "running" && task.sessionId === childID) {
+        await this.#notify(read, id, launch, childID);
+        return;
+      }
+    }
+  }
+
+  async #notify(read: Reader, taskID: string, launch: Launch, childID: string): Promise<void> {
+    const { parentID } = launch;
+    const signal = this.#signal;
+    const options = { signal };
+    try {
+      if (launch.delivery) {
+        await raceAbort(signal, launch.delivery);
+        return;
+      }
+      const [todos, child] = await raceAbort(
+        signal,
+        Promise.all([
+          sessionTodos(this.#context, parentID, options),
+          this.#context.session.get({ sessionID: childID }, options),
+        ]),
+      );
+      const task = binding(read, taskID, parentID);
+      if (
+        signal.aborted ||
+        child.parentID !== parentID ||
+        child.location.directory !== this.#context.location.directory ||
+        child.time.idle !== undefined ||
+        !isBusy(child) ||
+        activeTasks()?.get(taskID) !== read ||
+        task?.status !== "running" ||
+        task.sessionId !== childID ||
+        stoppedSince(child.location.directory, parentID, task.queuedAt.getTime())
+      )
+        return;
+      launch.delivery ??= todos.some((todo) => todo.status === TodoStatus.Pending)
+        ? this.#context.session.synthetic(
+            {
+              sessionID: parentID,
+              description: "Queued background task started",
+              text: `Previously queued task ${taskID} started in child session ${childID}. If it corresponds to an existing pending Todo, use todowrite now to mark it in_progress and preserve every other row. Do not create a Todo or wait for completion.`,
+              metadata: { source: "omsago.queued-start", taskID, childID },
+              delivery: "steer",
+              resume: true,
+            },
+            options,
+          )
+        : Promise.resolve();
+      await raceAbort(signal, launch.delivery);
+    } catch (error) {
+      if (!signal.aborted)
+        console.warn("omsago: Could not deliver a queued task start", { parentID, childID, error });
+    }
+  }
+}
