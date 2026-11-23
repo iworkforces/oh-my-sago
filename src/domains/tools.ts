@@ -14,7 +14,7 @@ import {
   nativeArguments,
 } from "./value.js";
 import { nativeAction } from "./permissions.js";
-import { NativeTool, ToolContentKind, ToolStateStatus } from "../enums.js";
+import { LegacyTool, NativeTool, ToolContentKind, ToolStateStatus } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
 
 type ToolArgs = NonNullable<Hooks["tool"]>[string]["args"];
@@ -108,7 +108,7 @@ export async function prepareTools(
           }),
         );
         await Promise.all(progress);
-        const resultMetadata = name === "skill" ? metadata({ name: args["name"] }) : {};
+        const resultMetadata = name === LegacyTool.Skill ? metadata({ name: args["name"] }) : {};
         if (typeof result === "string")
           return { output: result, content: result, metadata: resultMetadata };
         return {

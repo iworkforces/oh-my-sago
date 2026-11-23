@@ -5,6 +5,7 @@ import { createOpencodeClient } from "@opencode-ai/sdk";
 import { createOpencodeClient as createSkillClient } from "@opencode-ai/sdk/v2";
 import { z } from "zod";
 import type { LegacyObserver } from "../domains/tools.js";
+import { LegacyTool } from "../enums.js";
 import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
 import { type ToastEmitter, toast } from "../toast.js";
 import { currentProject, discoveryRoute } from "./discovery.js";
@@ -351,7 +352,7 @@ export function createClientBridge(
       );
     },
     toolCall(sessionID, tool, args, since) {
-      const skill = tool === "skill" ? skillCall.safeParse(args) : undefined;
+      const skill = tool === LegacyTool.Skill ? skillCall.safeParse(args) : undefined;
       if (skill?.success === true)
         observed.command(sessionID, skill.data.name.replace(/^\//, ""), since);
     },

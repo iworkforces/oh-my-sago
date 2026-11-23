@@ -421,9 +421,22 @@ export const LegacyEventType: {
 export type LegacyEventType = (typeof LegacyEventType)[keyof typeof LegacyEventType];
 
 export const NativeTool = {
+  ReadFile: "read_file",
+  WriteFile: "write_file",
+  EditFile: "edit_file",
+  RunShell: "run_shell",
   TodoWrite: "todowrite",
 } as const;
 export type NativeTool = (typeof NativeTool)[keyof typeof NativeTool];
+
+export const LegacyTool = {
+  Read: "read",
+  Write: "write",
+  Edit: "edit",
+  Bash: "bash",
+  Skill: "skill",
+} as const;
+export type LegacyTool = (typeof LegacyTool)[keyof typeof LegacyTool];
 
 export const TodoStatus = {
   Pending: "pending",

@@ -1,6 +1,6 @@
 import type { Info } from "@opencode/plugin/promise/tool";
 import { Schema } from "effect";
-import { ErrorName } from "../enums.js";
+import { ErrorName, LegacyTool, NativeTool } from "../enums.js";
 import { z } from "zod";
 
 export class CompatibilityError extends Error {
@@ -62,10 +62,10 @@ export function inputSchema(value: Info["input"]): JsonRecord {
 }
 
 const nativeNames: Readonly<Record<string, string>> = {
-  read_file: "read",
-  write_file: "write",
-  edit_file: "edit",
-  run_shell: "bash",
+  [NativeTool.ReadFile]: LegacyTool.Read,
+  [NativeTool.WriteFile]: LegacyTool.Write,
+  [NativeTool.EditFile]: LegacyTool.Edit,
+  [NativeTool.RunShell]: LegacyTool.Bash,
 };
 
 const legacyNames: ReadonlyMap<string, string> = new Map(
@@ -80,9 +80,15 @@ export function nativeName(name: string): string {
   return legacyNames.get(name) ?? name;
 }
 
+const fileTools: ReadonlySet<string> = new Set([
+  LegacyTool.Read,
+  LegacyTool.Write,
+  LegacyTool.Edit,
+]);
+
 export function legacyArguments(name: string, input: unknown): unknown {
   const alias = legacyName(name);
-  if (!["read", "write", "edit"].includes(alias)) return input;
+  if (!fileTools.has(alias)) return input;
   const args = z.record(z.string(), z.unknown()).parse(input);
   const { path, ...rest } = args;
   return { ...rest, ...(path === undefined ? {} : { filePath: path }) };
@@ -90,7 +96,7 @@ export function legacyArguments(name: string, input: unknown): unknown {
 
 export function nativeArguments(name: string, input: unknown): unknown {
   const alias = legacyName(name);
-  if (!["read", "write", "edit"].includes(alias)) return input;
+  if (!fileTools.has(alias)) return input;
   const args = z.record(z.string(), z.unknown()).parse(input);
   const { filePath, ...rest } = args;
   return { ...rest, ...(filePath === undefined ? {} : { path: filePath }) };
