@@ -1,0 +1,234 @@
+import type { SessionInfo, SessionMessageInfo, SessionStructuredError } from "@opencode/client";
+import type {
+  AssistantMessage,
+  Part,
+  SessionMessagesResponse,
+  UserMessage,
+} from "@opencode-ai/sdk";
+import {
+  AssistantContentKind,
+  ErrorName,
+  MessageRole,
+  PartKind,
+  PromptFileSourceKind,
+  RecordType,
+  SessionOutcome,
+  ToolStateStatus,
+} from "../enums.js";
+import { assertNever } from "./errors.js";
+import { legacyToolState } from "./tool-parts.js";
+import { legacyFileSource, legacyMention } from "../prompt-mentions.js";
+import { restoreMarkers } from "../session/markers.js";
+
+export function legacyError(error: SessionStructuredError): NonNullable<AssistantMessage["error"]> {
+  if (
+    error.type.toLowerCase().includes("interrupt") ||
+    error.type.toLowerCase().includes("abort")
+  ) {
+    return { name: ErrorName.Aborted, data: { message: error.message } };
+  }
+  return {
+    name: ErrorName.Api,
+    data: {
+      message: error.message,
+      isRetryable: error.retryAfterMs !== undefined,
+      ...(error.status === undefined ? {} : { statusCode: error.status }),
+      ...(error.response === undefined ? {} : { responseBody: error.response.body }),
+    },
+  };
+}
+
+type NativeRecord<Type extends SessionMessageInfo["type"]> = Extract<
+  SessionMessageInfo,
+  { readonly type: Type }
+>;
+
+type UserProjection = {
+  readonly kind: typeof RecordType.User;
+  readonly record: NativeRecord<
+    | typeof RecordType.User
+    | typeof RecordType.Synthetic
+    | typeof RecordType.System
+    | typeof RecordType.Skill
+  >;
+  readonly agent: string;
+  readonly model: SessionInfo["model"];
+};
+
+type AssistantProjection = {
+  readonly kind: typeof RecordType.Assistant;
+  readonly record: NativeRecord<typeof RecordType.Assistant>;
+  readonly parentID: string;
+  readonly idle?: NativeRecord<typeof RecordType.Idle>;
+};
+
+type IdleProjection = {
+  readonly kind: typeof RecordType.Idle;
+  readonly record: NativeRecord<typeof RecordType.Idle>;
+  readonly parentID: string;
+  readonly agent: string;
+  readonly model: SessionInfo["model"];
+};
+
+export type ProjectedAssistant = AssistantProjection | IdleProjection;
+export type ProjectedMessage = UserProjection | ProjectedAssistant;
+export type LegacyAssistant = { readonly info: AssistantMessage; readonly parts: Part[] };
+export type LegacyMessage = SessionMessagesResponse[number];
+
+export function userInfo(session: SessionInfo, entry: UserProjection): UserMessage {
+  const { record, agent, model } = entry;
+  return {
+    id: record.id,
+    sessionID: session.id,
+    time: { created: record.time.created },
+    role: MessageRole.User,
+    agent,
+    model: { providerID: model?.providerID ?? "", modelID: model?.id ?? "" },
+  };
+}
+
+export function messageEntry(session: SessionInfo, entry: ProjectedMessage): LegacyMessage {
+  if (entry.kind !== RecordType.User) return assistantEntry(session, entry);
+  const { record } = entry;
+  const info = userInfo(session, entry);
+  const partBase = { id: `${record.id}:text`, sessionID: session.id, messageID: record.id };
+  const parts: Part[] = [];
+  if (record.type === RecordType.User) {
+    const shown = restoreMarkers(record.text, record.metadata);
+    parts.push({ ...partBase, type: PartKind.Text, text: shown.text });
+    parts.push(
+      ...(record.files ?? []).map((file, index): Part => {
+        const uri = file.source.type === PromptFileSourceKind.Uri ? file.source.uri : undefined;
+        const source = legacyFileSource(uri, shown.mention(file.mention));
+        return {
+          ...partBase,
+          id: `${record.id}:file:${index}`,
+          type: PartKind.File,
+          mime: file.mime,
+          url: uri ?? `data:${file.mime};base64,${file.data}`,
+          ...(file.name === undefined ? {} : { filename: file.name }),
+          ...(source === undefined ? {} : { source }),
+        };
+      }),
+    );
+    parts.push(
+      ...(record.agents ?? []).map((attachment, index): Part => {
+        const mention = shown.mention(attachment.mention);
+        return {
+          ...partBase,
+          id: `${record.id}:agent:${index}`,
+          type: PartKind.Agent,
+          name: attachment.name,
+          ...(mention === undefined ? {} : { source: legacyMention(mention) }),
+        };
+      }),
+    );
+  } else {
+    parts.push({ ...partBase, type: PartKind.Text, text: record.text, synthetic: true });
+  }
+  return { info, parts };
+}
+
+function emptyTokens(): AssistantMessage["tokens"] {
+  return { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+}
+
+function idleError(
+  record: NativeRecord<typeof RecordType.Idle>,
+): NonNullable<AssistantMessage["error"]> {
+  return record.error === undefined
+    ? {
+        name: record.outcome === SessionOutcome.Interrupted ? ErrorName.Aborted : ErrorName.Unknown,
+        data: { message: `Session ${record.outcome}` },
+      }
+    : legacyError(record.error);
+}
+
+export function assistantEntry(session: SessionInfo, entry: ProjectedAssistant): LegacyAssistant {
+  const { parentID } = entry;
+  const base = { id: entry.record.id, sessionID: session.id };
+  const path = { cwd: session.location.directory, root: session.location.directory };
+  switch (entry.kind) {
+    case RecordType.Idle: {
+      const { record } = entry;
+      return {
+        info: {
+          ...base,
+          time: { created: record.time.created, completed: record.time.created },
+          role: MessageRole.Assistant,
+          parentID,
+          mode: entry.agent,
+          modelID: entry.model?.id ?? "",
+          providerID: entry.model?.providerID ?? "",
+          path,
+          cost: 0,
+          tokens: emptyTokens(),
+          error: idleError(record),
+        },
+        parts: [],
+      };
+    }
+    case RecordType.Assistant: {
+      const { record, idle } = entry;
+      const info: AssistantMessage = {
+        ...base,
+        time: { ...record.time },
+        role: MessageRole.Assistant,
+        parentID,
+        providerID: record.model.providerID,
+        modelID: record.model.id,
+        mode: record.agent,
+        path,
+        cost: record.cost ?? 0,
+        tokens: record.tokens ?? emptyTokens(),
+        ...(record.error === undefined ? {} : { error: legacyError(record.error) }),
+        ...(record.finish === undefined ? {} : { finish: record.finish }),
+      };
+      const parts = record.content.map((content, index): Part => {
+        const identity = {
+          id: `${record.id}:${index}`,
+          sessionID: session.id,
+          messageID: record.id,
+        };
+        switch (content.type) {
+          case AssistantContentKind.Text:
+            return { ...identity, type: PartKind.Text, text: content.text };
+          case AssistantContentKind.Reasoning:
+            return {
+              ...identity,
+              type: PartKind.Reasoning,
+              text: content.text,
+              time: {
+                start: content.time?.created ?? record.time.created,
+                ...(content.time?.completed === undefined ? {} : { end: content.time.completed }),
+              },
+            };
+          case AssistantContentKind.Tool: {
+            const state = legacyToolState(content);
+            if (state.status === ToolStateStatus.Completed && state.attachments) {
+              state.attachments = state.attachments.map((file) => ({
+                ...file,
+                sessionID: session.id,
+                messageID: record.id,
+              }));
+            }
+            return {
+              ...identity,
+              id: `${record.id}:tool:${content.id}`,
+              type: PartKind.Tool,
+              callID: content.id,
+              tool: content.name,
+              state,
+            };
+          }
+          default:
+            return assertNever(content);
+        }
+      });
+      if (info.error === undefined && idle !== undefined) info.error = idleError(idle);
+      return { info, parts };
+    }
+    default:
+      return assertNever(entry);
+  }
+}

@@ -1,49 +1,29 @@
-import type { SessionInfo, SessionMessageInfo, SessionStructuredError } from "@opencode/client";
-import type { AssistantMessage, Message, Part, SessionMessagesResponse } from "@opencode-ai/sdk";
-import {
-  AssistantContentKind,
-  ErrorName,
-  MessageRole,
-  PartKind,
-  PromptFileSourceKind,
-  RecordType,
-  SessionOutcome,
-  ToolStateStatus,
-} from "../enums.js";
+import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
+import type { SessionMessagesResponse, UserMessage } from "@opencode-ai/sdk";
+import { RecordType, SessionOutcome } from "../enums.js";
 import { assertNever } from "./errors.js";
-import { legacyToolState } from "./tool-parts.js";
-import { legacyFileSource, legacyMention } from "../prompt-mentions.js";
-import { restoreMarkers } from "../session/markers.js";
+import {
+  assistantEntry,
+  type LegacyAssistant,
+  type LegacyMessage,
+  messageEntry,
+  type ProjectedAssistant,
+  type ProjectedMessage,
+  userInfo,
+} from "./message-entries.js";
 
-export function legacyError(error: SessionStructuredError): NonNullable<AssistantMessage["error"]> {
-  if (
-    error.type.toLowerCase().includes("interrupt") ||
-    error.type.toLowerCase().includes("abort")
-  ) {
-    return { name: ErrorName.Aborted, data: { message: error.message } };
-  }
-  return {
-    name: ErrorName.Api,
-    data: {
-      message: error.message,
-      isRetryable: error.retryAfterMs !== undefined,
-      ...(error.status === undefined ? {} : { statusCode: error.status }),
-      ...(error.response === undefined ? {} : { responseBody: error.response.body }),
-    },
-  };
-}
+export { legacyError } from "./message-entries.js";
 
-export function legacyMessages(
+function* projectedMessages(
   session: SessionInfo,
   records: readonly SessionMessageInfo[],
-): SessionMessagesResponse {
-  const result: SessionMessagesResponse = [];
+): Generator<ProjectedMessage, void> {
   let parentID = "";
   let agent = session.agent ?? "";
   let model = session.model;
+  // Ignore switches and non-message records when deciding which assistant an idle can annotate.
+  let pending: ProjectedAssistant | undefined;
   for (const record of records) {
-    const base = { id: record.id, sessionID: session.id, time: { created: record.time.created } };
-    const partBase = { id: `${record.id}:text`, sessionID: session.id, messageID: record.id };
     switch (record.type) {
       case RecordType.AgentSwitched:
         agent = record.agent;
@@ -54,162 +34,23 @@ export function legacyMessages(
       case RecordType.User:
       case RecordType.Synthetic:
       case RecordType.System:
-      case RecordType.Skill: {
-        const info: Message = {
-          ...base,
-          role: MessageRole.User,
-          agent,
-          model: { providerID: model?.providerID ?? "", modelID: model?.id ?? "" },
-        };
-        const parts: Part[] = [];
-        if (record.type === RecordType.User) {
-          const shown = restoreMarkers(record.text, record.metadata);
-          parts.push({ ...partBase, type: PartKind.Text, text: shown.text });
-          parts.push(
-            ...(record.files ?? []).map((file, index): Part => {
-              const uri =
-                file.source.type === PromptFileSourceKind.Uri ? file.source.uri : undefined;
-              const source = legacyFileSource(uri, shown.mention(file.mention));
-              return {
-                ...partBase,
-                id: `${record.id}:file:${index}`,
-                type: PartKind.File,
-                mime: file.mime,
-                url: uri ?? `data:${file.mime};base64,${file.data}`,
-                ...(file.name === undefined ? {} : { filename: file.name }),
-                ...(source === undefined ? {} : { source }),
-              };
-            }),
-          );
-          parts.push(
-            ...(record.agents ?? []).map((attachment, index): Part => {
-              const mention = shown.mention(attachment.mention);
-              return {
-                ...partBase,
-                id: `${record.id}:agent:${index}`,
-                type: PartKind.Agent,
-                name: attachment.name,
-                ...(mention === undefined ? {} : { source: legacyMention(mention) }),
-              };
-            }),
-          );
-        } else {
-          parts.push({ ...partBase, type: PartKind.Text, text: record.text, synthetic: true });
-        }
-        result.push({ info, parts });
+      case RecordType.Skill:
+        if (pending !== undefined) yield pending;
+        pending = undefined;
+        yield { kind: RecordType.User, record, agent, model };
         parentID = record.id;
         break;
-      }
-      case RecordType.Assistant: {
-        const info: AssistantMessage = {
-          ...base,
-          role: MessageRole.Assistant,
-          parentID,
-          time: { ...record.time },
-          providerID: record.model.providerID,
-          modelID: record.model.id,
-          mode: record.agent,
-          path: { cwd: session.location.directory, root: session.location.directory },
-          cost: record.cost ?? 0,
-          tokens: record.tokens ?? {
-            input: 0,
-            output: 0,
-            reasoning: 0,
-            cache: { read: 0, write: 0 },
-          },
-          ...(record.error === undefined ? {} : { error: legacyError(record.error) }),
-          ...(record.finish === undefined ? {} : { finish: record.finish }),
-        };
-        const parts = record.content.map((content, index): Part => {
-          const identity = { ...partBase, id: `${record.id}:${index}` };
-          switch (content.type) {
-            case AssistantContentKind.Text:
-              return { ...identity, type: PartKind.Text, text: content.text };
-            case AssistantContentKind.Reasoning:
-              return {
-                ...identity,
-                type: PartKind.Reasoning,
-                text: content.text,
-                time: {
-                  start: content.time?.created ?? record.time.created,
-                  ...(content.time?.completed === undefined ? {} : { end: content.time.completed }),
-                },
-              };
-            case AssistantContentKind.Tool: {
-              const state = legacyToolState(content);
-              if (state.status === ToolStateStatus.Completed && state.attachments) {
-                state.attachments = state.attachments.map((file) => ({
-                  ...file,
-                  sessionID: session.id,
-                  messageID: record.id,
-                }));
-              }
-              return {
-                ...identity,
-                id: `${record.id}:tool:${content.id}`,
-                type: PartKind.Tool,
-                callID: content.id,
-                tool: content.name,
-                state,
-              };
-            }
-            default:
-              return assertNever(content);
-          }
-        });
-        result.push({ info, parts });
+      case RecordType.Assistant:
+        if (pending !== undefined) yield pending;
+        pending = { kind: RecordType.Assistant, record, parentID };
         break;
-      }
-      case RecordType.Idle: {
-        const last = result.at(-1);
-        if (
-          record.outcome !== SessionOutcome.Succeeded &&
-          last?.info.role !== MessageRole.Assistant
-        ) {
-          result.push({
-            info: {
-              ...base,
-              role: MessageRole.Assistant,
-              parentID,
-              mode: agent,
-              modelID: model?.id ?? "",
-              providerID: model?.providerID ?? "",
-              time: { created: record.time.created, completed: record.time.created },
-              path: { cwd: session.location.directory, root: session.location.directory },
-              cost: 0,
-              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-              error:
-                record.error === undefined
-                  ? {
-                      name:
-                        record.outcome === SessionOutcome.Interrupted
-                          ? ErrorName.Aborted
-                          : ErrorName.Unknown,
-                      data: { message: `Session ${record.outcome}` },
-                    }
-                  : legacyError(record.error),
-            },
-            parts: [],
-          });
-        }
-        if (
-          last?.info.role === MessageRole.Assistant &&
-          record.outcome !== SessionOutcome.Succeeded &&
-          last.info.error === undefined
-        ) {
-          last.info.error =
-            record.error === undefined
-              ? {
-                  name:
-                    record.outcome === SessionOutcome.Interrupted
-                      ? ErrorName.Aborted
-                      : ErrorName.Unknown,
-                  data: { message: `Session ${record.outcome}` },
-                }
-              : legacyError(record.error);
-        }
+      case RecordType.Idle:
+        if (record.outcome === SessionOutcome.Succeeded) break;
+        if (pending === undefined)
+          pending = { kind: RecordType.Idle, record, parentID, agent, model };
+        else if (pending.kind === RecordType.Assistant && pending.idle === undefined)
+          pending = { ...pending, idle: record };
         break;
-      }
       case RecordType.LocationSwitched:
       case RecordType.Shell:
       case RecordType.Compaction:
@@ -218,5 +59,64 @@ export function legacyMessages(
         assertNever(record);
     }
   }
-  return result;
+  if (pending !== undefined) yield pending;
+}
+
+export function legacyMessages(
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[],
+  limit?: number,
+): SessionMessagesResponse {
+  if (limit === 0) return [];
+  const entries = projectedMessages(session, records);
+  const materialize = (entry: ProjectedMessage) => messageEntry(session, entry);
+  if (limit === undefined || limit >= records.length) return Array.from(entries, materialize);
+
+  // Grow with the history, not the requested limit; rotate only if a slot was overwritten.
+  const tail: ProjectedMessage[] = [];
+  let next = 0;
+  for (const entry of entries) {
+    if (tail.length < limit) tail.push(entry);
+    else {
+      tail[next] = entry;
+      next = (next + 1) % limit;
+    }
+  }
+  return (next === 0 ? tail : tail.slice(next).concat(tail.slice(0, next))).map(materialize);
+}
+
+export function legacyMessage(
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[],
+  id: string,
+): LegacyMessage | undefined {
+  for (const entry of projectedMessages(session, records)) {
+    if (entry.record.id === id) return messageEntry(session, entry);
+  }
+  return undefined;
+}
+
+export function legacyReply(
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[],
+  admissionID: string,
+): LegacyAssistant | undefined {
+  let admitted = false;
+  let reply: ProjectedAssistant | undefined;
+  for (const entry of projectedMessages(session, records)) {
+    if (!admitted) admitted = entry.record.id === admissionID;
+    else if (entry.kind !== RecordType.User) reply = entry;
+  }
+  return reply === undefined ? undefined : assistantEntry(session, reply);
+}
+
+export function latestUserInfo(
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[],
+): UserMessage | undefined {
+  let latest: Extract<ProjectedMessage, { readonly kind: typeof RecordType.User }> | undefined;
+  for (const entry of projectedMessages(session, records)) {
+    if (entry.kind === RecordType.User) latest = entry;
+  }
+  return latest === undefined ? undefined : userInfo(session, latest);
 }
