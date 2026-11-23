@@ -6,7 +6,7 @@ import type {
 } from "@opencode/client";
 import type { SessionIdle } from "@opencode/plugin/promise/session";
 import type { Session, SessionStatus } from "@opencode-ai/sdk";
-import { RecordType, SessionStatusKind } from "../enums.js";
+import { BackgroundWorkKind, RecordType, SessionStatusKind } from "../enums.js";
 import { LegacyQuery } from "./http.js";
 import {
   concerns,
@@ -99,16 +99,29 @@ export class SessionRetries {
  * which holds such a session's idle back, and its status route, which keeps reporting it busy.
  */
 export class BackgroundWaits {
-  readonly #waiting = new Set<string>();
+  readonly #waiting = new Map<string, readonly BackgroundWorkKind[]>();
 
-  /** Records the work OpenCode listed as the session went idle; only its own work wakes it. */
+  /**
+   * Records the work OpenCode listed as the session went idle; only its own work wakes it, even a
+   * kind this bridge cannot name.
+   */
   record(idle: SessionIdle): void {
-    if (idle.background.some((work) => work.sessionID === idle.sessionID))
-      this.#waiting.add(idle.sessionID);
-    else this.#waiting.delete(idle.sessionID);
+    const owned = new Set(
+      idle.background.flatMap((work) => (work.sessionID === idle.sessionID ? [work.kind] : [])),
+    );
+    if (owned.size === 0) this.#waiting.delete(idle.sessionID);
+    else
+      this.#waiting.set(
+        idle.sessionID,
+        Object.values(BackgroundWorkKind).filter((kind) => owned.has(kind)),
+      );
   }
   has(sessionID: string): boolean {
     return this.#waiting.has(sessionID);
+  }
+  /** The kinds of its own work a waiting session waits for, in a fixed order. */
+  work(sessionID: string): readonly BackgroundWorkKind[] | undefined {
+    return this.#waiting.get(sessionID);
   }
   delete(sessionID: string): void {
     this.#waiting.delete(sessionID);
