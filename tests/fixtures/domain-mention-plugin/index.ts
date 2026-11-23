@@ -6,7 +6,8 @@ import { createClientBridge } from "../../../src/client/index.js";
 import { registerDomains } from "../../../src/domains/index.js";
 import { registerSessions } from "../../../src/session/index.js";
 import { toastRpc } from "../../../src/toast.js";
-import { commandCases, commandConfig, marker, sdkCases } from "../mention-cases.js";
+import { marker, sdkCases } from "../mention-cases.js";
+import { commandCases, commandConfig } from "../mention-command-cases.js";
 import { mentionObservations, reply } from "../mention-observations.js";
 import { answer, scriptedProvider, testModel } from "../scripted-provider.js";
 
