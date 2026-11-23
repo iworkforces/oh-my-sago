@@ -5,6 +5,7 @@ import { toastRpc } from "../../../src/toast.js";
 import { scriptedProvider } from "../scripted-provider.js";
 import { verifyClient } from "./contracts.js";
 import { clientModel, clientVariants } from "./model.js";
+import { verifyRetryRecovery } from "./retry-recovery.js";
 import {
   verifyLifecycle,
   verifyLocationScope,
@@ -109,6 +110,7 @@ export default Plugin.define({
               const stop = await verifyStop(context, bridge);
               const lifecycle = await verifyLifecycle(context, bridge, model);
               const locationScope = await verifyLocationScope(context, bridge);
+              const retryRecovery = await verifyRetryRecovery(context, model);
               const subagents = await verifySubagents(context, model);
               await report(event.sessionID, {
                 ...result,
@@ -118,6 +120,7 @@ export default Plugin.define({
                 ...stop,
                 ...lifecycle,
                 locationScope,
+                retryRecovery,
                 subagents,
                 systemMetadata: probe.verify(),
               });

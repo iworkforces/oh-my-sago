@@ -20,10 +20,13 @@ import { QueuedStarts } from "./queued-starts.js";
 import {
   type BackgroundWaits,
   type IdleHolds,
+  type RetryStatus,
   type SessionRetries,
+  currentRetry,
   isBusy,
   legacySession,
   listSessions,
+  retryStatus,
 } from "./sessions.js";
 import { abortedBy, raceAbort } from "./signal.js";
 import type { ClientSessionState } from "./state.js";
@@ -77,6 +80,16 @@ const settles: ReadonlySet<NativeEvent["type"]> = new Set([
   SessionEventType.ExecutionSucceeded,
   SessionEventType.ExecutionFailed,
   SessionEventType.ExecutionInterrupted,
+]);
+
+/** Queued live changes take precedence over retry state read during catch-up. */
+const retryTransitions: ReadonlySet<NativeEvent["type"]> = new Set([
+  ...settles,
+  SessionEventType.ExecutionStarted,
+  SessionEventType.StepStarted,
+  SessionEventType.RetryScheduled,
+  SessionEventType.Moved,
+  SessionEventType.Deleted,
 ]);
 
 /** High-frequency events whose only effect is a fresh message diff; back-to-back ones collapse. */
@@ -199,9 +212,11 @@ export function clientEvents(
   /** Stops serving a session that belongs to another location, forgetting it if it moved away. */
   const disown = (sessionID: string): void => {
     if (sessions.has(sessionID)) forget(sessionID);
+    else retries.clear(sessionID);
     foreign.add(sessionID);
   };
   const halt = async (): Promise<void> => {
+    retries.stop();
     controller.abort();
     if (running === undefined) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -243,10 +258,10 @@ export function clientEvents(
       };
       const status = (
         sessionID: string,
-        type: typeof SessionStatusKind.Busy | typeof SessionStatusKind.Idle,
+        value: typeof SessionStatusKind.Busy | typeof SessionStatusKind.Idle | RetryStatus,
       ): LegacyEvent => ({
         type: LegacyEventType.SessionStatus,
-        properties: { sessionID, status: { type } },
+        properties: { sessionID, status: typeof value === "string" ? { type: value } : value },
       });
       const emitMessages = async (
         session: SessionInfo,
@@ -284,10 +299,13 @@ export function clientEvents(
       };
 
       const queue: Queued[] = [];
+      const queuedRetryTransitions = new Map<string, NativeEvent>();
       let wake: (() => void) | undefined;
       let current: Connection | undefined;
       let failures = 0;
       const enqueue = (item: Queued): void => {
+        if (typeof item === "object" && "type" in item && retryTransitions.has(item.type))
+          queuedRetryTransitions.set(item.data.sessionID, item);
         const last = queue.at(-1);
         if (
           typeof item === "object" &&
@@ -310,6 +328,11 @@ export function clientEvents(
        * for that diff unless a later lifecycle event, from any session, forces them out first.
        */
       const deliver = async (events: readonly NativeEvent[]): Promise<void> => {
+        for (const event of events) {
+          const { sessionID } = event.data;
+          if (queuedRetryTransitions.get(sessionID) === event)
+            queuedRetryTransitions.delete(sessionID);
+        }
         const snapshots = new Map<
           string,
           { session: SessionInfo; records: SessionMessageInfo[]; diffed: boolean }
@@ -328,8 +351,6 @@ export function clientEvents(
               !group.some((event) => event.type === SessionEventType.Moved)
             )
               return;
-            const settling = group.some((event) => settles.has(event.type));
-            if (settling) retries.clear(sessionID);
             try {
               const session = await raceAbort(signal, context.session.get({ sessionID }, options));
               if (!owns(session)) {
@@ -350,8 +371,10 @@ export function clientEvents(
                 types: group.map((event) => event.type),
                 error,
               });
-              // The `settled` record still lags, so a resync re-announces the missed idle.
-              if (settling && current !== undefined) enqueue({ connection: current });
+              if (group.some((event) => settles.has(event.type))) retries.clear(sessionID);
+              // Lifecycle events skipped here still need an authoritative catch-up.
+              if (current !== undefined && group.some((event) => retryTransitions.has(event.type)))
+                enqueue({ connection: current });
             }
           }),
         );
@@ -426,6 +449,7 @@ export function clientEvents(
                 });
                 break;
               case SessionEventType.ExecutionStarted:
+                retries.clear(sessionID);
                 resynced.delete(sessionID);
                 await now(sessionID, status(sessionID, SessionStatusKind.Busy));
                 break;
@@ -448,24 +472,25 @@ export function clientEvents(
                 break;
               case SessionEventType.ExecutionSucceeded:
                 if (!waits.has(sessionID)) await settle();
+                else retries.clear(sessionID);
                 break;
               case SessionEventType.RetryScheduled: {
-                const retry = {
-                  type: SessionStatusKind.Retry,
-                  attempt: event.data.attempt,
-                  message: event.data.error.message,
-                  next: event.data.at,
-                };
-                retries.set(sessionID, retry);
-                await now(sessionID, {
-                  type: LegacyEventType.SessionStatus,
-                  properties: { sessionID, status: retry },
-                });
+                const retry = retryStatus(event.data);
+                if (
+                  retries.set(sessionID, retry) &&
+                  holds.status(session, retry).type === SessionStatusKind.Retry
+                )
+                  await now(sessionID, status(sessionID, retry));
                 break;
               }
               case SessionEventType.StepStarted: {
                 const retried = retries.clear(sessionID);
-                if (holds.ranOn(sessionID) || retried)
+                if (
+                  holds.ranOn(sessionID) ||
+                  (retried &&
+                    holds.status(session, { type: SessionStatusKind.Busy }).type ===
+                      SessionStatusKind.Busy)
+                )
                   await now(sessionID, status(sessionID, SessionStatusKind.Busy));
                 break;
               }
@@ -535,30 +560,47 @@ export function clientEvents(
       /** Announces what changed in a session while no stream was delivering its events. */
       const catchUp = async (session: SessionInfo): Promise<void> => {
         const known = sessions.get(session.id)?.session;
+        const busy = isBusy(session);
         const idle = session.time.idle;
         const finished =
-          !isBusy(session) &&
-          idle !== undefined &&
-          idle !== settled.get(session.id) &&
-          !waits.has(session.id);
-        if (!isBusy(session)) retries.clear(session.id);
-        const activeChild =
-          session.parentID !== undefined && (isBusy(session) || waits.has(session.id));
-        if (!activeChild && !finished && JSON.stringify(known) === JSON.stringify(session)) return;
+          !busy && idle !== undefined && idle !== settled.get(session.id) && !waits.has(session.id);
+        if (!busy && !queuedRetryTransitions.has(session.id)) retries.clear(session.id);
+        const waitingChild = session.parentID !== undefined && waits.has(session.id);
+        if (
+          !busy &&
+          !waitingChild &&
+          !finished &&
+          JSON.stringify(known) === JSON.stringify(session)
+        )
+          return;
         const records = await raceAbort(
           signal,
           context.session.context({ sessionID: session.id }, options),
         );
+        signal.throwIfAborted();
+        const retryChanged =
+          busy &&
+          !queuedRetryTransitions.has(session.id) &&
+          retries.set(session.id, currentRetry(session, records));
         sessions.set(session.id, subagentSnapshot(session, records));
         const info = legacySession(session, context.app.version);
         if (known === undefined)
           await emit(session.id, { type: LegacyEventType.SessionCreated, properties: { info } });
         else if (JSON.stringify(legacySession(known, context.app.version)) !== JSON.stringify(info))
           await emit(session.id, { type: LegacyEventType.SessionUpdated, properties: { info } });
-        if (isBusy(session) && (known === undefined || !isBusy(known)))
-          await emit(session.id, status(session.id, SessionStatusKind.Busy));
+        if (busy && (retryChanged || known === undefined || !isBusy(known))) {
+          const observed = holds.status(session, retries.status(session));
+          if (observed.type !== SessionStatusKind.Idle)
+            await emit(
+              session.id,
+              status(
+                session.id,
+                observed.type === SessionStatusKind.Busy ? observed.type : observed,
+              ),
+            );
+        }
         await emitMessages(session, records);
-        holds.observed(session.id, isBusy(session), session.time.idle);
+        holds.observed(session.id, busy, idle);
         if (!finished) return;
         settled.set(session.id, idle);
         resynced.set(session.id, idle);
@@ -608,8 +650,8 @@ export function clientEvents(
         if (!announce) {
           await Promise.all(
             Array.from(fresh.values(), async (session) => {
-              let records: readonly SessionMessageInfo[] = [];
-              if (session.parentID !== undefined && isBusy(session)) {
+              let records: readonly SessionMessageInfo[] | undefined;
+              if (isBusy(session)) {
                 try {
                   records = await raceAbort(
                     signal,
@@ -618,12 +660,15 @@ export function clientEvents(
                 } catch (error) {
                   if (stopped(error)) throw error;
                   if (error instanceof Error && error.name === ErrorName.SessionNotFound) return;
-                  console.warn("Client bridge could not seed a child's resolved model", {
+                  console.warn("Client bridge could not seed an active session's context", {
                     sessionID: session.id,
                     error,
                   });
                 }
               }
+              signal.throwIfAborted();
+              if (records !== undefined && !queuedRetryTransitions.has(session.id))
+                retries.set(session.id, currentRetry(session, records));
               sessions.set(session.id, subagentSnapshot(session, records));
               settled.set(session.id, session.time.idle);
             }),
