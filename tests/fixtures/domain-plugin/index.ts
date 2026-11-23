@@ -288,13 +288,17 @@ export default Plugin.define({
         bridge_global: "sometimes",
         bridge_shape: 42,
         bridge_mixed: { "allowed/*": PermissionEffect.Allow, "odd/*": "maybe" },
+        experimental_image_generate: PermissionEffect.Deny,
       },
       default_agent: seededAgents.Permission,
       agent: {
         [DomainFixtureAgent.Main]: {
           prompt: "Fixture instructions",
           model: "omsago-test/scripted",
-          permission: { edit: PermissionEffect.Deny },
+          permission: {
+            edit: PermissionEffect.Deny,
+            experimental_video_generate: { "clips/*": PermissionEffect.Ask },
+          },
         },
         [seededAgents.Control]: { variant: ReasoningEffort.High },
         [DomainFixtureAgent.ExplicitVariant]: {

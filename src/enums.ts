@@ -307,6 +307,8 @@ export const NativeAction = {
   Edit: "edit",
   Shell: "shell",
   Subagent: "subagent",
+  GenerateImage: "generate_image",
+  GenerateVideo: "generate_video",
 } as const;
 export type NativeAction = (typeof NativeAction)[keyof typeof NativeAction];
 
@@ -316,6 +318,8 @@ export const LegacyAction = {
   ApplyPatch: "apply_patch",
   Task: "task",
   Bash: "bash",
+  ExperimentalImageGenerate: "experimental_image_generate",
+  ExperimentalVideoGenerate: "experimental_video_generate",
 } as const;
 export type LegacyAction = (typeof LegacyAction)[keyof typeof LegacyAction];
 

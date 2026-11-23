@@ -87,6 +87,21 @@ for (const rule of [
     JSON.stringify({ rule, permissions: agent.permissions }),
   );
 
+// Legacy media permissions use native action names without changing their scope or precedence.
+const mediaActions = new Set([
+  "experimental_image_generate",
+  "experimental_video_generate",
+  "generate_image",
+  "generate_video",
+]);
+assert.deepEqual(
+  agent.permissions.filter((rule) => mediaActions.has(rule.action)),
+  [
+    { action: "generate_image", resource: "*", effect: PermissionEffect.Deny },
+    { action: "generate_video", resource: "clips/*", effect: PermissionEffect.Ask },
+  ],
+);
+
 // A legacy `tools` toggle set to false denies that tool; an enabled toggle adds no rule.
 assert.ok(
   agent.permissions.some(
