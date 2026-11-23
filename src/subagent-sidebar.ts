@@ -2,10 +2,10 @@ import type { ClientError } from "@opencode/client";
 import type { Rpc } from "@opencode/plugin";
 import type { Plugin } from "@opencode/plugin/tui";
 import type { SlotMap } from "@opencode/plugin/tui/context";
-import type { BaseRenderable, RGBA } from "@opentui/core";
+import type { BaseRenderable } from "@opentui/core";
 import { createElement, type JSX, spread } from "@opentui/solid";
 import { type Accessor, createEffect, createSignal, Index, on, onCleanup } from "solid-js";
-import { DefaultModelVariant, RpcErrorKind, SubagentStatus } from "./enums.js";
+import { BackgroundWorkKind, DefaultModelVariant, RpcErrorKind, SubagentStatus } from "./enums.js";
 import { type Subagent, subagentsRpc } from "./subagents.js";
 
 type Theme = Plugin.Context["theme"];
@@ -19,7 +19,7 @@ const refreshMs = 1000;
 const statuses: {
   readonly [Status in SubagentStatus]: {
     readonly label: string;
-    readonly ink: (theme: Theme) => RGBA;
+    readonly ink: (theme: Theme) => Theme["text"]["base"];
   };
 } = {
   [SubagentStatus.Running]: { label: "Running", ink: (theme) => theme.text.feedback.warning.base },
@@ -60,6 +60,24 @@ const retryDetail = ({ attempt, next }: NonNullable<Subagent["retry"]>): string 
   return `Attempt ${attempt} at ${time}`;
 };
 
+const workLabels: { readonly [Kind in BackgroundWorkKind]: string } = {
+  [BackgroundWorkKind.Shell]: "shell",
+  [BackgroundWorkKind.CodeMode]: "Code Mode",
+  [BackgroundWorkKind.Subagent]: "subagent",
+  [BackgroundWorkKind.Image]: "image generation",
+  [BackgroundWorkKind.Video]: "video generation",
+};
+
+// An older server sends neither detail, and its rows keep the bare status.
+const details: { readonly [Status in SubagentStatus]: (row: Subagent) => string | undefined } = {
+  [SubagentStatus.Running]: () => undefined,
+  [SubagentStatus.Retrying]: ({ retry }) => (retry === undefined ? undefined : retryDetail(retry)),
+  [SubagentStatus.Waiting]: ({ work }) =>
+    work === undefined || work.length === 0
+      ? undefined
+      : `For ${work.map((kind) => workLabels[kind]).join(", ")}`,
+};
+
 const sameRows = (a: readonly Subagent[], b: readonly Subagent[]): boolean =>
   a.length === b.length &&
   a.every((row, index) => {
@@ -71,6 +89,7 @@ const sameRows = (a: readonly Subagent[], b: readonly Subagent[]): boolean =>
       row.status === other.status &&
       row.retry?.attempt === other.retry?.attempt &&
       row.retry?.next === other.retry?.next &&
+      row.work?.join() === other.work?.join() &&
       row.model?.providerID === other.model?.providerID &&
       row.model?.id === other.model?.id &&
       row.model?.variant === other.model?.variant
@@ -121,19 +140,18 @@ function subagentRow(theme: Theme, row: Accessor<Subagent>): BaseRenderable {
           }),
         ],
       }),
-      // The pending attempt explains the status, so it takes the status ink, not the model's.
+      // The detail explains the status, so it takes the status ink, not the model's.
       element("text", {
         minWidth: 0,
         wrapMode: "word",
         get visible() {
-          return row().retry !== undefined;
+          return details[row().status](row()) !== undefined;
         },
         get fg() {
           return statuses[row().status].ink(theme);
         },
         get children() {
-          const retry = row().retry;
-          return retry === undefined ? "" : retryDetail(retry);
+          return details[row().status](row()) ?? "";
         },
       }),
       element("text", {

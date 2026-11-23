@@ -319,6 +319,13 @@ const retrying = (retry?: Subagent["retry"]): Subagent => ({
   ...(retry === undefined ? {} : { retry }),
 });
 
+const waiting = (work?: Subagent["work"]): Subagent => ({
+  id: "ses_child",
+  title: "Media child",
+  status: SubagentStatus.Waiting,
+  ...(work === undefined ? {} : { work }),
+});
+
 async function mountSidebar() {
   const peer = subagentPeer();
   const [sessionID, navigate] = createSignal("ses_open");
@@ -513,6 +520,32 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       host.watch.next().resolve({ cursor: "legacy", rows: [retrying()] });
 
       expect(await host.frame()).toMatch(/Retrying Stalled child *\nModel pending/);
+    });
+
+    test("names the work a waiting child owns, redrawing when only the kinds change", async () => {
+      using host = await mountSidebar();
+      host.watch.next().resolve({ cursor: "shell", rows: [waiting(["shell"])] });
+      expect(await host.frame()).toMatch(/Waiting {2}Media child *\nFor shell *\nModel pending/);
+
+      host.watch.next().resolve({ cursor: "video", rows: [waiting(["video"])] });
+      const video = await host.frame();
+      expect(video).toMatch(/Waiting {2}Media child *\nFor video generation *\nModel pending/);
+      expect(video).not.toContain("shell");
+
+      host.watch.next().resolve({ cursor: "both", rows: [waiting(["shell", "video"])] });
+      expect(await host.frame()).toContain("For shell, video generation");
+    });
+
+    test("shows a plain Waiting row from an older server that only lists", async () => {
+      using host = await mountSidebar();
+      host.watch.next().reject({
+        type: "rpc.method_not_found",
+        message: "Unknown RPC method: omsago.subagents.watch",
+      });
+      await Promise.resolve();
+      host.list.next().resolve([waiting()]);
+
+      expect(await host.frame()).toMatch(/Waiting {2}Media child *\nModel pending/);
     });
   });
 }
