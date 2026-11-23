@@ -50,6 +50,7 @@ export interface ClientModel {
   hold(): Hold;
   /** The retry delay the fixture's retry hook schedules for a session. */
   retryDelay(sessionID: string): number;
+  delayRetries(sessionID: string, delay: number): void;
   /** Makes the session's provider retries wait long enough to stay pending until interrupted. */
   stallRetries(sessionID: string): void;
   readonly variants: readonly VariantRequest[];
@@ -75,7 +76,8 @@ export function clientModel(): ClientModel {
   const waiting: PromiseWithResolvers<void>[] = [];
   const variants: VariantRequest[] = [];
   const overrides: OverrideRequest[] = [];
-  const stalled = new Set<string>();
+  const retryDelays = new Map<string, number>();
+  let reconnectRetries = 0;
   let pendingHold: { readonly entered: () => void; readonly release: Promise<void> } | undefined;
   let retries = 0;
   let verdicts = 0;
@@ -141,6 +143,8 @@ export function clientModel(): ClientModel {
     }
     if (latest.includes("CLIENT_FAIL_ONCE")) throw new ScriptFailure(false);
     if (text.includes("CLIENT_STALLED_RETRY")) throw new ScriptFailure(true);
+    if (latest.includes("CLIENT_RECONNECT_RETRY") && reconnectRetries++ < 2)
+      throw new ScriptFailure(true);
     if (text.includes("CLIENT_RETRY") && retries++ === 0) throw new ScriptFailure(true);
     const [marker] = latest.split(/\s/, 1);
     const todo = Object.values(todoStages).find((stage) => stage.prompt === marker);
@@ -208,9 +212,12 @@ export function clientModel(): ClientModel {
       pendingHold = { entered: entered.resolve, release: release.promise };
       return { entered: entered.promise, release: release.resolve };
     },
-    retryDelay: (sessionID) => (stalled.has(sessionID) ? 600_000 : 10),
+    retryDelay: (sessionID) => retryDelays.get(sessionID) ?? 10,
+    delayRetries(sessionID, delay) {
+      retryDelays.set(sessionID, delay);
+    },
     stallRetries(sessionID) {
-      stalled.add(sessionID);
+      retryDelays.set(sessionID, 600_000);
     },
     variants,
     overrides,
