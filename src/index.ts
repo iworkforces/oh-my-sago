@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin";
-import { omoPlugin } from "oh-my-openagent";
+import { type HookName, omoPlugin } from "oh-my-openagent";
 import { createClientBridge } from "./client/index.js";
 import { readOmoConfig } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
@@ -7,6 +7,8 @@ import { registerSessions } from "./session/index.js";
 import { subagentsRpc } from "./subagents.js";
 import { toastRpc } from "./toast.js";
 import { registerUserDiscovery } from "./user-discovery.js";
+
+const backgroundNotificationHook = "background-notification" satisfies HookName;
 
 const plugin: Plugin.Plugin = Plugin.define({
   id: "omsago",
@@ -40,7 +42,7 @@ const plugin: Plugin.Plugin = Plugin.define({
     // OmO read its config as it set up, once it had moved older config files into place.
     const omo = readOmoConfig(context.location.directory, process.env);
     await bridge.start(hooks, {
-      notices: !omo.disabledHooks.has("background-notification"),
+      notices: !omo.disabledHooks.has(backgroundNotificationHook),
       taskTtlMs: omo.taskTtlMs,
     });
     const owned = stack.move();
