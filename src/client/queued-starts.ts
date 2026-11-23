@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin";
 import { z } from "zod";
-import { TodoStatus } from "../enums.js";
+import { NativeTool, TodoStatus } from "../enums.js";
 import { stoppedSince } from "./omo-files.js";
 import { isBusy } from "./sessions.js";
 import { raceAbort } from "./signal.js";
@@ -24,12 +24,14 @@ function isReader(value: unknown): value is Reader {
   return typeof value === "function";
 }
 
+const OmoBackgroundStatus = { Pending: "pending", Running: "running" } as const;
+
 const firstAttempt = z.object({
   id: z.string(),
   parentSessionId: z.string(),
   queuedAt: z.date(),
   sessionId: z.string().optional(),
-  status: z.enum(["pending", "running"]),
+  status: z.enum([OmoBackgroundStatus.Pending, OmoBackgroundStatus.Running]),
   attempts: z.tuple([z.object({ attemptNumber: z.literal(1) })]),
 });
 
@@ -62,7 +64,7 @@ export class QueuedStarts {
     const launch = { parentID };
     this.#launches.set(read, launch);
     // The child's execution may already have started when the pending metadata arrives.
-    if (task.status === "running" && task.sessionId !== undefined)
+    if (task.status === OmoBackgroundStatus.Running && task.sessionId !== undefined)
       void this.#notify(read, taskID, launch, task.sessionId);
   }
 
@@ -73,7 +75,7 @@ export class QueuedStarts {
       const launch = this.#launches.get(read);
       if (launch === undefined) continue;
       const task = binding(read, id, launch.parentID);
-      if (task?.status === "running" && task.sessionId === childID) {
+      if (task?.status === OmoBackgroundStatus.Running && task.sessionId === childID) {
         await this.#notify(read, id, launch, childID);
         return;
       }
@@ -104,7 +106,7 @@ export class QueuedStarts {
         child.time.idle !== undefined ||
         !isBusy(child) ||
         activeTasks()?.get(taskID) !== read ||
-        task?.status !== "running" ||
+        task?.status !== OmoBackgroundStatus.Running ||
         task.sessionId !== childID ||
         stoppedSince(child.location.directory, parentID, task.queuedAt.getTime())
       )
@@ -114,7 +116,7 @@ export class QueuedStarts {
             {
               sessionID: parentID,
               description: "Queued background task started",
-              text: `Previously queued task ${taskID} started in child session ${childID}. If it corresponds to an existing pending Todo, use todowrite now to mark it in_progress and preserve every other row. Do not create a Todo or wait for completion.`,
+              text: `Previously queued task ${taskID} started in child session ${childID}. If it corresponds to an existing ${TodoStatus.Pending} Todo, use ${NativeTool.TodoWrite} now to mark it ${TodoStatus.InProgress} and preserve every other row. Do not create a Todo or wait for completion.`,
               metadata: { source: "omsago.queued-start", taskID, childID },
               delivery: "steer",
               resume: true,

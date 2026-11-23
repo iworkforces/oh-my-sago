@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
+  AgentMode,
   NativeTool,
+  OmoAgentName,
   PartKind,
   RecordType,
   TodoStatus,
@@ -26,7 +28,7 @@ await Bun.write(
       disabled_mcps: ["websearch", "context7", "grep_app"],
       disabled_skills: ["security-research", "security-review"],
       disabled_hooks: ["todo-continuation-enforcer"],
-      agents: { explore: { model: "omsago-test/scripted" } },
+      agents: { [OmoAgentName.Explore]: { model: "omsago-test/scripted" } },
       background_task: { defaultConcurrency: 1 },
     },
   }),
@@ -36,7 +38,7 @@ const sources = ["./queue-provider-plugin/", "./omsago-plugin/"].map((path) =>
 );
 const agent = "queue-parent";
 await using host = await cliHost(directory, sources, {
-  agent: { [agent]: { mode: "primary", description: "The isolated queue test parent" } },
+  agent: { [agent]: { mode: AgentMode.Primary, description: "The isolated queue test parent" } },
   default_agent: agent,
   experimental: { todo: true },
 });

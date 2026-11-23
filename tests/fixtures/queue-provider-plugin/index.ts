@@ -1,5 +1,11 @@
 import { Plugin } from "@opencode/plugin";
-import { ContentKind, MessageRole, NativeTool, TodoStatus } from "../../../src/enums.js";
+import {
+  ContentKind,
+  MessageRole,
+  NativeTool,
+  OmoAgentName,
+  TodoStatus,
+} from "../../../src/enums.js";
 import type { JsonRecord } from "../../../src/domains/value.js";
 import { aborted, answer, type Script, scriptedProvider } from "../scripted-provider.js";
 
@@ -59,7 +65,7 @@ export default Plugin.define({
         call("queue-task", "task", {
           description,
           prompt,
-          subagent_type: "explore",
+          subagent_type: OmoAgentName.Explore,
           run_in_background: true,
           load_skills: [],
         });
@@ -69,7 +75,7 @@ export default Plugin.define({
           : launch("Occupy the slot", queueFixture.blockerChild);
       }
       if (!allText.includes(queueFixture.launch)) return answer("");
-      if (!results.some((result) => result.toolCallId === "queue-todo-pending"))
+      if (!results.some((result) => result.toolCallId === `queue-todo-${TodoStatus.Pending}`))
         return todoWrite(TodoStatus.Pending);
       if (task === undefined) return launch(queueFixture.deferred, queueFixture.deferredChild);
       // The launch result identifies the row; only subsequent model input can signal its start.
@@ -93,7 +99,7 @@ export default Plugin.define({
       });
       if (
         reportedStart &&
-        !results.some((result) => result.toolCallId === "queue-todo-in_progress")
+        !results.some((result) => result.toolCallId === `queue-todo-${TodoStatus.InProgress}`)
       )
         return todoWrite(TodoStatus.InProgress);
       return answer("Parent is waiting for the queued task");
