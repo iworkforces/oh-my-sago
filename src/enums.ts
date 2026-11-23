@@ -17,6 +17,7 @@ import type {
   BadRequestError,
   Config,
   Event,
+  FilePartSource,
   NotFoundError,
   Part,
   SessionStatus,
@@ -388,6 +389,15 @@ export const PromptFileSourceKind: {
   Uri: "uri",
 } as const satisfies Record<string, PromptFileSource["type"]>;
 export type PromptFileSourceKind = (typeof PromptFileSourceKind)[keyof typeof PromptFileSourceKind];
+
+export const LegacyFileSourceKind: {
+  readonly File: "file";
+  readonly Symbol: "symbol";
+} = {
+  File: "file",
+  Symbol: "symbol",
+} as const satisfies Record<string, FilePartSource["type"]>;
+export type LegacyFileSourceKind = (typeof LegacyFileSourceKind)[keyof typeof LegacyFileSourceKind];
 
 /** Legacy event types OmO reads that no SDK `Event` union defines. */
 type OmoEventType = "session.compaction.started" | "session.compaction.failed";

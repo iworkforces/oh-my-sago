@@ -4,6 +4,7 @@ import { Plugin } from "@opencode/plugin";
 import { Session } from "@opencode/schema/session";
 import { createClientBridge } from "../../../src/client/index.js";
 import { registerDomains } from "../../../src/domains/index.js";
+import { AgentMode, ContentKind, MessageRole, PartKind } from "../../../src/enums.js";
 import { registerSessions } from "../../../src/session/index.js";
 import { toastRpc } from "../../../src/toast.js";
 import {
@@ -15,7 +16,7 @@ import {
   rewritePrefix,
   rewrittenID,
 } from "../mention-annotation-cases.js";
-import { marker, sdkCases } from "../mention-cases.js";
+import { expert, marker, sdkCases } from "../mention-cases.js";
 import { commandCases, commandConfig } from "../mention-command-cases.js";
 import {
   rejectMalformedAnnotations,
@@ -39,9 +40,9 @@ const provider = scriptedProvider(async (request) => {
       `hidden prompt annotation or text reached the provider: ${hidden}`,
     );
   for (const message of request.prompt) {
-    if (message.role !== "user") continue;
+    if (message.role !== MessageRole.User) continue;
     for (const part of message.content) {
-      if (part.type === "text") providerTexts.add(part.text);
+      if (part.type === ContentKind.Text) providerTexts.add(part.text);
     }
   }
   return answer(reply);
@@ -69,16 +70,16 @@ export default Plugin.define({
       async "chat.message"(input, output) {
         observations.hook.set(input.sessionID, structuredClone(output.parts));
         const continuation = output.parts.find((part) => part.id === rewrittenID);
-        if (continuation?.type === "text") {
+        if (continuation?.type === PartKind.Text) {
           const instruction = output.parts.find((part) => part.id === instructionID);
           const ignored = output.parts.find(
-            (part) => part.type === "text" && part.ignored === true,
+            (part) => part.type === PartKind.Text && part.ignored === true,
           );
           assert.ok(instruction && ignored);
           continuation.metadata = { ...continuation.metadata, rewritten: true };
           const { sessionID, messageID } = continuation;
           output.parts = [
-            { sessionID, messageID, id: "", type: "text", text: rewritePrefix },
+            { sessionID, messageID, id: "", type: PartKind.Text, text: rewritePrefix },
             instruction,
             continuation,
             ignored,
@@ -86,20 +87,20 @@ export default Plugin.define({
               sessionID,
               messageID,
               id: "ignored-output",
-              type: "text",
+              type: PartKind.Text,
               text: ignoredHookText,
               ignored: true,
               time: { start: 77, end: 80 },
             },
-            ...output.parts.filter((part) => part.type !== "text"),
+            ...output.parts.filter((part) => part.type !== PartKind.Text),
           ];
           return;
         }
-        const text = output.parts.find((part) => part.type === "text");
-        if (text?.type !== "text") return;
+        const text = output.parts.find((part) => part.type === PartKind.Text);
+        if (text?.type !== PartKind.Text) return;
         if (text.text.startsWith("Review: ")) {
           const firstInline = output.parts.find(
-            (part) => part.type === "file" && part.filename === "inline.txt",
+            (part) => part.type === PartKind.File && part.filename === "inline.txt",
           );
           assert.ok(firstInline);
           output.parts = output.parts.filter((part) => part.id !== firstInline.id);
@@ -116,7 +117,7 @@ export default Plugin.define({
         hooks,
         {
           command: commandConfig,
-          agent: { "mention-expert": { mode: "subagent", prompt: "Mention fixture subagent" } },
+          agent: { [expert]: { mode: AgentMode.Subagent, prompt: "Mention fixture subagent" } },
         },
         bridge.observer,
       ),

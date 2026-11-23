@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentPart, FileSource } from "@opencode-ai/sdk";
 import type { PromptMention } from "@opencode/schema/prompt";
 import { z } from "zod";
+import { LegacyFileSourceKind } from "./enums.js";
 
 const span = z.object({ value: z.string(), start: z.number(), end: z.number() });
 const position = z.object({
@@ -10,9 +11,9 @@ const position = z.object({
   character: z.number().int().nonnegative(),
 });
 const fileSource = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("file"), path: z.string().min(1), text: span }),
+  z.object({ type: z.literal(LegacyFileSourceKind.File), path: z.string().min(1), text: span }),
   z.object({
-    type: z.literal("symbol"),
+    type: z.literal(LegacyFileSourceKind.Symbol),
     path: z.string().min(1),
     text: span,
     name: z.string(),
@@ -165,7 +166,9 @@ export function legacyFileSource(
 ): FileSource | undefined {
   if (mention === undefined) return undefined;
   const path = filePath(uri);
-  return path === undefined ? undefined : { type: "file", path, text: legacyMention(mention) };
+  return path === undefined
+    ? undefined
+    : { type: LegacyFileSourceKind.File, path, text: legacyMention(mention) };
 }
 
 function filePath(uri: string | undefined): string | undefined {
