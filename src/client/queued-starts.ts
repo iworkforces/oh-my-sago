@@ -6,15 +6,20 @@ import { isBusy } from "./sessions.js";
 import { raceAbort } from "./signal.js";
 import { sessionTodos } from "./todos.js";
 
+const OmoTaskRegistryKey = {
+  Global: "__omoBackgroundTaskRegistry",
+  ActiveTasks: "activeTasks",
+} as const;
+
 /**
  * OmO 5.1.81 registers a live snapshot reader for each task. bindAttemptSession projects the
  * current attempt onto that snapshot before prompting the child. Retries append another attempt
  * and have their own parent notice. Read only: never create or modify OmO's cross-runtime registry.
  */
 function activeTasks(): ReadonlyMap<unknown, unknown> | undefined {
-  const registry: unknown = Reflect.get(globalThis, "__omoBackgroundTaskRegistry");
+  const registry: unknown = Reflect.get(globalThis, OmoTaskRegistryKey.Global);
   if (typeof registry !== "object" || registry === null) return undefined;
-  const tasks: unknown = Reflect.get(registry, "activeTasks");
+  const tasks: unknown = Reflect.get(registry, OmoTaskRegistryKey.ActiveTasks);
   return tasks instanceof Map ? tasks : undefined;
 }
 
