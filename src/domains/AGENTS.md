@@ -16,18 +16,23 @@ to native OpenCode v2 registrations.
 
 - [agents.ts](agents.ts) applies overrides and defaults. Remove agents with disabled or invalid
   definitions rather than leaving a less restricted native agent. Keep the native default for
-  invalid choices. Order rules as global tool denials, global permissions, agent tool toggles,
-  then explicit agent permissions. Deny invalid global rules at the affected action and resource
-  instead of skipping them.
+  invalid choices. Prefer `steps` over `maxSteps` when both are set.
+  When registering a valid legacy agent definition, append rules in this order: global tool
+  denials, global permissions, agent tool toggles, then explicit agent permissions. Don't apply
+  the global rules separately to untouched native agents. Deny invalid global rules at the
+  affected action and resource instead of skipping them.
 - [permissions.ts](permissions.ts) maps legacy actions and rule shapes to native ones.
   Keep invalid agent-level rules as errors so `agents.ts` can remove the invalid agent.
 - [commands.ts](commands.ts) validates agent and model switches via [model.ts](../session/model.ts)
   before changing the session. Substitute `$ARGUMENTS` and numbered arguments before the hook.
   Reject subtasks, shell or file expansion, and non-text parts returned by the hook.
-  Apply switches only after the hook output is accepted. Keep prompt mentions via [prompt.ts](prompt.ts).
+  Apply switches only after the hook output is accepted. Rebase prompt mentions via
+  [prompt.ts](prompt.ts) only when exactly one `$ARGUMENTS` expansion occurs and its text
+  survives the hook unchanged at the same offset.
 - [mcp.ts](mcp.ts) keeps native configured definitions over competing legacy definitions.
   Toggle-only entries update existing servers. Honor `enabled: false` for an existing
-  server even if the rest of the legacy entry is malformed.
+  server even if the rest of the legacy entry is malformed. Map a legacy server definition's
+  `timeout` to startup, catalog, and execution timeouts.
 
 ## Tools and values
 
