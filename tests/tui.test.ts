@@ -5,6 +5,7 @@ import type { Plugin } from "@opencode/plugin/tui";
 import { BaseRenderable, RGBA } from "@opentui/core";
 import { testRender } from "@opentui/solid";
 import { createSignal } from "solid-js";
+import { SubagentStatus, ToastVariant } from "../src/enums.js";
 import { subagentSidebar } from "../src/subagent-sidebar.js";
 import {
   type Subagent,
@@ -194,12 +195,12 @@ test("TUI forwards each OmO toast event to the toast API unchanged", async () =>
     data: {
       title: "Background task",
       message: "done",
-      variant: "info",
+      variant: ToastVariant.Info,
       duration: 3000,
       sessionID: "ses_child",
     },
   });
-  host.rpc.emit("toast", { data: { message: "fallback model", variant: "warning" } });
+  host.rpc.emit("toast", { data: { message: "fallback model", variant: ToastVariant.Warning } });
 
   expect(host.toasts).toEqual([
     {
@@ -216,9 +217,13 @@ test("TUI forwards each OmO toast event to the toast API unchanged", async () =>
 test("TUI drops an OmO toast naming a session whose family is not open", async () => {
   await using host = await load();
 
-  host.rpc.emit("toast", { data: { message: "done", variant: "info", sessionID: "ses_other" } });
+  host.rpc.emit("toast", {
+    data: { message: "done", variant: ToastVariant.Info, sessionID: "ses_other" },
+  });
   host.router.route = { type: "home" };
-  host.rpc.emit("toast", { data: { message: "done", variant: "info", sessionID: "ses_open" } });
+  host.rpc.emit("toast", {
+    data: { message: "done", variant: ToastVariant.Info, sessionID: "ses_open" },
+  });
 
   expect(host.toasts).toEqual([]);
 });
@@ -227,7 +232,7 @@ test("TUI shows an OmO toast naming no session whatever is open", async () => {
   await using host = await load();
   host.router.route = { type: "home" };
 
-  host.rpc.emit("toast", { data: { message: "fallback model", variant: "warning" } });
+  host.rpc.emit("toast", { data: { message: "fallback model", variant: ToastVariant.Warning } });
 
   expect(host.toasts).toEqual([{ message: "fallback model", variant: "warning" }]);
 });
@@ -236,7 +241,7 @@ test("TUI cleanup removes the OmO toast subscription", async () => {
   const host = await load();
 
   await host[Symbol.asyncDispose]();
-  host.rpc.emit("toast", { data: { message: "late", variant: "error" } });
+  host.rpc.emit("toast", { data: { message: "late", variant: ToastVariant.Error } });
 
   expect(host.rpc.listenerCount("toast")).toBe(0);
   expect(host.toasts).toEqual([]);
@@ -297,7 +302,11 @@ function subagentPeer() {
   };
 }
 
-const row = (title: string): Subagent => ({ id: "ses_child", title, status: "running" });
+const row = (title: string): Subagent => ({
+  id: "ses_child",
+  title,
+  status: SubagentStatus.Running,
+});
 
 // A local wall-clock time on a day without a clock change, so the expected text holds in any zone.
 const at = (hours: number, minutes: number, seconds: number): number =>
@@ -306,7 +315,7 @@ const at = (hours: number, minutes: number, seconds: number): number =>
 const retrying = (retry?: Subagent["retry"]): Subagent => ({
   id: "ses_child",
   title: "Stalled child",
-  status: "retrying",
+  status: SubagentStatus.Retrying,
   ...(retry === undefined ? {} : { retry }),
 });
 
