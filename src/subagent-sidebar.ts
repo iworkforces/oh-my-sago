@@ -1,11 +1,16 @@
+import type { ClientError } from "@opencode/client";
+import type { Rpc } from "@opencode/plugin";
 import type { Plugin } from "@opencode/plugin/tui";
+import type { SlotMap } from "@opencode/plugin/tui/context";
 import type { BaseRenderable, RGBA } from "@opentui/core";
 import { createElement, type JSX, spread } from "@opentui/solid";
 import { type Accessor, createEffect, createSignal, Index, on, onCleanup } from "solid-js";
-import { RpcErrorKind } from "./enums.js";
-import { type Subagent, type SubagentStatus, subagentsRpc } from "./subagents.js";
+import { DefaultModelVariant, RpcErrorKind, SubagentStatus } from "./enums.js";
+import { type Subagent, subagentsRpc } from "./subagents.js";
 
 type Theme = Plugin.Context["theme"];
+
+export const subagentSidebarSlot = "sidebar.content";
 
 /** How long to wait between list polls or before retrying after a failure. */
 const refreshMs = 1000;
@@ -17,25 +22,28 @@ const statuses: {
     readonly ink: (theme: Theme) => RGBA;
   };
 } = {
-  running: { label: "Running", ink: (theme) => theme.text.feedback.warning.base },
-  retrying: { label: "Retrying", ink: (theme) => theme.text.feedback.error.base },
-  waiting: { label: "Waiting", ink: (theme) => theme.text.muted },
+  [SubagentStatus.Running]: { label: "Running", ink: (theme) => theme.text.feedback.warning.base },
+  [SubagentStatus.Retrying]: { label: "Retrying", ink: (theme) => theme.text.feedback.error.base },
+  [SubagentStatus.Waiting]: { label: "Waiting", ink: (theme) => theme.text.muted },
 };
 // Every status takes the longest label's cells, so the titles line up.
 const statusWidth = Math.max(...Object.values(statuses).map(({ label }) => label.length));
+
+const clientErrorName = "ClientError" satisfies ClientError["name"];
+const transportErrorReason = "Transport" satisfies ClientError["reason"];
 
 /**
  * Failures that pass on their own: the server has not registered the RPC yet or is reloading it,
  * runs an omsago without the method, or dropped the connection the client reconnects.
  */
-const hasRpcType = (error: unknown, type: string): boolean =>
+const hasRpcType = (error: unknown, type: Rpc.SystemError["type"]): boolean =>
   typeof error === "object" && error !== null && "type" in error && error.type === type;
 
 const isExpected = (error: unknown): boolean =>
   (error instanceof Error &&
-    error.name === "ClientError" &&
+    error.name === clientErrorName &&
     "reason" in error &&
-    error.reason === "Transport") ||
+    error.reason === transportErrorReason) ||
   hasRpcType(error, RpcErrorKind.Unavailable) ||
   hasRpcType(error, RpcErrorKind.MethodNotFound);
 
@@ -138,7 +146,7 @@ function subagentRow(theme: Theme, row: Accessor<Subagent>): BaseRenderable {
           const model = row().model;
           return model === undefined
             ? "Model pending"
-            : plain(`${model.providerID}/${model.id} · ${model.variant ?? "default"}`);
+            : plain(`${model.providerID}/${model.id} · ${model.variant ?? DefaultModelVariant}`);
         },
       }),
     ],
@@ -152,7 +160,7 @@ function subagentRow(theme: Theme, row: Accessor<Subagent>): BaseRenderable {
  */
 export function subagentSidebar(
   context: Plugin.Context,
-  slot: { readonly sessionID: string },
+  slot: SlotMap[typeof subagentSidebarSlot],
 ): BaseRenderable {
   const theme = context.theme;
   const [rows, setRows] = createSignal<readonly Subagent[]>([], { equals: sameRows });
