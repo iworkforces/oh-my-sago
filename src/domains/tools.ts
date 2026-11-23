@@ -14,10 +14,13 @@ import {
   nativeArguments,
 } from "./value.js";
 import { nativeAction } from "./permissions.js";
-import { LegacyTool, NativeTool, ToolContentKind, ToolStateStatus } from "../enums.js";
+import { LegacyTool, NativeTool, ToolContentKind } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
+import { LegacyHook, NativeToolHook } from "../hooks.js";
+import { nativeTodoListKey } from "../native-todo.js";
 
 type ToolArgs = NonNullable<Hooks["tool"]>[string]["args"];
+const titleKey = "title";
 /** Sees what legacy tools and commands do in a session. */
 export interface LegacyObserver {
   /** Metadata a legacy tool publishes while it runs. */
@@ -90,7 +93,10 @@ export async function prepareTools(
               observer.toolMetadata(call.sessionID, update.metadata ?? {});
               progress.push(
                 call.progress(
-                  degradedMetadata({ ...update.metadata, title: update.title }, `${name} progress`),
+                  degradedMetadata(
+                    { ...update.metadata, [titleKey]: update.title },
+                    `${name} progress`,
+                  ),
                 ),
               );
             },
@@ -123,7 +129,7 @@ export async function prepareTools(
             })),
           ],
           metadata: degradedMetadata(
-            { ...resultMetadata, ...result.metadata, title: result.title },
+            { ...resultMetadata, ...result.metadata, [titleKey]: result.title },
             `${name} result`,
           ),
         };
@@ -141,7 +147,10 @@ export async function prepareTools(
       const parameters = inputSchema(definition.input);
       schema = JSON.stringify(parameters);
       output = { description: definition.description, parameters };
-      await hooks["tool.definition"]?.({ toolID: legacyName(id ?? definition.name) }, output);
+      await hooks[LegacyHook.ToolDefinition]?.(
+        { toolID: legacyName(id ?? definition.name) },
+        output,
+      );
     } catch (error) {
       console.warn("omsago: Leaving tool as registered after a failed definition", {
         tool: id ?? definition.name,
@@ -182,13 +191,13 @@ export async function registerTools(
     }
   });
   scope.defer(transform.dispose);
-  const before = await context.tool.hook("execute.before", async (event) => {
+  const before = await context.tool.hook(NativeToolHook.ExecuteBefore, async (event) => {
     const name = event.tool;
     const output = { args: legacyArguments(name, event.input) };
     const since = Date.now();
     try {
       await forSession(event.sessionID, async () => {
-        await hooks["tool.execute.before"]?.(
+        await hooks[LegacyHook.ToolExecuteBefore]?.(
           { tool: legacyName(name), sessionID: event.sessionID, callID: event.id },
           output,
         );
@@ -201,8 +210,8 @@ export async function registerTools(
   scope.defer(before.dispose);
   // The tool already ran: a failing after-hook keeps its result instead of failing the call, and a
   // typed tool error would read as a declined call that interrupts the turn.
-  const after = await context.tool.hook("execute.after", async (event) => {
-    if (event.status === ToolStateStatus.Error) return;
+  const after = await context.tool.hook(NativeToolHook.ExecuteAfter, async (event) => {
+    if (event.status === "error") return;
     try {
       const content = event.result.content;
       const text =
@@ -214,15 +223,15 @@ export async function registerTools(
       observer.toolResult(event.sessionID, legacyName(event.tool), text);
       const output = {
         title:
-          typeof event.result.metadata?.["title"] === "string"
-            ? event.result.metadata["title"]
+          typeof event.result.metadata?.[titleKey] === "string"
+            ? event.result.metadata[titleKey]
             : "",
         output: text,
         metadata: structuredClone(event.result.metadata ?? {}),
       };
       // OpenCode publishes the result (and therefore the native Todo list) after this hook returns.
       await forSession(event.sessionID, async () => {
-        await hooks["tool.execute.after"]?.(
+        await hooks[LegacyHook.ToolExecuteAfter]?.(
           {
             tool: legacyName(event.tool),
             sessionID: event.sessionID,
@@ -249,15 +258,17 @@ export async function registerTools(
                 : (content ?? []).filter((part) => part.type !== ToolContentKind.Text)),
             ];
       const todos: unknown =
-        event.tool === NativeTool.TodoWrite ? event.result.metadata?.["todos"] : undefined;
+        event.tool === NativeTool.TodoWrite
+          ? event.result.metadata?.[nativeTodoListKey]
+          : undefined;
       event.result = {
         ...event.result,
         ...(typeof event.result.output === "string" ? { output: edited.output } : {}),
         ...(changedContent === undefined ? {} : { content: changedContent }),
         metadata: metadata({
           ...edited.metadata,
-          ...(todos === undefined ? {} : { todos }),
-          title: edited.title,
+          ...(todos === undefined ? {} : { [nativeTodoListKey]: todos }),
+          [titleKey]: edited.title,
         }),
       };
     } catch (error) {

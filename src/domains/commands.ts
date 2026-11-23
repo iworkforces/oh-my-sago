@@ -1,11 +1,12 @@
 import type { Hooks } from "@opencode-ai/plugin";
-import type { Config, Part } from "@opencode-ai/sdk";
+import type { Config } from "@opencode-ai/sdk";
 import { Model, type Plugin } from "@opencode/plugin";
 import type { Registration } from "@opencode/plugin/promise/registration";
 import type { LegacyObserver } from "./tools.js";
 import { CompatibilityError, errorMessage } from "./value.js";
 import { promptInput } from "./prompt.js";
 import { PartKind } from "../enums.js";
+import { LegacyHook } from "../hooks.js";
 import { applySwitch, resolveSwitch } from "../session/model.js";
 import { forSession } from "../client/toast-session.js";
 
@@ -61,21 +62,22 @@ export async function registerCommands(
             },
           );
           const id = crypto.randomUUID();
-          const output: { parts: Part[] } = {
-            parts: [
-              {
-                type: PartKind.Text,
-                id,
-                messageID: id,
-                sessionID: event.sessionID,
-                text: template,
-              },
-            ],
-          };
+          const output: Parameters<NonNullable<Hooks[typeof LegacyHook.CommandExecuteBefore]>>[1] =
+            {
+              parts: [
+                {
+                  type: PartKind.Text,
+                  id,
+                  messageID: id,
+                  sessionID: event.sessionID,
+                  text: template,
+                },
+              ],
+            };
           const since = Date.now();
           try {
             await forSession(event.sessionID, async () => {
-              await hooks["command.execute.before"]?.(
+              await hooks[LegacyHook.CommandExecuteBefore]?.(
                 { command: name, sessionID: event.sessionID, arguments: argumentsText },
                 output,
               );
