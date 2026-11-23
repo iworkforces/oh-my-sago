@@ -16,7 +16,6 @@ import { DomainFixtureAgent } from "./identities.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 await using host = await cliHost(directory, undefined, { experimental: { todo: true } });
-await host.request("/api/model");
 const agents = z.object({
   data: z.array(
     z.object({

@@ -74,7 +74,6 @@ await using host = await cliHost(directory, sources, {
     external_directory: { [deniedDirectory]: PermissionEffect.Deny },
   },
 });
-await host.request("/api/model");
 const plugins = await host.request("/api/plugin");
 const agents = z
   .object({

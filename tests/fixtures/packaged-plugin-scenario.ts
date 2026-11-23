@@ -61,7 +61,6 @@ await Bun.write(
   }),
 );
 await using host = await cliHost(workspace, [plugin]);
-await host.request("/api/model");
 const client = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });
 const snapshot = await client
   .rpc(subagentsRpc)
