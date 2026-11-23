@@ -1,10 +1,11 @@
 import { Plugin } from "@opencode/plugin/tui";
 import { SessionEventType, ToastVariant } from "./enums.js";
+import { pluginID } from "./plugin-id.js";
 import { subagentSidebar, subagentSidebarSlot } from "./subagent-sidebar.js";
-import { toastRpc } from "./toast.js";
+import { toastEvent, toastRpc } from "./toast.js";
 
 const plugin: Plugin.Definition = Plugin.define({
-  id: "omsago",
+  id: pluginID,
   setup(context) {
     // A toast that names a session belongs to that session's family, so it shows only while that family is open.
     const open = (sessionID: string): boolean => {
@@ -28,7 +29,7 @@ const plugin: Plugin.Definition = Plugin.define({
     stack.defer(context.data.on(SessionEventType.Created, toast));
     stack.defer(context.data.on(SessionEventType.ExecutionSucceeded, toast));
     stack.defer(
-      context.client.rpc(toastRpc).events.on("toast", (event) => {
+      context.client.rpc(toastRpc).events.on(toastEvent, (event) => {
         const { title, message, variant, duration, sessionID } = event.data;
         if (sessionID !== undefined && !open(sessionID)) return;
         context.ui.toast.show({

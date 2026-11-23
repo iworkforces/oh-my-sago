@@ -1,6 +1,7 @@
 import { Rpc } from "@opencode/plugin";
 import { z } from "zod";
 import { type ToastVariant, toastVariants } from "./enums.js";
+import { pluginID } from "./plugin-id.js";
 
 type ToastShape = {
   title: z.ZodOptional<z.ZodString>;
@@ -21,14 +22,16 @@ export const sessionToast: z.ZodObject<ToastShape & { sessionID: z.ZodOptional<z
   toast.extend({ sessionID: z.string().optional() });
 export type Toast = z.infer<typeof sessionToast>;
 
+export const toastEvent = "toast";
+
 export const toastRpc: {
-  readonly id: "omsago";
+  readonly id: typeof pluginID;
   readonly methods: Readonly<Record<string, never>>;
-  readonly events: { readonly toast: { readonly schema: typeof sessionToast } };
+  readonly events: Readonly<Record<typeof toastEvent, { readonly schema: typeof sessionToast }>>;
 } = Rpc.define({
-  id: "omsago",
+  id: pluginID,
   methods: {},
-  events: { toast: { schema: sessionToast } },
+  events: { [toastEvent]: { schema: sessionToast } },
 });
 
 export type ToastEmitter = {

@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { LegacyObserver } from "../domains/tools.js";
 import { LegacyTool } from "../enums.js";
 import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
-import { type ToastEmitter, toast } from "../toast.js";
+import { type ToastEmitter, toast, toastEvent } from "../toast.js";
 import { currentProject, discoveryRoute } from "./discovery.js";
 import { BridgeError, errorResponse, unsupported } from "./errors.js";
 import { type LegacyEventSink, clientEvents } from "./events.js";
@@ -293,7 +293,7 @@ export function createClientBridge(
     const sessionID = attributedSession();
     const input = await body(request, toast);
     try {
-      await toasts.emit("toast", sessionID === undefined ? input : { ...input, sessionID });
+      await toasts.emit(toastEvent, sessionID === undefined ? input : { ...input, sessionID });
     } catch (error) {
       console.error("Client bridge could not deliver a toast", error);
     }

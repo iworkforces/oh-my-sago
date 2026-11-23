@@ -3,6 +3,7 @@ import { type HookName, omoPlugin } from "oh-my-openagent";
 import { createClientBridge } from "./client/index.js";
 import { readOmoConfig } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
+import { pluginID } from "./plugin-id.js";
 import { registerSessions } from "./session/index.js";
 import { subagentsRpc } from "./subagents.js";
 import { toastRpc } from "./toast.js";
@@ -11,7 +12,7 @@ import { registerUserDiscovery } from "./user-discovery.js";
 const backgroundNotificationHook = "background-notification" satisfies HookName;
 
 const plugin: Plugin.Plugin = Plugin.define({
-  id: "omsago",
+  id: pluginID,
   async setup(context) {
     await using stack = new AsyncDisposableStack();
     const toasts = await context.rpc.register(toastRpc, {});
