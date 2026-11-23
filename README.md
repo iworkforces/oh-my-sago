@@ -38,6 +38,23 @@ literal `[opencode]` key. For example:
 Select a model available in your OpenCode v2 installation. Provider credentials stay
 with OpenCode v2; the bridge does not implement another authentication system.
 
+## Built-in media skills
+
+Ask OpenCode to generate media directly, or name the skill in your request:
+
+| Skill            | Example request                                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `generate-image` | “Use the generate-image skill to make the background of `assets/product.png` pale blue without changing the product.” |
+| `generate-video` | “Use the generate-video skill to create a five-second clip starting on `assets/cup.png`.”                             |
+
+These skills are defaults. To replace one, use the same OpenCode skill ID, for example
+`skills/generate-image/SKILL.md` in your project. The skills apply to actual generation,
+not prompt writing or media analysis.
+They use OpenCode 2.4.0's native `generate_image` and `generate_video` tools, which require
+an available [provider and model](https://opencode.ai/docs/providers/) for the requested media
+type and permission to use the tool and its inputs and outputs. A submission starts a background
+job; OpenCode's later notice reports the saved path(s) or a failure.
+
 ## OpenCode sidebar
 
 The single server config entry also enables the sidebar and toasts. The
