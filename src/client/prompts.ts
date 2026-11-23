@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin";
 import { BridgeError, assertNever, unsupported } from "./errors.js";
-import { legacyMessages } from "./messages.js";
+import { legacyReply } from "./messages.js";
 import {
   ErrorName,
   MessageRole,
@@ -212,12 +212,8 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
     await context.session.wait({ sessionID }, options);
     const session = await context.session.get({ sessionID }, options);
     const records = await context.session.context({ sessionID }, options);
-    const messages = legacyMessages(session, records);
-    const userIndex = messages.findIndex((message) => message.info.id === admission.id);
-    const assistant = messages
-      .slice(userIndex + 1)
-      .findLast((message) => message.info.role === MessageRole.Assistant);
-    if (userIndex < 0 || assistant === undefined)
+    const assistant = legacyReply(session, records, admission.id);
+    if (assistant === undefined)
       throw new BridgeError(
         500,
         `Prompt ${admission.id} produced no assistant message (${session.outcome ?? "unknown"})`,
