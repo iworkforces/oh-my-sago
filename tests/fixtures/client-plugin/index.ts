@@ -18,11 +18,14 @@ import { systemPrefix, systemProbe } from "./system.js";
 import { toastProbe, toastPrompt } from "./toasts.js";
 import { verifyRestoredTodos, verifyTodos } from "./todos.js";
 import { stopContinuation, verifyTurns } from "./turns.js";
-import { verifyLiveVariants } from "./variants.js";
+import { observeChatParams, verifyChatParams, verifyLiveVariants } from "./variants.js";
 import { registerSessions } from "../../../src/session/index.js";
 
 const model = clientModel();
-const provider = scriptedProvider(model.script, clientVariants);
+const provider = scriptedProvider((request) => {
+  observeChatParams(request);
+  return model.script(request);
+}, clientVariants);
 
 export default Plugin.define({
   id: "client-fixture",
@@ -89,6 +92,21 @@ export default Plugin.define({
                 if (part.type === PartKind.Text) part.text += " messages hook";
           },
           async "chat.params"({ message }, output) {
+            const paramsProbe: unknown = output.options["paramsProbe"];
+            if (paramsProbe === "delete" || paramsProbe === "replace") {
+              Reflect.deleteProperty(output, "temperature");
+              Reflect.deleteProperty(output, "topP");
+              Reflect.deleteProperty(output, "topK");
+              delete output.options["paramsProbe"];
+              delete output.options["reasoningEffort"];
+              if (paramsProbe === "replace") {
+                output.options = { fixtureReplacement: true };
+                Object.assign(message, { variant: ReasoningEffort.ExtraHigh });
+              } else {
+                Reflect.deleteProperty(message, "variant");
+              }
+              return;
+            }
             output.temperature = 0.25;
             if ("variant" in message && typeof message.variant === "string")
               output.options["reasoningEffort"] = message.variant;
@@ -109,6 +127,7 @@ export default Plugin.define({
             name: "fixture-client-contracts",
             async execute(event) {
               const session = await context.session.get({ sessionID: event.sessionID });
+              await verifyChatParams(context, bridge, model);
               const result = await verifyClient({ context, bridge, session });
               const toastSessions = await toastsProbe.verify(bridge.input.client);
               const turns = await verifyTurns(context, bridge, model);

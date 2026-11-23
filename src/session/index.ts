@@ -1,3 +1,4 @@
+import type { GenerationOptionsFields } from "@opencode/ai/effect";
 import { Model, type Plugin } from "@opencode/plugin";
 import type { SessionContext, SessionRequest } from "@opencode/plugin/promise/session";
 import type { Hooks } from "@opencode-ai/plugin";
@@ -11,6 +12,19 @@ import { cleanInternalPrompts, transformMessages } from "./messages.js";
 import { transformPrompt } from "./prompt.js";
 
 type SystemPart = SessionRequest["system"][number];
+
+const generationKeys = new Set(
+  Object.keys({
+    temperature: true,
+    topP: true,
+    topK: true,
+    maxTokens: true,
+    frequencyPenalty: true,
+    presencePenalty: true,
+    seed: true,
+    stop: true,
+  } satisfies Record<keyof GenerationOptionsFields, true>),
+);
 
 /** Legacy plugins run a prompt that starts with a command's slash name, outside code, as it. */
 const slashCommand = /^\/([a-zA-Z@][\w.:@/-]*)/;
@@ -99,22 +113,32 @@ export async function registerSessions(
     await request(event);
     if (hooks["chat.params"] !== undefined) {
       const input = await requestContext(context, event);
-      const options = event.options;
+      const { temperature, topP, topK, maxTokens, ...rest } = event.options;
+      const entries = Object.entries(rest);
       const output = {
-        temperature: options.temperature ?? 1,
-        topP: options.topP ?? 1,
-        topK: options.topK ?? 0,
-        maxOutputTokens: options.maxTokens,
-        options: { ...options },
+        temperature: temperature ?? 1,
+        topP: topP ?? 1,
+        topK: topK ?? 0,
+        maxOutputTokens: maxTokens,
+        options: Object.fromEntries(entries.filter(([key]) => !generationKeys.has(key))),
       };
       await hooks["chat.params"](input, output);
-      Object.assign(options, output.options);
-      if (options.temperature !== undefined || output.temperature !== 1)
+      // Native model and variant defaults were resolved before this hook and are not writable here.
+      const options: SessionRequest["options"] = Object.fromEntries([
+        ...entries.filter(([key]) => generationKeys.has(key)),
+        ...Object.entries(output.options).filter(([key]) => !generationKeys.has(key)),
+      ]);
+      if (
+        Object.hasOwn(output, "temperature") &&
+        (temperature !== undefined || output.temperature !== 1)
+      )
         options.temperature = output.temperature;
-      if (options.topP !== undefined || output.topP !== 1) options.topP = output.topP;
-      if (options.topK !== undefined || output.topK !== 0) options.topK = output.topK;
-      if (output.maxOutputTokens === undefined) delete options.maxTokens;
-      else options.maxTokens = output.maxOutputTokens;
+      if (Object.hasOwn(output, "topP") && (topP !== undefined || output.topP !== 1))
+        options.topP = output.topP;
+      if (Object.hasOwn(output, "topK") && (topK !== undefined || output.topK !== 0))
+        options.topK = output.topK;
+      if (output.maxOutputTokens !== undefined) options.maxTokens = output.maxOutputTokens;
+      event.options = options;
     }
   };
   // Only a primary request's own `context` hook takes the turn its model resolution recorded.
