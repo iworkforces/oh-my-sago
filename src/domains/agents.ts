@@ -16,7 +16,10 @@ const agentSettings = z.object({
   temperature: z.number().optional(),
   top_p: z.number().optional(),
   hidden: z.boolean().optional(),
-  variant: z.string().optional(),
+  variant: z
+    .string()
+    .transform((variant) => Model.VariantID.make(variant))
+    .optional(),
   steps: z.number().int().positive().optional(),
   options: jsonRecord.optional(),
 });
@@ -96,12 +99,7 @@ function prepareAgent(
     model:
       definition.model === undefined || definition.model === ""
         ? undefined
-        : {
-            ...Model.Ref.parse(definition.model),
-            ...(settings.variant === undefined
-              ? {}
-              : { variant: Model.VariantID.make(settings.variant) }),
-          },
+        : Model.Ref.parse(definition.model),
     permissions: [
       ...global,
       ...nativePermissions(
@@ -149,12 +147,33 @@ export async function registerAgents(
       removals.push(name);
     }
   }
+  const inheritedModels = overrides.some(
+    ({ model, settings: { variant } }) =>
+      model === undefined && variant !== undefined && variant !== "default",
+  )
+    ? (await context.model.list({ location: { directory: context.location.directory } })).data
+    : [];
   return context.agent.transform((editor) => {
     for (const name of removals) editor.remove(name);
     for (const { name, settings, model, permissions } of overrides) {
       editor.update(name, (agent) => {
         agent.name = name;
         if (model !== undefined) agent.model = model;
+        const { variant } = settings;
+        const selectedModel = agent.model;
+        if (
+          selectedModel !== undefined &&
+          variant !== undefined &&
+          (model !== undefined ||
+            variant === "default" ||
+            inheritedModels.some(
+              (entry) =>
+                entry.providerID === selectedModel.providerID &&
+                entry.id === selectedModel.id &&
+                entry.variants.some((offered) => offered.id === variant),
+            ))
+        )
+          agent.model = { ...selectedModel, variant };
         if (settings.prompt !== undefined) agent.system = settings.prompt;
         if (settings.description !== undefined) agent.description = settings.description;
         if (settings.mode !== undefined) agent.mode = settings.mode;

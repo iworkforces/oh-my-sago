@@ -5,7 +5,7 @@ import { runScenario } from "./fixtures/run-scenario.js";
 test("native domains execute legacy tools, hooks, commands and permission rules", async () => {
   const result = await runScenario("./domain-scenario.ts");
   expect(result.exitCode, result.stderr).toBe(0);
-  expect(JSON.parse(result.stdout)).toEqual({
+  expect(JSON.parse(result.stdout), result.stderr).toEqual({
     tools: "passed",
     permissions: "passed",
     commands: "passed",
@@ -16,6 +16,11 @@ test("native domains execute legacy tools, hooks, commands and permission rules"
     globalPermissions: "passed",
     toolDenials: "passed",
     isolatedAgents: "passed",
+    agentVariants: {
+      "bridge-seeded-control": "high",
+      "bridge-explicit-variant": "low",
+      "bridge-seeded-unsupported": "low",
+    },
     isolatedMcp: "passed",
     isolatedTools: "passed",
     cleanup: "passed",

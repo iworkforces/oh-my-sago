@@ -35,6 +35,7 @@ const records = z.object({
         .array(
           z.object({
             type: z.string(),
+            text: z.string().optional(),
             state: z
               .object({
                 status: z.string(),
@@ -355,11 +356,34 @@ for (const [name, reason] of [
   );
 assert.deepEqual(await snapshot(), before);
 
+const agentVariants: Record<string, string | undefined> = {};
+for (const name of [
+  "bridge-seeded-control",
+  "bridge-explicit-variant",
+  "bridge-seeded-unsupported",
+]) {
+  const variantSession = sessionInfo.parse(
+    await host.request("/api/session", { location: { directory }, agent: name }),
+  ).data;
+  await host.request(`/api/session/${variantSession.id}/prompt`, {
+    text: "Report the active variant.",
+  });
+  await host.request(`/api/session/${variantSession.id}/command`, {
+    name: "fixture-wait",
+    text: "",
+  });
+  agentVariants[name] = records
+    .parse(await host.request(`/api/session/${variantSession.id}/context`))
+    .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+    .find((part) => part.type === PartKind.Text)?.text;
+}
+
 await host.request(`/api/session/${command.id}/command`, { name: "fixture-dispose", text: "" });
 assert.equal(
   agents.parse(await host.request("/api/agent")).data.some((item) => item.id === "bridge-fixture"),
   false,
 );
+
 console.log(
   JSON.stringify({
     tools: "passed",
@@ -372,6 +396,7 @@ console.log(
     globalPermissions: "passed",
     toolDenials: "passed",
     isolatedAgents: "passed",
+    agentVariants,
     isolatedMcp: "passed",
     isolatedTools: "passed",
     cleanup: "passed",

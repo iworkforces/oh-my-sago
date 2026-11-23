@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Hooks } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
 import type { Config } from "@opencode-ai/sdk";
-import { Mcp, Plugin } from "@opencode/plugin";
+import { Mcp, Model, Plugin } from "@opencode/plugin";
 import { z } from "zod";
 import { registerDomains } from "../../../src/domains/index.js";
 import {
@@ -13,11 +13,12 @@ import {
   PartKind,
   PermissionEffect,
 } from "../../../src/enums.js";
-import { answer, scriptedProvider, type Script } from "../scripted-provider.js";
+import { answer, scriptedProvider, type Script, variantHeader } from "../scripted-provider.js";
 
 // A native agent definition that a broken legacy override must not leave behind or loosen.
 const seededAgents = {
   control: "bridge-seeded-control",
+  unsupported: "bridge-seeded-unsupported",
   steps: "bridge-seeded-steps",
   permission: "bridge-seeded-permission",
   disabled: "bridge-seeded-disabled",
@@ -149,7 +150,9 @@ function probeMode(request: Parameters<Script>[0]): string | undefined {
 }
 
 let calls = 0;
-const provider = scriptedProvider(async (request) => {
+const script: Script = async (request) => {
+  if (asked(request, "Report the active variant."))
+    return answer(request.headers?.[variantHeader] ?? "no variant");
   if (request.prompt.some((message) => message.role === MessageRole.Tool)) return answer("done");
   const mode = probeMode(request);
   if (mode !== undefined)
@@ -223,7 +226,8 @@ const provider = scriptedProvider(async (request) => {
     ],
     finishReason: { unified: "tool-calls", raw: "tool_calls" },
   };
-});
+};
+const provider = scriptedProvider(script, ["low", "high"]);
 
 // The CLI's plugin loader supplies @opencode/plugin and Effect runtime instances.
 export default Plugin.define({
@@ -239,6 +243,8 @@ export default Plugin.define({
             editor.update(id, (agent) => {
               agent.mode = "subagent";
               agent.system = "seeded";
+              if (id === seededAgents.control || id === seededAgents.unsupported)
+                agent.model = Model.Ref.parse("omsago-test/scripted#low");
               agent.permissions.push({
                 action: "*",
                 resource: "*",
@@ -278,6 +284,12 @@ export default Plugin.define({
           model: "omsago-test/scripted",
           permission: { edit: PermissionEffect.Deny },
         },
+        [seededAgents.control]: { variant: "high" },
+        "bridge-explicit-variant": {
+          model: "omsago-test/scripted#high",
+          variant: "low",
+        },
+        [seededAgents.unsupported]: { variant: "not-a-fixture-variant" },
         [seededAgents.steps]: { prompt: "Broken steps", steps: 0 },
         [seededAgents.permission]: {
           prompt: "Broken permission",
