@@ -128,9 +128,9 @@ function isObserver(value: unknown): value is LegacyObserver {
   return (
     typeof value === "object" &&
     value !== null &&
-    ["toolMetadata", "toolCall", "toolResult", "command"].every(
-      (method) => typeof Reflect.get(value, method) === "function",
-    )
+    (
+      ["toolMetadata", "toolCall", "toolResult", "command"] satisfies (keyof LegacyObserver)[]
+    ).every((method) => typeof Reflect.get(value, method) === "function")
   );
 }
 
@@ -215,9 +215,9 @@ function isLoopback(value: unknown): value is Loopback {
   return (
     typeof value === "object" &&
     value !== null &&
-    Reflect.get(value, "url") instanceof URL &&
-    isSet(Reflect.get(value, "holders")) &&
-    typeof Reflect.get(value, "stop") === "function"
+    Reflect.get(value, "url" satisfies keyof Loopback) instanceof URL &&
+    isSet(Reflect.get(value, "holders" satisfies keyof Loopback)) &&
+    typeof Reflect.get(value, "stop" satisfies keyof Loopback) === "function"
   );
 }
 
