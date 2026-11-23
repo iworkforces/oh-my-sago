@@ -11,6 +11,7 @@ test("the legacy client preserves discovery envelopes, session lifecycle, pagina
     pagination: "passed",
     cursorCycle: "passed",
     invalidReleaseDate: "passed",
+    selectiveHistory: "passed",
     turns: "passed",
     errors: "passed",
     cancellation: "passed",
