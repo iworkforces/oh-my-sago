@@ -3,7 +3,7 @@ import type { SessionRequest } from "@opencode/plugin/promise/session";
 import type { Model, UserMessage } from "@opencode-ai/sdk";
 import type { Hooks, ProviderContext } from "@opencode-ai/plugin";
 import { BridgeError } from "../client/errors.js";
-import { legacyMessages } from "../client/messages.js";
+import { latestUserInfo } from "../client/messages.js";
 import { metadata } from "../domains/value.js";
 import { MessageRole } from "../enums.js";
 
@@ -173,20 +173,14 @@ export async function requestContext(
       models: { [model.id]: model },
     },
   };
-  const latest = legacyMessages(session, records).findLast(
-    (entry) => entry.info.role === MessageRole.User,
-  );
-  const message: UserMessage =
-    latest?.info.role === MessageRole.User
-      ? latest.info
-      : {
-          id: `${request.sessionID}:request`,
-          sessionID: request.sessionID,
-          role: MessageRole.User,
-          time: { created: session.time.created },
-          agent: session.agent ?? "",
-          model: { providerID: model.providerID, modelID: model.id },
-        };
+  const message: UserMessage = latestUserInfo(session, records) ?? {
+    id: `${request.sessionID}:request`,
+    sessionID: request.sessionID,
+    role: MessageRole.User,
+    time: { created: session.time.created },
+    agent: session.agent ?? "",
+    model: { providerID: model.providerID, modelID: model.id },
+  };
   return {
     sessionID: request.sessionID,
     agent: request.agent ?? session.agent ?? "",
