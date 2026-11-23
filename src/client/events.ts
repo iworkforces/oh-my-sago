@@ -14,6 +14,7 @@ import {
   SessionStatusKind,
   goalStatuses,
 } from "../enums.js";
+import { NativeSessionHook } from "../hooks.js";
 import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
 import { BridgeError, assertNever } from "./errors.js";
 import { legacyError, legacyMessages } from "./messages.js";
@@ -839,23 +840,26 @@ export function clientEvents(
       };
       // OpenCode runs this just before the session's `session.execution.succeeded`, which waits for it.
       await using registering = new AsyncDisposableStack();
-      const idleHook = await context.session.hook("experimental.idle", async (event) => {
+      const idleHook = await context.session.hook(NativeSessionHook.Idle, async (event) => {
         waits.record(event);
         await hold(event.sessionID);
       });
       registering.defer(idleHook.dispose);
-      const todoHook = await context.session.hook("compaction", async ({ sessionID }) => {
+      const todoHook = await context.session.hook(NativeSessionHook.Compaction, async (request) => {
         try {
-          await raceAbort(signal, checkpointTodos(context, sessionID, options));
+          await raceAbort(signal, checkpointTodos(context, request, options));
         } catch (error) {
           if (!stopped(error))
-            console.warn("Client bridge could not checkpoint native todos", { sessionID, error });
+            console.warn("Client bridge could not checkpoint native todos", {
+              sessionID: request.sessionID,
+              error,
+            });
         }
       });
       registering.defer(todoHook.dispose);
       if (notices) {
         const tracker = new QueuedStarts(context, signal);
-        const startHook = await context.session.hook("context", (event) =>
+        const startHook = await context.session.hook(NativeSessionHook.Context, (event) =>
           tracker.running(event.sessionID),
         );
         registering.defer(startHook.dispose);

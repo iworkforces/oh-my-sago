@@ -86,6 +86,7 @@ const precomputedID = await (async () => {
     name: "fixture-precomputed-todo",
     text: precomputedID,
   });
+  await command(host, "fixture-precomputed-todo", "with later write");
 }
 console.log(
   JSON.stringify({

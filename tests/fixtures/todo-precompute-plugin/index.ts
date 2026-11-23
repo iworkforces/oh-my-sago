@@ -2,12 +2,23 @@ import assert from "node:assert/strict";
 import { Plugin } from "@opencode/plugin";
 import { createClientBridge } from "../../../src/client/index.js";
 import { raceAbort } from "../../../src/client/signal.js";
-import { CompactionStatus, NativeTool, RecordType } from "../../../src/enums.js";
+import { TodoLookupUnavailable } from "../../../src/client/todos.js";
+import {
+  CompactionStatus,
+  NativeTool,
+  RecordType,
+  TodoPriority,
+  TodoStatus,
+} from "../../../src/enums.js";
+import { NativeSessionHook } from "../../../src/hooks.js";
 import { toastRpc } from "../../../src/toast.js";
 import { hasCompletedTodo } from "../client-plugin/todos.js";
 import { answer, scriptedProvider } from "../scripted-provider.js";
 
-const todos = [{ content: "retain the precomputed todo", status: "in_progress" }];
+const todos = [{ content: "retain the precomputed todo", status: TodoStatus.InProgress }];
+const laterTodos = [
+  { content: "write another todo after precompute", status: TodoStatus.Completed },
+];
 const summary = "## Objective\n- precomputed summary receipt";
 const marker = "fixture-compaction-request";
 
@@ -31,28 +42,25 @@ export default Plugin.define({
         return answer(summary);
       }
       const last = request.prompt.findLast((part) => part.role === "user" || part.role === "tool");
-      if (
-        last?.role === "user" &&
-        last.content.some((part) => part.type === "text" && part.text === "fixture todo")
-      ) {
+      const text =
+        last?.role === "user" ? last.content.find((part) => part.type === "text")?.text : undefined;
+      if (text === "fixture todo" || text === "fixture later todo") {
         return {
           ...answer(""),
           content: [
             {
               type: "tool-call",
-              toolCallId: "fixture-precomputed-todo",
+              toolCallId:
+                text === "fixture todo" ? "fixture-precomputed-todo" : "fixture-later-todo",
               toolName: NativeTool.TodoWrite,
-              input: JSON.stringify({ todos }),
+              input: JSON.stringify({ todos: text === "fixture todo" ? todos : laterTodos }),
             },
           ],
           finishReason: { unified: "tool-calls", raw: "tool_calls" },
         };
       }
       const response = answer("fixture reply");
-      if (
-        last?.role === "user" &&
-        last.content.some((part) => part.type === "text" && part.text === "fixture anchor")
-      ) {
+      if (text === "fixture anchor") {
         return {
           ...response,
           usage: {
@@ -71,7 +79,7 @@ export default Plugin.define({
     cleanup.defer(bridge.close);
     cleanup.defer(
       (
-        await context.session.hook("compaction", async (event) => {
+        await context.session.hook(NativeSessionHook.Compaction, async (event) => {
           if (event.sessionID !== target) return;
           const records = await context.session.context({ sessionID: event.sessionID });
           assert.equal(
@@ -85,11 +93,14 @@ export default Plugin.define({
         })
       ).dispose,
     );
-    const verify = async (sessionID: string) => {
+    const verify = async (
+      sessionID: string,
+      expected: readonly { content: string; status: TodoStatus }[] = todos,
+    ) => {
       const result = await bridge.input.client.session.todo({ path: { id: sessionID } });
       assert.deepEqual(
         result.data,
-        todos.map((todo) => ({ ...todo, priority: "medium" })),
+        expected.map((todo) => ({ ...todo, priority: TodoPriority.Medium })),
       );
     };
     cleanup.defer(
@@ -99,7 +110,8 @@ export default Plugin.define({
             name: "fixture-precomputed-todo",
             async execute(event) {
               const existing = event.prompt.text.trim();
-              if (existing !== "") {
+              const late = existing === "with later write";
+              if (existing !== "" && !late) {
                 await verify(existing);
                 return;
               }
@@ -120,6 +132,10 @@ export default Plugin.define({
                 const anchor = before.findLast((record) => record.type === RecordType.Assistant);
                 assert.ok(anchor?.tokens?.input === 145_000, JSON.stringify(anchor));
                 assert.equal(hasCompletedTodo(before), true);
+                if (late) {
+                  await prompt("fixture later todo");
+                  await verify(id, laterTodos);
+                }
                 release.resolve();
                 await context.session.compact({ sessionID: id }, options);
                 await context.session.wait({ sessionID: id }, options);
@@ -130,13 +146,22 @@ export default Plugin.define({
                   JSON.stringify(compacted),
                 );
                 assert.equal(compacted.summary, summary);
+                assert.equal(compacted.reason, "manual");
                 assert.equal(compacted.metadata?.["keepID"], anchor.id);
                 assert.equal(hasCompletedTodo(after), false);
                 assert.equal(summaryCalls, 1);
-                await assert.doesNotReject(
-                  verify(id),
-                  `consumed one background summary: anchor=${anchor.id} boundary=${compacted.id}; no visible TodoWrite`,
-                );
+                if (late) {
+                  await assert.rejects(
+                    bridge.input.client.session.todo({ path: { id } }),
+                    TodoLookupUnavailable,
+                  );
+                  await prompt("fixture later todo");
+                  await verify(id, laterTodos);
+                } else
+                  await assert.doesNotReject(
+                    verify(id),
+                    `consumed one background summary: anchor=${anchor.id} boundary=${compacted.id}; no visible TodoWrite`,
+                  );
                 await context.session.update({
                   sessionID: id,
                   metadata: { "omsago.fixture": { todoSession: id } },

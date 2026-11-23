@@ -2,8 +2,10 @@ import type { Plugin } from "@opencode/plugin";
 import type {
   SessionInfo,
   SessionMessageAssistantTool,
+  SessionMessageCompactionCompleted,
   SessionMessageInfo,
 } from "@opencode/client";
+import type { SessionCompaction } from "@opencode/plugin/promise/session";
 import type { Todo } from "@opencode-ai/sdk/v2";
 import { z } from "zod";
 import {
@@ -16,6 +18,7 @@ import {
   ToolRunStatus,
   todoStatuses,
 } from "../enums.js";
+import { nativeTodoListKey } from "../native-todo.js";
 import { BridgeError } from "./errors.js";
 
 const nativeTodos = z.array(
@@ -23,8 +26,14 @@ const nativeTodos = z.array(
 );
 const todoInput = z.object({ todos: nativeTodos });
 type NativeTodo = z.infer<typeof nativeTodos>[number];
-const checkpoints = z.array(z.object({ boundaryID: z.string(), todos: nativeTodos })).max(2);
+const boundaryCheckpoint = z.object({ boundaryID: z.string(), todos: nativeTodos });
+const anchorCheckpoint = z.object({ anchorID: z.string(), todos: nativeTodos });
+const checkpoints = z.array(z.union([boundaryCheckpoint, anchorCheckpoint])).max(2);
 type Checkpoints = z.infer<typeof checkpoints>;
+const boundaryCheckpointID = "boundaryID" satisfies keyof z.infer<typeof boundaryCheckpoint>;
+const anchorCheckpointID = "anchorID" satisfies keyof z.infer<typeof anchorCheckpoint>;
+
+const CompactionMetadataKey = { KeepID: "keepID", Recent: "recent" } as const;
 export const todoCheckpointKey = (sessionID: string): string => `omsago.todo:${sessionID}`;
 // OpenCode 2.3.2 assigns copied records msg_<fork event ID>_<sequence>.
 const forkedMessageID = /^msg_[a-zA-Z0-9]{26}_\d+$/;
@@ -56,7 +65,7 @@ function latestTodoRun(records: readonly SessionMessageInfo[]) {
 
 function writtenTodos(state: NonNullable<ReturnType<typeof latestTodoRun>>["state"]) {
   // The record's input precedes execute.before; the native result describes what ran.
-  const result = state.metadata?.["todos"];
+  const result = state.metadata?.[nativeTodoListKey];
   return result === undefined
     ? todoInput.safeParse(state.input).data?.todos
     : nativeTodos.safeParse(result).data;
@@ -73,6 +82,24 @@ function completedBoundary(records: readonly SessionMessageInfo[]) {
   return records.findLast(
     (r) => r.type === RecordType.Compaction && r.status === CompactionStatus.Completed,
   );
+}
+
+function checkpointAt(boundary: SessionMessageCompactionCompleted, stored: Checkpoints) {
+  const exact = stored.find(
+    (saved) => boundaryCheckpointID in saved && saved.boundaryID === boundary.id,
+  );
+  if (exact !== undefined) return exact.todos;
+  const anchor = boundary.metadata?.[CompactionMetadataKey.KeepID];
+  const recent = boundary.metadata?.[CompactionMetadataKey.Recent];
+  // 2.3.2 renders every hidden tail tool call here, without truncating its name.
+  // Use the text only to rule out a later write, never to reconstruct one.
+  if (
+    typeof anchor !== "string" ||
+    typeof recent !== "string" ||
+    recent.includes(`[Assistant tool call]: ${NativeTool.TodoWrite}(`)
+  )
+    return undefined;
+  return stored.find((saved) => anchorCheckpointID in saved && saved.anchorID === anchor)?.todos;
 }
 
 async function nativeList(
@@ -95,15 +122,16 @@ async function nativeList(
   const boundary = completedBoundary(owned);
   if (boundary === undefined) return [];
   if (end < owned.indexOf(boundary)) return undefined;
-  return (await readStored()).find((saved) => saved.boundaryID === boundary.id)?.todos;
+  return checkpointAt(boundary, await readStored());
 }
 
 /** Capture the visible native list before this compaction hides its source records. */
 export async function checkpointTodos(
   context: Plugin.Context,
-  sessionID: string,
+  request: Pick<SessionCompaction, "sessionID" | "messages">,
   options: Options,
 ): Promise<void> {
+  const { sessionID } = request;
   const [session, records] = await Promise.all([
     context.session.get({ sessionID }, options),
     context.session.context({ sessionID }, options),
@@ -112,20 +140,40 @@ export async function checkpointTodos(
   const boundary = records.findLast(
     (r) => r.type === RecordType.Compaction && r.status === CompactionStatus.Running,
   );
-  if (boundary === undefined) return; // Background precomputation need not become a compaction.
+  // A background compaction request ends before the measured assistant used as its anchor.
+  const prefix =
+    boundary === undefined ? new Set(request.messages.map((message) => message.id)) : undefined;
+  const last = prefix === undefined ? -1 : records.findLastIndex((record) => prefix.has(record.id));
+  const anchor =
+    last < 0
+      ? undefined
+      : records
+          .slice(last + 1)
+          .find(
+            (record) =>
+              record.type === RecordType.Assistant &&
+              record.time.completed !== undefined &&
+              record.tokens !== undefined &&
+              record.tokens.input + record.tokens.cache.read + record.tokens.cache.write > 0,
+          );
+  const captured = boundary ?? anchor;
+  if (captured === undefined) return;
   const stored = await readCheckpoints(context.storage, sessionID);
-  const todos = await nativeList(session, records, () => stored);
-  if (todos !== undefined) {
-    const completed = completedBoundary(records);
-    const effective = stored.find((saved) => saved.boundaryID === completed?.id);
-    const candidate = { boundaryID: boundary.id, todos };
-    // A failed or interrupted candidate does not replace the effective boundary.
-    options.signal.throwIfAborted();
-    await context.storage.set(
-      todoCheckpointKey(sessionID),
-      effective === undefined ? [candidate] : [effective, candidate],
-    );
-  }
+  const source = anchor === undefined ? records : records.slice(0, records.indexOf(anchor));
+  const todos = await nativeList(session, source, () => stored);
+  if (todos === undefined) return;
+  const candidate =
+    boundary === undefined ? { anchorID: captured.id, todos } : { boundaryID: captured.id, todos };
+  const completed = completedBoundary(records);
+  const effective = completed === undefined ? undefined : checkpointAt(completed, stored);
+  // A failed, interrupted, or unused candidate does not replace the effective boundary.
+  options.signal.throwIfAborted();
+  await context.storage.set(
+    todoCheckpointKey(sessionID),
+    completed === undefined || effective === undefined
+      ? [candidate]
+      : [{ boundaryID: completed.id, todos: effective }, candidate],
+  );
 }
 
 /** The native records could not establish a list. This is not a successful empty lookup. */
