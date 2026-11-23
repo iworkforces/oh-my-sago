@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { APICallError } from "@ai-sdk/provider";
 import { ContentKind, MessageRole, NativeTool, TodoStatus } from "../../../src/enums.js";
-import { aborted, answer, type Script, variantHeader } from "../scripted-provider.js";
+import { aborted, answer, type Script, testModel, variantHeader } from "../scripted-provider.js";
 
-export const clientVariants = ["low", "high"] as const;
+export const clientVariants = ["low", "high", "xhigh"] as const;
 /** The file, relative to the location, whose creation ends the `CLIENT_BACKGROUND` shell. */
 export const backgroundRelease = "client-background.release";
 const review = { content: "review the README", status: TodoStatus.InProgress } as const;
@@ -25,6 +25,7 @@ export const todoStages = {
 export interface VariantRequest {
   readonly text: string;
   readonly variant: string | undefined;
+  readonly reasoningEffort: unknown;
   readonly system: boolean;
 }
 
@@ -119,6 +120,7 @@ export function clientModel(): ClientModel {
       variants.push({
         text,
         variant: request.headers?.[variantHeader],
+        reasoningEffort: request.providerOptions?.[testModel.providerID]?.["reasoningEffort"],
         system: request.prompt.some(
           (message) =>
             message.role === MessageRole.System && message.content.includes("variant-system"),

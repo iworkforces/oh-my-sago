@@ -18,6 +18,7 @@ import { systemPrefix, systemProbe } from "./system.js";
 import { toastProbe, toastPrompt } from "./toasts.js";
 import { verifyRestoredTodos, verifyTodos } from "./todos.js";
 import { stopContinuation, verifyTurns } from "./turns.js";
+import { verifyLiveVariants } from "./variants.js";
 import { registerSessions } from "../../../src/session/index.js";
 
 const model = clientModel();
@@ -63,7 +64,10 @@ export default Plugin.define({
                   throw new Error("fixture stop hook failure");
               }
               if (part.text.includes(toastPrompt)) toastsProbe.request(bridge.input.client);
-              if (part.text.includes("CLIENT_THINK"))
+              if (
+                part.text.includes("CLIENT_THINK") &&
+                (!("variant" in output.message) || output.message.variant === undefined)
+              )
                 Object.assign(output.message, { variant: "high" });
               if (part.text.includes("CLIENT_UNKNOWN_MODEL")) {
                 const location = { directory: context.location.directory };
@@ -84,8 +88,10 @@ export default Plugin.define({
               for (const part of message.parts)
                 if (part.type === PartKind.Text) part.text += " messages hook";
           },
-          async "chat.params"(_input, output) {
+          async "chat.params"({ message }, output) {
             output.temperature = 0.25;
+            if ("variant" in message && typeof message.variant === "string")
+              output.options["reasoningEffort"] = message.variant;
           },
           async "experimental.session.compacting"(_input, output) {
             output.context.push("omsago_COMPACTION_CONTEXT");
@@ -112,6 +118,7 @@ export default Plugin.define({
               const locationScope = await verifyLocationScope(context, bridge);
               const retryRecovery = await verifyRetryRecovery(context, model);
               const subagents = await verifySubagents(context, model);
+              await verifyLiveVariants(context, bridge, model);
               await report(event.sessionID, {
                 ...result,
                 toastSessions,
