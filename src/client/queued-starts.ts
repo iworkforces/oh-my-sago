@@ -47,7 +47,13 @@ function binding(read: Reader, taskID: string, parentID: string) {
     : undefined;
 }
 
-type Launch = { readonly parentID: string; delivery?: Promise<unknown> };
+type Launch = {
+  readonly parentID: string;
+  readonly messageID: string;
+  attempts: number;
+  done: boolean;
+  delivery?: Promise<void>;
+};
 
 /** The primary request hook runs before the model, even if the native event stream is behind. */
 export class QueuedStarts {
@@ -66,7 +72,12 @@ export class QueuedStarts {
     if (this.#signal.aborted || !isReader(read) || this.#launches.has(read)) return;
     const task = binding(read, taskID, parentID);
     if (task === undefined) return;
-    const launch = { parentID };
+    const launch: Launch = {
+      parentID,
+      messageID: `msg_${crypto.randomUUID()}`,
+      attempts: 0,
+      done: false,
+    };
     this.#launches.set(read, launch);
     // The child's execution may already have started when the pending metadata arrives.
     if (task.status === OmoBackgroundStatus.Running && task.sessionId !== undefined)
@@ -88,51 +99,67 @@ export class QueuedStarts {
   }
 
   async #notify(read: Reader, taskID: string, launch: Launch, childID: string): Promise<void> {
+    if (launch.done || (launch.attempts >= 2 && !launch.delivery)) return;
+    // Share the checks as well as the actual send across concurrent running signals.
+    launch.delivery ??= this.#deliver(read, taskID, launch, childID)
+      .catch((error: unknown) => {
+        if (!this.#signal.aborted)
+          console.warn("omsago: Could not deliver a queued task start", {
+            parentID: launch.parentID,
+            childID,
+            error,
+          });
+      })
+      .finally(() => {
+        delete launch.delivery;
+      });
+    await launch.delivery;
+  }
+
+  async #deliver(read: Reader, taskID: string, launch: Launch, childID: string): Promise<void> {
     const { parentID } = launch;
     const signal = this.#signal;
     const options = { signal };
-    try {
-      if (launch.delivery) {
-        await raceAbort(signal, launch.delivery);
-        return;
-      }
-      const [todos, child] = await raceAbort(
+    const [todos, child] = await raceAbort(
+      signal,
+      Promise.all([
+        sessionTodos(this.#context, parentID, options),
+        this.#context.session.get({ sessionID: childID }, options),
+      ]),
+    );
+    const task = binding(read, taskID, parentID);
+    if (
+      signal.aborted ||
+      child.parentID !== parentID ||
+      child.location.directory !== this.#context.location.directory ||
+      child.time.idle !== undefined ||
+      !isBusy(child) ||
+      activeTasks()?.get(taskID) !== read ||
+      task?.status !== OmoBackgroundStatus.Running ||
+      task.sessionId !== childID ||
+      stoppedSince(child.location.directory, parentID, task.queuedAt.getTime())
+    )
+      return;
+
+    if (todos.some((todo) => todo.status === TodoStatus.Pending)) {
+      // Reuse the inbox ID: the host may have admitted a send whose acknowledgement was lost.
+      launch.attempts++;
+      await raceAbort(
         signal,
-        Promise.all([
-          sessionTodos(this.#context, parentID, options),
-          this.#context.session.get({ sessionID: childID }, options),
-        ]),
+        this.#context.session.synthetic(
+          {
+            sessionID: parentID,
+            id: launch.messageID,
+            description: "Queued background task started",
+            text: `Previously queued task ${taskID} started in child session ${childID}. If it corresponds to an existing ${TodoStatus.Pending} Todo, use ${NativeTool.TodoWrite} now to mark it ${TodoStatus.InProgress} and preserve every other row. Do not create a Todo or wait for completion.`,
+            metadata: { source: "omsago.queued-start", taskID, childID },
+            delivery: "steer",
+            resume: true,
+          },
+          options,
+        ),
       );
-      const task = binding(read, taskID, parentID);
-      if (
-        signal.aborted ||
-        child.parentID !== parentID ||
-        child.location.directory !== this.#context.location.directory ||
-        child.time.idle !== undefined ||
-        !isBusy(child) ||
-        activeTasks()?.get(taskID) !== read ||
-        task?.status !== OmoBackgroundStatus.Running ||
-        task.sessionId !== childID ||
-        stoppedSince(child.location.directory, parentID, task.queuedAt.getTime())
-      )
-        return;
-      launch.delivery ??= todos.some((todo) => todo.status === TodoStatus.Pending)
-        ? this.#context.session.synthetic(
-            {
-              sessionID: parentID,
-              description: "Queued background task started",
-              text: `Previously queued task ${taskID} started in child session ${childID}. If it corresponds to an existing ${TodoStatus.Pending} Todo, use ${NativeTool.TodoWrite} now to mark it ${TodoStatus.InProgress} and preserve every other row. Do not create a Todo or wait for completion.`,
-              metadata: { source: "omsago.queued-start", taskID, childID },
-              delivery: "steer",
-              resume: true,
-            },
-            options,
-          )
-        : Promise.resolve();
-      await raceAbort(signal, launch.delivery);
-    } catch (error) {
-      if (!signal.aborted)
-        console.warn("omsago: Could not deliver a queued task start", { parentID, childID, error });
     }
+    launch.done = true;
   }
 }
