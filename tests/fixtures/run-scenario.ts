@@ -16,6 +16,7 @@ export async function runScenario(script: string): Promise<ScenarioResult> {
     const names = ["home", "workspace", "config", "cache", "data", "state", "tmp"];
     await Promise.all(names.map((name) => mkdir(join(root, name))));
     const path = process.env["PATH"];
+    const prefix = process.env["OMSAGO_HOST_PREFIX"];
     assert.ok(path !== undefined && path !== "");
     const child = Bun.spawn(
       [
@@ -28,6 +29,7 @@ export async function runScenario(script: string): Promise<ScenarioResult> {
         cwd: fileURLToPath(new URL("../../", import.meta.url)),
         env: {
           PATH: path,
+          ...(prefix === undefined ? {} : { OMSAGO_HOST_PREFIX: prefix }),
           HOME: join(root, "home"),
           OPENCODE_TEST_HOME: join(root, "home"),
           XDG_CONFIG_HOME: join(root, "config"),

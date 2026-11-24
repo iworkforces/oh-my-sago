@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { type Json, json } from "../../src/domains/value.js";
 
-const require = createRequire(import.meta.url);
 const pluginInventory = z.object({
   data: z.array(
     z.object({
@@ -22,10 +21,21 @@ const pluginInventory = z.object({
   ),
 });
 
-function cliInstall() {
+export function cliInstall(): Pick<CliHost, "executable" | "runtime"> {
+  const prefix =
+    process.env["OMSAGO_HOST_PREFIX"] ?? fileURLToPath(new URL("../../", import.meta.url));
+  assert.ok(isAbsolute(prefix), "OMSAGO_HOST_PREFIX must be an absolute install prefix");
   const platform = process.platform === "win32" ? "windows" : process.platform;
-  const manifest = require.resolve(`@opencode/cli-${platform}-${process.arch}/package.json`);
-  const version = z.object({ version: z.string() }).parse(require(manifest)).version;
+  const manifest = join(
+    prefix,
+    "node_modules",
+    "@opencode",
+    `cli-${platform}-${process.arch}`,
+    "package.json",
+  );
+  const { version } = z
+    .object({ version: z.string() })
+    .parse(JSON.parse(readFileSync(manifest, "utf8")));
   const executable = join(
     dirname(manifest),
     "bin",
@@ -62,6 +72,7 @@ export async function cliHost(
   const runtime = (await new Response(version.stdout).text()).trim();
   assert.equal(await version.exited, 0);
   assert.equal(runtime, installed.runtime);
+  console.error(JSON.stringify({ executable: installed.executable, runtime }));
   const config = join(directory, "opencode.json");
   await Bun.write(
     config,
