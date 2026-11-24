@@ -7,7 +7,7 @@ import type { LegacyObserver } from "../domains/tools.js";
 import { forSession } from "../client/toast-session.js";
 import { ContentKind, NativeTool, SessionRequestKind } from "../enums.js";
 import { LegacyHook, NativeSessionHook } from "../hooks.js";
-import { offersVariant, requestContext } from "./model.js";
+import { offersVariant, requestContext, requestModel } from "./model.js";
 import { stripPromptMarkers } from "./markers.js";
 import { cleanInternalPrompts, transformMessages } from "./messages.js";
 import { transformPrompt } from "./prompt.js";
@@ -55,13 +55,17 @@ export async function registerSessions(
   observer: LegacyObserver,
 ): Promise<() => Promise<void>> {
   await using stack = new AsyncDisposableStack();
-  const request = async (event: SessionRequest): Promise<void> => {
+  const request = async (event: SessionRequest) => {
+    let selection: Awaited<ReturnType<typeof requestModel>> | undefined;
     let system = event.system;
     const systemTransformKey = LegacyHook.SystemTransform;
     if (hooks[systemTransformKey] !== undefined) {
       const output = { system: event.system.map((part) => part.text) };
-      const input = await requestContext(context, event);
-      await hooks[systemTransformKey]({ sessionID: event.sessionID, model: input.model }, output);
+      selection = await requestModel(context, event.model);
+      await hooks[systemTransformKey](
+        { sessionID: event.sessionID, model: structuredClone(selection.model) },
+        output,
+      );
       system = systemParts(event.system, output.system);
     }
     // transformMessages assigns event.messages only after its hook and repair succeed, so a failure
@@ -69,6 +73,7 @@ export async function registerSessions(
     await transformMessages(event, hooks);
     event.messages = cleanInternalPrompts(event.messages);
     event.system = system;
+    return selection;
   };
   stack.defer(
     (
@@ -110,10 +115,10 @@ export async function registerSessions(
   );
   const primary = async (event: SessionContext, turn?: Turn): Promise<void> => {
     state.apply(event, turn);
-    await request(event);
+    const selection = await request(event);
     const chatParamsKey = LegacyHook.ChatParams;
     if (hooks[chatParamsKey] !== undefined) {
-      const input = await requestContext(context, event);
+      const input = await requestContext(context, event, selection);
       const { temperature, topP, topK, maxTokens, ...rest } = event.options;
       const entries = Object.entries(rest);
       const output = {
@@ -176,7 +181,9 @@ export async function registerSessions(
   stack.defer(
     (
       await context.session.hook(NativeSessionHook.Title, (event) =>
-        forSession(event.sessionID, () => request(event)),
+        forSession(event.sessionID, async () => {
+          await request(event);
+        }),
       )
     ).dispose,
   );

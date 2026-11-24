@@ -112,23 +112,21 @@ export async function applySwitch(
   }
 }
 
-export async function requestContext(
+export async function requestModel(
   context: Plugin.Context,
-  request: Pick<SessionRequest, "sessionID" | "model"> & { readonly agent?: string },
-): Promise<Parameters<NonNullable<Hooks[typeof LegacyHook.ChatParams]>>[0]> {
+  selection: ModelSelection,
+): Promise<{ model: Model; provider: ProviderContext }> {
   const location = { directory: context.location.directory };
-  const [models, providers, session, records] = await Promise.all([
+  const [models, providers] = await Promise.all([
     context.model.list({ location }),
     context.provider.list({ location }),
-    context.session.get({ sessionID: request.sessionID }),
-    context.session.context({ sessionID: request.sessionID }),
   ]);
   const selected = models.data.find(
-    (model) => model.id === request.model.id && model.providerID === request.model.providerID,
+    (model) => model.id === selection.id && model.providerID === selection.providerID,
   );
-  const owner = providers.data.find((provider) => provider.id === request.model.providerID);
+  const owner = providers.data.find((provider) => provider.id === selection.providerID);
   if (selected === undefined || owner === undefined)
-    throw new BridgeError(404, `Unknown model ${request.model.providerID}/${request.model.id}`);
+    throw new BridgeError(404, `Unknown model ${selection.providerID}/${selection.id}`);
   const cost = selected.cost.find((tier) => tier.tier === undefined);
   const options = metadata({
     ...owner.settings,
@@ -189,6 +187,19 @@ export async function requestContext(
       models: { [model.id]: model },
     },
   };
+  return { model, provider };
+}
+
+export async function requestContext(
+  context: Plugin.Context,
+  request: Pick<SessionRequest, "sessionID" | "model"> & { readonly agent?: string },
+  selection?: Awaited<ReturnType<typeof requestModel>>,
+): Promise<Parameters<NonNullable<Hooks[typeof LegacyHook.ChatParams]>>[0]> {
+  const [{ model, provider }, session, records] = await Promise.all([
+    selection ?? requestModel(context, request.model),
+    context.session.get({ sessionID: request.sessionID }),
+    context.session.context({ sessionID: request.sessionID }),
+  ]);
   const message: UserMessage = latestUserInfo(session, records) ?? {
     id: `${request.sessionID}:request`,
     sessionID: request.sessionID,
