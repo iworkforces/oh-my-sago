@@ -1,12 +1,12 @@
 # oh-my-sago
 
-`oh-my-sago` (`omsago`) is an OpenCode v2 server plugin that runs the installed
-`oh-my-openagent` runtime through a compatibility bridge. It reuses OmO's agents,
-prompts, tools, hooks, and managers rather than maintaining copies of them.
+`oh-my-sago` (`omsago`) is an [OpenCode](https://github.com/anomalyco/opencode) server plugin that runs the installed
+[oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) runtime through a compatibility bridge. It reuses `OmO's` agents,
+prompts, tools, hooks, and managers.
 
 ## Installation
 
-Add the npm package to `plugins` in your OpenCode v2 `opencode.json` or
+Add the npm package to `plugins` in your [OpenCode](https://github.com/anomalyco/opencode) `opencode.json` or
 `opencode.jsonc`:
 
 ```json
@@ -16,13 +16,13 @@ Add the npm package to `plugins` in your OpenCode v2 `opencode.json` or
 }
 ```
 
-OpenCode loads the package from npm. Use a specific version such as
+[OpenCode](https://github.com/anomalyco/opencode) loads the package from npm. Use a specific version such as
 `omsago@1.1.16` to pin it. Do not load `oh-my-openagent` or `oh-my-opencode`
-alongside `omsago`; it starts OmO itself. OpenCode watches for config changes.
+alongside `omsago`; it starts OmO itself. [OpenCode](https://github.com/anomalyco/opencode) watches for config changes.
 To force a reload, run `/reload` in the TUI or `opencode reload` from a shell.
 
 OmO retains ownership of its own configuration and migrations. In its shared
-`.omo/omo.json` or `.omo/omo.jsonc`, OpenCode engine settings belong under the
+`.omo/omo.json` or `.omo/omo.jsonc`, [OpenCode](https://github.com/anomalyco/opencode) engine settings belong under the
 literal `[opencode]` key. For example:
 
 ```json
@@ -35,30 +35,30 @@ literal `[opencode]` key. For example:
 }
 ```
 
-Select a model available in your OpenCode v2 installation. Provider credentials stay
-with OpenCode v2; the bridge does not implement another authentication system.
+Select a model available in your [OpenCode](https://github.com/anomalyco/opencode) installation. Provider credentials stay
+with [OpenCode](https://github.com/anomalyco/opencode); the bridge does not implement another authentication system.
 
 ## Built-in media skills
 
-Ask OpenCode to generate media directly, or name the skill in your request:
+Ask [OpenCode](https://github.com/anomalyco/opencode) to generate media directly, or name the skill in your request:
 
 | Skill            | Example request                                                                                                       |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `generate-image` | “Use the generate-image skill to make the background of `assets/product.png` pale blue without changing the product.” |
 | `generate-video` | “Use the generate-video skill to create a five-second clip starting on `assets/cup.png`.”                             |
 
-These skills are defaults. To replace one, use the same OpenCode skill ID, for example
+These skills are defaults. To replace one, use the same [OpenCode](https://github.com/anomalyco/opencode) skill ID, for example
 `skills/generate-image/SKILL.md` in your project. The skills apply to actual generation,
 not prompt writing or media analysis.
-They use OpenCode 2.4.0's native `generate_image` and `generate_video` tools, which require
+They use [OpenCode](https://github.com/anomalyco/opencode) 2.x's native `generate_image` and `generate_video` tools, which require
 an available [provider and model](https://opencode.ai/docs/providers/) for the requested media
 type and permission to use the tool and its inputs and outputs. A submission starts a background
-job; OpenCode's later notice reports the saved path(s) or a failure.
+job; [OpenCode](https://github.com/anomalyco/opencode)'s later notice reports the saved path(s) or a failure.
 
-## OpenCode sidebar
+## [OpenCode](https://github.com/anomalyco/opencode) sidebar
 
 The single server config entry also enables the sidebar and toasts. The
-[OpenCode CLI](https://opencode.ai/docs/cli/plugins) discovers `omsago/tui`
+[[OpenCode](https://github.com/anomalyco/opencode) CLI](<https://opencode.ai/docs/cli/plugins>) discovers `omsago/tui`
 from the connected server's plugin list, including when the server is remote.
 Do not add a second `omsago` entry to `cli.json`; that list is for CLI-only plugins.
 
@@ -68,7 +68,7 @@ reasoning variant changes. It polls about once a second only when the server
 does not expose the watch method. Each row disappears when its own work ends,
 even if its descendants are still active. A waiting row names the kinds of work
 the subagent itself waits for, such as a shell or video generation; work a
-descendant started stays on that descendant's row. `default` means OpenCode
+descendant started stays on that descendant's row. `default` means [OpenCode](https://github.com/anomalyco/opencode)
 did not select a named reasoning variant. No tmux configuration is needed.
 
 ## Implemented server behavior
@@ -79,7 +79,7 @@ did not select a named reasoning variant. No tmux configuration is needed.
   permission checks, shell environment hooks, and legacy configuration changes.
   Tool execution still uses the original OmO validators. Edits from a legacy
   TodoWrite after-hook reach the model without replacing the native todo list.
-  OpenCode publishes the list when the tool completes, so a slow configured
+  [OpenCode](https://github.com/anomalyco/opencode) publishes the list when the tool completes, so a slow configured
   post-tool hook also delays the sidebar update.
 - Session hooks adapt prompts, message and system transformations, generation
   parameters, request headers, and compaction context. Unchanged native media,
@@ -87,17 +87,17 @@ did not select a named reasoning variant. No tmux configuration is needed.
 - A generated legacy SDK client routes discovery, session operations, prompts,
   cancellation, status, messages, and compaction to native v2 APIs. Native events
   are translated for OmO's existing managers.
-- OpenCode starts one plugin instance, and so one OmO runtime, per directory, but
+- [OpenCode](https://github.com/anomalyco/opencode) starts one plugin instance, and so one OmO runtime, per directory, but
   publishes every directory's session events on one bus. Each instance translates
   only its own directory's sessions, so one finished turn produces one
   `session.idle` and at most one todo-continuation countdown and prompt.
-- An OpenCode v2 session can go idle while work it owns still runs, such as a
+- An [OpenCode](https://github.com/anomalyco/opencode) session can go idle while work it owns still runs, such as a
   background shell or a Code Mode script that outlived its call, and that
   work's notice wakes the session again. omsago holds back `session.idle` and
   keeps reporting the session busy until it goes idle with none of its own work
   left. Otherwise OmO would complete a background task early, then abort and
   delete its session while the subagent was still working.
-- OpenCode reports a finished subagent to its parent by itself, and that report
+- [OpenCode](https://github.com/anomalyco/opencode) reports a finished subagent to its parent by itself, and that report
   wakes an idle parent at once. OmO's background task notice would then find the
   parent busy and wait for that turn to end, for up to a minute. So when a child
   session that OmO created goes idle while its parent is idle, omsago sends OmO
@@ -105,7 +105,7 @@ did not select a named reasoning variant. No tmux configuration is needed.
   open. OmO completes the task by aborting the child, which answers `false` and
   leaves the turn alone, then prompts the parent with its notice. That notice,
   and no other prompt to the parent, ends the hold, so the parent wakes to OmO's
-  notice with OpenCode's report right behind it. A notice that names only other
+  notice with [OpenCode](https://github.com/anomalyco/opencode)'s report right behind it. A notice that names only other
   tasks leaves the child held for its own. omsago tells tasks apart by the id
   OmO's tools report for the child, or name in a retry notice, and otherwise by
   the description in the child's title. A task OmO launched before it could
@@ -138,7 +138,7 @@ did not select a named reasoning variant. No tmux configuration is needed.
   younger than 5 seconds only once the task is 5 seconds old, so for such a
   task the 1 second starts then. Input that reaches the held child continues the
   same turn, and the child reports busy again. A child with an active `/goal` is
-  not held, because the goal can continue its turn. Without OpenCode's goal
+  not held, because the goal can continue its turn. Without [OpenCode](https://github.com/anomalyco/opencode)'s goal
   plugin, children are held as usual. A child whose goal cannot be read is not
   held, and omsago logs the first of such failures in a row. When OmO's config
   disables its `background-notification` hook, OmO sends no notices, so omsago
@@ -150,7 +150,7 @@ did not select a named reasoning variant. No tmux configuration is needed.
   the parent's tasks still runs. The wait lasts at most 6 seconds past the
   latest such abort or notice. Other prompts to the parent, and notices of
   other tasks, leave it reporting `idle`. OmO then sends the notice at once
-  instead of waiting for the parent's turn to end, and OpenCode steers it into
+  instead of waiting for the parent's turn to end, and [OpenCode](https://github.com/anomalyco/opencode) steers it into
   that turn. This also covers a child that finishes while its parent is busy
   with another child's report. An abort from the parent's own work, such as a
   synchronous `task` collecting its result, leaves the parent's status alone,
@@ -158,13 +158,13 @@ did not select a named reasoning variant. No tmux configuration is needed.
 - OmO records a background notice without a reply when the parent was active
   moments ago, then sends it again a few seconds later to wake the parent,
   alone or merged with newer notices. When OmO wants the notice answered,
-  omsago wakes the parent for it at once, unless OpenCode's report of a child
+  omsago wakes the parent for it at once, unless [OpenCode](https://github.com/anomalyco/opencode)'s report of a child
   the notice releases is about to. Each notice is recorded once: a repeat of
-  one still waiting in OpenCode's inbox only wakes the parent, and one the
+  one still waiting in [OpenCode](https://github.com/anomalyco/opencode)'s inbox only wakes the parent, and one the
   parent answered, or is answering in a running turn, is left out of the new
   prompt. A notice whose turn ended without an answer is recorded again.
   omsago remembers notices for 10 minutes, well past OmO's last resend.
-- OpenCode also reports the children of OmO's synchronous `task` and `look_at`,
+- [OpenCode](https://github.com/anomalyco/opencode) also reports the children of OmO's synchronous `task` and `look_at`,
   whose tool result already gave the parent the child's answer. omsago leaves
   such a report out of the parent's model requests, unless it alone started the
   turn. It stays in the session history.
@@ -183,7 +183,7 @@ did not select a named reasoning variant. No tmux configuration is needed.
 - Tools that OmO's configuration turns off in `tools`, such as `grep_app_*` or
   the task tools that its task system replaces, become native deny rules, so the
   model does not see them. OmO's per-agent permissions can still allow them.
-- When OpenCode reloads the plugin, it closes the old instance before the new
+- When [OpenCode](https://github.com/anomalyco/opencode) reloads the plugin, it closes the old instance before the new
   one finishes starting, while tool calls from a turn already under way can
   still be running in the old OmO runtime. A closed instance forwards those
   client calls to the newer instance for the same directory, waiting up to 10
@@ -203,7 +203,7 @@ manager confirms generic idle errors over multiple observations.
 ## Compatibility boundaries
 
 omsago does not start OmO's own TUI or manage tmux panes. The sidebar and toasts
-use OpenCode's native TUI. OmO workspace adapters are not ported.
+use [OpenCode](https://github.com/anomalyco/opencode)'s native TUI. OmO workspace adapters are not ported.
 
 The client facade is deliberately limited to implemented routes. Unsupported
 legacy calls return an error, usually HTTP 501, rather than an empty successful
@@ -219,7 +219,7 @@ matching checkpoint, the lookup fails instead of reporting an empty list.
 OmO's configuration hook runs against a view that omsago builds from the native
 v2 runtime, not against your merged `opencode.json`. That view carries only
 agents, the selected model, and commands, so OmO never sees `mcp`,
-`permission`, `default_agent`, `formatter`, or `skills`. OpenCode still
+`permission`, `default_agent`, `formatter`, or `skills`. [OpenCode](https://github.com/anomalyco/opencode) still
 applies those fields natively, after OmO's, so your own settings take
 precedence:
 
@@ -249,7 +249,7 @@ background tasks, so its toasts cannot be traced to the right one.
 
 OmO keeps some clients in module-level state that the most recently started
 instance replaces, including the client behind its session tools and its
-background-task toasts. When one OpenCode process runs OmO for several
+background-task toasts. When one [OpenCode](https://github.com/anomalyco/opencode) process runs OmO for several
 directories at once, those features can use the client of the directory that
 started last. omsago cannot scope that state without changing OmO.
 
@@ -266,15 +266,15 @@ without a v2 equivalent such as compaction autocontinue, are not claimed as
 compatible.
 
 Legacy `chat.params` hooks can remove request-level settings and replace their
-provider options. OpenCode chooses the model and variant before this hook runs
+provider options. [OpenCode](https://github.com/anomalyco/opencode) chooses the model and variant before this hook runs
 and applies model defaults afterward. A late variant change, or deletion of a
 configured default, does not change that native selection or default.
 
 Legacy prompt `tools` maps are appended to the native session's permission
-list. Later maps do not remove omitted rules. OpenCode exposes one list and
+list. Later maps do not remove omitted rules. [OpenCode](https://github.com/anomalyco/opencode) exposes one list and
 does not distinguish rules added by the bridge from native rules.
 
-Development and the peer dependency pin Effect 4.1.5. OpenCode supplies its
+Development and the peer dependency pin Effect 4.1.5. [OpenCode](https://github.com/anomalyco/opencode) supplies its
 own Effect and plugin runtime instances when loading the plugin; do not bundle
 a second runtime into the plugin. The integration suite uses that native loader
 rather than importing an embedded host with a different dependency graph.
