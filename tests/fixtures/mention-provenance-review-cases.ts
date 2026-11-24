@@ -1,6 +1,15 @@
+import assert from "node:assert/strict";
 import { deflateSync } from "node:zlib";
 import type { SessionPrompt } from "@opencode/plugin/promise/session";
-import { file, inline, legacyFile, nativeFile, range, type SdkCase } from "./mention-cases.js";
+import {
+  file,
+  inline,
+  legacyFile,
+  nativeFile,
+  range,
+  type MentionOutcome,
+  type SdkCase,
+} from "./mention-cases.js";
 
 const replacedImageText = "Provenance: a later native hook replaces this image";
 const nativeDataSourceText = "Provenance: native source is a data URI";
@@ -8,6 +17,7 @@ const staleDataSourceText = "Provenance: URI source unchanged but native data re
 const replacement = "data:text/plain,other%20inline%20bytes";
 const equivalentText = "Provenance: equivalent native slots for @symbol";
 const imageName = "oversize.png";
+const normalizedText = "Provenance: native image normalization";
 
 function pngChunk(type: string, bytes: Buffer): Buffer {
   const chunk = Buffer.alloc(12 + bytes.length);
@@ -53,6 +63,39 @@ export function nativeEditReview(event: SessionPrompt): void {
   if (event.prompt.text === staleDataSourceText && attachment !== undefined)
     attachment.uri = replacement;
   if (event.prompt.text === equivalentText) event.prompt.files?.reverse();
+}
+
+/** Only 2.4.1 is qualified for private image normalization. Other hosts bind the input bytes. */
+export function imageExpectation(
+  expected: MentionOutcome,
+  stored: {
+    readonly id: string;
+    readonly files?: readonly { readonly data: string; readonly mime: string }[] | undefined;
+  },
+  version: string,
+): MentionOutcome {
+  const text = expected.native.text;
+  if (version === "2.4.1" || (text !== normalizedText && text !== replacedImageText))
+    return expected;
+  const [input] = expected.hook.attachments;
+  const [image] = stored.files ?? [];
+  assert.ok(input?.type === "file" && input.url !== undefined && image !== undefined);
+  assert.match(image.mime, /^image\//);
+  const original = Buffer.from(input.url.slice(input.url.indexOf(",") + 1), "base64");
+  const matches = Buffer.from(image.data, "base64").equals(original);
+  if (text === replacedImageText)
+    assert.equal(matches, false, "native replacement must change the image bytes");
+  const { url: _url, ...attachment } = input;
+  return {
+    ...expected,
+    native: { ...expected.native, files: [{ name: imageName, source: { type: "inline" } }] },
+    legacy: {
+      text,
+      attachments: [
+        matches ? attachment : { ...attachment, id: `${stored.id}:file:0`, mime: image.mime },
+      ],
+    },
+  };
 }
 
 export function provenanceReviewCases(directory: string): readonly SdkCase[] {
@@ -112,7 +155,6 @@ export function provenanceReviewCases(directory: string): readonly SdkCase[] {
         },
       }) as const,
   );
-  const normalizedText = "Provenance: native image normalization";
   return [
     {
       method: "promptAsync",

@@ -66,12 +66,79 @@ function resultText(part: ToolResultPart): string | undefined {
   }
 }
 
-type Output = { readonly text: string; readonly lines: ReadonlySet<string> };
+type OutputLines = ReadonlySet<string>;
+type LineIndex = Map<string, OutputLines[]>;
+
+class ChildIDNode {
+  readonly next = new Map<number, ChildIDNode>();
+  fallback?: ChildIDNode;
+  suffix: ChildIDNode | undefined;
+  index?: LineIndex;
+}
+
+function advance(start: ChildIDNode | undefined, unit: number): ChildIDNode | undefined {
+  for (let node = start; node !== undefined; node = node.fallback) {
+    const next = node.next.get(unit);
+    if (next !== undefined) return next;
+  }
+  return undefined;
+}
+
+function childIDMatcher(children: ReadonlyMap<string, LineIndex>) {
+  const [only] = children;
+  if (children.size === 1 && only !== undefined) {
+    const [id, index] = only;
+    const found = new Set([index]);
+    const absent = new Set<LineIndex>();
+    return (text: string) => (text.includes(id) ? found : absent);
+  }
+
+  // Aho-Corasick over UTF-16 code units, the same alphabet as String.includes.
+  const root = new ChildIDNode();
+  for (const [id, index] of children) {
+    let node = root;
+    for (let i = 0; i < id.length; i++) {
+      const unit = id.charCodeAt(i);
+      let next = node.next.get(unit);
+      if (next === undefined) {
+        next = new ChildIDNode();
+        node.next.set(unit, next);
+      }
+      node = next;
+    }
+    node.index = index;
+  }
+  const queue = [root];
+  for (const node of queue) {
+    for (const [unit, next] of node.next) {
+      const fallback = advance(node.fallback, unit) ?? root;
+      next.fallback = fallback;
+      next.suffix = fallback.index === undefined ? fallback.suffix : fallback;
+      queue.push(next);
+    }
+  }
+  return (text: string) => {
+    const found = new Set<LineIndex>();
+    if (root.index !== undefined) found.add(root.index);
+    let node = root;
+    for (let i = 0; i < text.length; i++) {
+      node = advance(node, text.charCodeAt(i)) ?? root;
+      let match = node.index === undefined ? node.suffix : node;
+      // A previously emitted ID already emitted every matching suffix of that ID.
+      while (match?.index !== undefined && !found.has(match.index)) {
+        found.add(match.index);
+        match = match.suffix;
+      }
+    }
+    return found;
+  };
+}
 
 /** Index only whole lines requested by child reports, and only from results preceding the report. */
 export class ReturnedAnswers {
   readonly #reports = new Map<RequestMessage, Report>();
-  readonly #byLine = new Map<string, Output[]>();
+  readonly #byChild = new Map<string, LineIndex>();
+  #matchChildren?: (text: string) => ReadonlySet<LineIndex>;
   readonly #lookAt = new Map<string, boolean>();
   #remaining = 0;
 
@@ -81,9 +148,12 @@ export class ReturnedAnswers {
       if (report === undefined) continue;
       this.#reports.set(message, report);
       this.#remaining++;
-      for (const line of report.lines) {
-        if (!this.#byLine.has(line)) this.#byLine.set(line, []);
+      let byLine = this.#byChild.get(report.childID);
+      if (byLine === undefined) {
+        byLine = new Map<string, OutputLines[]>();
+        this.#byChild.set(report.childID, byLine);
       }
+      for (const line of report.lines) if (!byLine.has(line)) byLine.set(line, []);
       if (report.lookAtAnswer !== undefined) this.#lookAt.set(report.lookAtAnswer, false);
     }
   }
@@ -99,14 +169,19 @@ export class ReturnedAnswers {
         if (this.#lookAt.has(answer)) this.#lookAt.set(answer, true);
         continue;
       }
+      this.#matchChildren ??= childIDMatcher(this.#byChild);
+      const children = this.#matchChildren(output);
+      if (children.size === 0) continue;
       const lines = new Set<string>();
-      const entry = { text: output, lines };
       for (const raw of output.split("\n")) {
         const line = words(raw);
-        const bucket = this.#byLine.get(line);
-        if (bucket !== undefined && !lines.has(line)) {
-          lines.add(line);
-          bucket.push(entry);
+        if (lines.has(line)) continue;
+        for (const byLine of children) {
+          const bucket = byLine.get(line);
+          if (bucket !== undefined) {
+            lines.add(line);
+            bucket.push(lines);
+          }
         }
       }
     }
@@ -119,17 +194,13 @@ export class ReturnedAnswers {
     if (report.lookAtAnswer !== undefined && this.#lookAt.get(report.lookAtAnswer) === true)
       return true;
     const { lines } = report;
-    let candidates: readonly Output[] | undefined;
+    const byLine = this.#byChild.get(report.childID);
+    let candidates: readonly OutputLines[] | undefined;
     for (const line of lines) {
-      const matches = this.#byLine.get(line);
+      const matches = byLine?.get(line);
       if (matches === undefined || matches.length === 0) return false;
       if (candidates === undefined || matches.length < candidates.length) candidates = matches;
     }
-    return (
-      candidates?.some(
-        (entry) =>
-          entry.text.includes(report.childID) && lines.every((line) => entry.lines.has(line)),
-      ) ?? false
-    );
+    return candidates?.some((output) => lines.every((line) => output.has(line))) ?? false;
   }
 }

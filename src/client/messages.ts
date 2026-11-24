@@ -33,6 +33,15 @@ export function parseMessageCursor(input: string): MessageCursor {
   }
 }
 
+function isUserRecord(record: SessionMessageInfo) {
+  return (
+    record.type === RecordType.User ||
+    record.type === RecordType.Synthetic ||
+    record.type === RecordType.System ||
+    record.type === RecordType.Skill
+  );
+}
+
 function* projectedMessages(
   session: SessionInfo,
   records: readonly SessionMessageInfo[],
@@ -43,21 +52,19 @@ function* projectedMessages(
   // Ignore switches and non-message records when deciding which assistant an idle can annotate.
   let pending: ProjectedAssistant | undefined;
   for (const record of records) {
+    if (isUserRecord(record)) {
+      if (pending !== undefined) yield pending;
+      pending = undefined;
+      yield { kind: RecordType.User, record, agent, model };
+      parentID = record.id;
+      continue;
+    }
     switch (record.type) {
       case RecordType.AgentSwitched:
         agent = record.agent;
         break;
       case RecordType.ModelSwitched:
         model = record.model;
-        break;
-      case RecordType.User:
-      case RecordType.Synthetic:
-      case RecordType.System:
-      case RecordType.Skill:
-        if (pending !== undefined) yield pending;
-        pending = undefined;
-        yield { kind: RecordType.User, record, agent, model };
-        parentID = record.id;
         break;
       case RecordType.Assistant:
         if (pending !== undefined) yield pending;
@@ -81,12 +88,22 @@ function* projectedMessages(
   if (pending !== undefined) yield pending;
 }
 
-/** Walk record order for parent/model attribution; materialize only the requested message bodies. */
+/** Project a full snapshot, or just the known messages targeted by a passive event batch. */
 export function* legacyMessageEntries(
   session: SessionInfo,
   records: readonly SessionMessageInfo[],
   ids?: ReadonlySet<string>,
 ): Generator<LegacyMessage, void> {
+  if (ids?.size === 1) {
+    const record = records.at(-1);
+    // A final native assistant has its own model and no following idle to annotate it.
+    // Its only prefix dependency is the nearest user-like record in THIS snapshot.
+    if (record?.type === RecordType.Assistant && ids.has(record.id)) {
+      const parentID = records.findLast(isUserRecord)?.id ?? "";
+      yield assistantEntry(session, { kind: RecordType.Assistant, record, parentID });
+      return;
+    }
+  }
   for (const entry of projectedMessages(session, records)) {
     if (ids === undefined || ids.has(entry.record.id)) yield messageEntry(session, entry);
   }

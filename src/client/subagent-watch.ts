@@ -11,10 +11,14 @@ type Scope = {
   readonly listeners: Set<Listener>;
 };
 
-/** Tracks a scope even between requests, so a lost answer or a change back cannot hide a revision. */
+// Keep room for recent navigation and lost replies without revisiting every past session on reconnect.
+const maxIdlePresentScopes = 128;
+
+/** Tracks recent scopes between requests, so a lost answer or a change back cannot hide a revision. */
 export class SubagentWatch {
   readonly #generation = randomUUID();
   readonly #scopes = new Map<string, Scope>();
+  readonly #idlePresentScopes = new Set<string>();
   readonly #readRows: () => ReadRows;
   readonly #exists: (sessionID: string) => boolean;
   #revision = 0;
@@ -40,16 +44,22 @@ export class SubagentWatch {
       scope = { snapshot, present: exists, listeners: new Set() };
       this.#scopes.set(sessionID, scope);
     }
-    if (cursor !== scope.snapshot.cursor) return scope.snapshot;
+    if (cursor !== scope.snapshot.cursor) {
+      if (scope.present && scope.listeners.size === 0) this.#retainIdle(sessionID);
+      return scope.snapshot;
+    }
 
     const { promise, resolve } = Promise.withResolvers<SubagentWatchSnapshot>();
+    if (scope.present && scope.listeners.size === 0) this.#idlePresentScopes.delete(sessionID);
     scope.listeners.add(resolve);
     try {
       return await raceAbort(signal, promise);
     } finally {
-      scope.listeners.delete(resolve);
-      if (scope.listeners.size === 0 && !scope.present && this.#scopes.get(sessionID) === scope)
-        this.#scopes.delete(sessionID);
+      // Refresh detaches the listeners it answered. Their cleanup must not touch the index again.
+      if (scope.listeners.delete(resolve) && scope.listeners.size === 0) {
+        if (scope.present) this.#retainIdle(sessionID);
+        else this.#scopes.delete(sessionID);
+      }
     }
   }
 
@@ -69,9 +79,25 @@ export class SubagentWatch {
         scope.present = false;
         scope.snapshot = this.#missing(sessionID);
         this.#scopes.delete(sessionID);
+        this.#idlePresentScopes.delete(sessionID);
       }
+      // A refresh without readers updates the snapshot, but does not make it more recently used.
+      if (scope.listeners.size === 0) continue;
       for (const resolve of scope.listeners) resolve(scope.snapshot);
       scope.listeners.clear();
+      if (scope.present) this.#retainIdle(sessionID);
+    }
+  }
+
+  #retainIdle(sessionID: string): void {
+    this.#idlePresentScopes.delete(sessionID);
+    this.#idlePresentScopes.add(sessionID);
+    if (this.#idlePresentScopes.size <= maxIdlePresentScopes) return;
+
+    const oldest = this.#idlePresentScopes.values().next();
+    if (oldest.done !== true) {
+      this.#idlePresentScopes.delete(oldest.value);
+      this.#scopes.delete(oldest.value);
     }
   }
 

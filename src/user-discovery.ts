@@ -185,13 +185,11 @@ export async function registerUserDiscovery(context: Plugin.Context): Promise<Us
   }
   const existing = new Set((await context.command.list()).data.map((command) => command.name));
   const registration = await context.skill.transform((editor) => {
+    const names = new Set(editor.list().map((entry) => entry.name));
     for (const skill of skills.values()) {
-      if (
-        editor.get(skill.id) !== undefined ||
-        editor.list().some((entry) => entry.name === skill.name)
-      )
-        continue;
+      if (editor.get(skill.id) !== undefined || names.has(skill.name)) continue;
       editor.add(skill);
+      names.add(skill.name);
     }
   });
   return {

@@ -308,7 +308,7 @@ export function clientEvents(
           !previous.needsFull &&
           changedIDs !== undefined &&
           previous.recordCount === records.length &&
-          Array.from(changedIDs).every((id) => previous.entries.has(id));
+          changedIDs.isSubsetOf(previous.entries);
         const updated = new Map<string, Signature>();
         for (const { info, parts } of legacyMessageEntries(
           session,

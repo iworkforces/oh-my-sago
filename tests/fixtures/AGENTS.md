@@ -42,6 +42,22 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
 4. Emit one JSON result on stdout and put diagnostics on stderr. The caller checks
    `expect(result.exitCode, result.stderr).toBe(0)` before comparing the parsed JSON.
 
+## Upstream host canary
+
+The separate `host-compat.yml` workflow runs the public npm `latest` stable weekly or an exact
+version on manual dispatch. It never changes the plugin's locked dependencies or triggers release.
+To run the same probes locally, install `@opencode/cli@<exact-version>` with `npm install --prefix`
+in an independent temporary directory with `--ignore-scripts`, temporary HOME and cache. Run
+`OMSAGO_HOST_PREFIX=<absolute-prefix> bun run tests/fixtures/host-compat.ts <exact-version>`.
+Only the host prefix is forwarded into the isolated scenario environment. The runner checks a
+missing child install cannot fall back to an ancestor and reports each validated child executable.
+
+The packed server/API/TUI and mention fixtures run on every candidate. Only 2.4.1 is qualified
+for private normalized-image identity; other hosts must preserve legacy ID/MIME only when the
+stored bytes match. The cancellation probe checks caller abandonment before and during native
+work. It verifies the known ignored native signals on 2.4.1 and requires other candidates to
+interrupt the native calls themselves before treating their signal support as qualified.
+
 ## Timeouts and cleanup
 
 - `host.request` has a 60 s deadline, the CLI a 90 s deadline, and the scenario child a 100 s
