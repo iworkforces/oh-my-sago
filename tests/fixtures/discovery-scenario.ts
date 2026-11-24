@@ -131,7 +131,7 @@ await markdown(join(nestedCommands, "0.data"), "nested $ARGUMENTS");
 for (const alias of ["1.data", "alternate.md", "Review.md"])
   await symlink("0.data", join(nestedCommands, alias));
 await markdown(
-  join(homedir(), ".opencode", "skills", "collection", "deep", "nested", "SKILL.md"),
+  join(homedir(), ".opencode", "skills", "skill-1", "deep", "nested", "SKILL.md"),
   "---\nname: discovery-nested\ndescription: nested directory\n---\nNested instructions.",
 );
 const target = join(directory, "real-skill");
