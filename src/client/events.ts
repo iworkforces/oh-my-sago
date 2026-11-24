@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { type Plugin, Rpc } from "@opencode/plugin";
 import type { OpenCodeEvent, SessionInfo, SessionMessageInfo } from "@opencode/client";
 import type { SelectedEvent } from "@opencode/client/promise/api";
-import type { Event, EventTodoUpdated, SessionMessagesResponse } from "@opencode-ai/sdk";
+import type { Event, EventTodoUpdated } from "@opencode-ai/sdk";
 import type { Todo } from "@opencode-ai/sdk/v2";
 import { z } from "zod";
 import {
@@ -17,7 +17,7 @@ import {
 import { NativeSessionHook } from "../hooks.js";
 import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
 import { BridgeError, assertNever } from "./errors.js";
-import { legacyError, legacyMessages } from "./messages.js";
+import { legacyError, legacyMessageEntries } from "./messages.js";
 import { QueuedStarts } from "./queued-starts.js";
 import {
   type BackgroundWaits,
@@ -95,11 +95,15 @@ const retryTransitions: ReadonlySet<NativeEvent["type"]> = new Set([
 ]);
 
 /** High-frequency events whose only effect is a fresh message diff; back-to-back ones collapse. */
-const passive: ReadonlySet<NativeEvent["type"]> = new Set([
-  SessionEventType.TextDelta,
-  SessionEventType.ReasoningDelta,
-  SessionEventType.ToolProgress,
-]);
+function passiveTarget(event: NativeEvent): string | undefined {
+  if (
+    event.type === SessionEventType.TextDelta ||
+    event.type === SessionEventType.ReasoningDelta ||
+    event.type === SessionEventType.ToolProgress
+  )
+    return event.data.assistantMessageID;
+  return undefined;
+}
 
 const nativeQueueLimit = 256;
 
@@ -190,7 +194,16 @@ export function clientEvents(
   const readSubagents = () => subagentRows({ sessions, retries, waits, holds });
   const watches = new SubagentWatch(readSubagents, (sessionID) => sessions.has(sessionID));
   const seeded = Promise.withResolvers<void>();
-  const messages = new Map<string, SessionMessagesResponse>();
+  // Keep immutable comparison values, not payloads a legacy hook may mutate after delivery.
+  type Signature = { info: string; parts: Map<string, string> };
+  const messages = new Map<
+    string,
+    { entries: Map<string, Signature>; recordCount: number; needsFull: boolean }
+  >();
+  const invalidateMessages = (sessionID: string): void => {
+    const cached = messages.get(sessionID);
+    if (cached !== undefined) cached.needsFull = true;
+  };
   /** The latest `time.idle` per session that OmO has been told about, so a resync can spot missed turns. */
   const settled = new Map<string, number | undefined>();
   /** Idle times a resync announced; the stream's own settle event for that turn is then a duplicate. */
@@ -285,42 +298,50 @@ export function clientEvents(
       const emitMessages = async (
         session: SessionInfo,
         records: readonly SessionMessageInfo[],
+        changedIDs?: ReadonlySet<string>,
       ): Promise<void> => {
-        const current = legacyMessages(session, records);
-        type Entry = SessionMessagesResponse[number];
-        const previous = new Map<
-          string,
-          {
-            readonly info: Entry["info"];
-            readonly parts: ReadonlyMap<string, Entry["parts"][number]>;
-          }
-        >();
-        // Like find(), keep the first previous entry for each message or part ID.
-        for (const { info, parts } of messages.get(session.id) ?? []) {
-          if (previous.has(info.id)) continue;
-          const partsByID = new Map<string, Entry["parts"][number]>();
+        const previous = messages.get(session.id);
+        // Only a batch made entirely of targeted stream fragments may use a partial diff.
+        // Startup, lifecycle events and recovery always establish an authoritative full snapshot.
+        const partial =
+          previous !== undefined &&
+          !previous.needsFull &&
+          changedIDs !== undefined &&
+          previous.recordCount === records.length &&
+          Array.from(changedIDs).every((id) => previous.entries.has(id));
+        const updated = new Map<string, Signature>();
+        for (const { info, parts } of legacyMessageEntries(
+          session,
+          records,
+          partial ? changedIDs : undefined,
+        )) {
+          const old = previous?.entries.get(info.id);
+          const signature: Signature = { info: JSON.stringify(info), parts: new Map() };
+          if (!updated.has(info.id)) updated.set(info.id, signature);
+          if (signature.info !== old?.info)
+            await emit(session.id, { type: LegacyEventType.MessageUpdated, properties: { info } });
           for (const part of parts) {
-            if (!partsByID.has(part.id)) partsByID.set(part.id, part);
-          }
-          previous.set(info.id, { info, parts: partsByID });
-        }
-        for (const message of current) {
-          const old = previous.get(message.info.id);
-          if (JSON.stringify(old?.info) !== JSON.stringify(message.info))
-            await emit(session.id, {
-              type: LegacyEventType.MessageUpdated,
-              properties: { info: message.info },
-            });
-          for (const part of message.parts) {
-            const prior = old?.parts.get(part.id);
-            if (JSON.stringify(prior) !== JSON.stringify(part))
+            const value = JSON.stringify(part);
+            if (!signature.parts.has(part.id)) signature.parts.set(part.id, value);
+            if (old?.parts.get(part.id) !== value)
               await emit(session.id, {
                 type: LegacyEventType.MessagePartUpdated,
                 properties: { part },
               });
           }
         }
-        messages.set(session.id, current);
+        if (partial) {
+          for (const id of changedIDs) {
+            const signature = updated.get(id);
+            if (signature === undefined) previous.entries.delete(id);
+            else previous.entries.set(id, signature);
+          }
+        } else
+          messages.set(session.id, {
+            entries: updated,
+            recordCount: records.length,
+            needsFull: false,
+          });
       };
       const deleted = async (sessionID: string): Promise<void> => {
         const session = sessions.get(sessionID)?.session;
@@ -356,10 +377,10 @@ export function clientEvents(
         if (
           typeof item === "object" &&
           "type" in item &&
-          passive.has(item.type) &&
+          passiveTarget(item) !== undefined &&
           typeof last === "object" &&
           "type" in last &&
-          passive.has(last.type) &&
+          passiveTarget(last) === passiveTarget(item) &&
           last.data.sessionID === item.data.sessionID
         )
           queue[queue.length - 1] = item;
@@ -395,10 +416,14 @@ export function clientEvents(
           { session: SessionInfo; records: SessionMessageInfo[]; diffed: boolean }
         >();
         const groups = Map.groupBy(events, (event) => event.data.sessionID);
+        const targets = new Map<string, Set<string>>();
         const scopes = new Set<string>();
-        const changed = [...groups].filter(([, group]) =>
-          group.some((event) => !passive.has(event.type)),
-        );
+        const changed = [...groups].filter(([id, group]) => {
+          const ids = group.map(passiveTarget);
+          if (!ids.every((value) => value !== undefined)) return true;
+          targets.set(id, new Set(ids));
+          return false;
+        });
         for (const [sessionID] of changed) addSubagentScopes(scopes, sessions, sessionID);
         await Promise.all(
           Array.from(groups, async ([sessionID, group]) => {
@@ -423,6 +448,7 @@ export function clientEvents(
               snapshots.set(sessionID, { session, records, diffed: false });
             } catch (error) {
               if (stopped(error)) throw error;
+              invalidateMessages(sessionID);
               console.error("Client bridge skipped events it could not snapshot", {
                 sessionID,
                 types: group.map((event) => event.type),
@@ -441,9 +467,10 @@ export function clientEvents(
           if (snapshot === undefined || snapshot.diffed) return;
           snapshot.diffed = true;
           try {
-            await emitMessages(snapshot.session, snapshot.records);
+            await emitMessages(snapshot.session, snapshot.records, targets.get(sessionID));
           } catch (error) {
             if (stopped(error)) throw error;
+            invalidateMessages(sessionID);
             console.error("Client bridge could not diff session messages", { sessionID, error });
           }
         };
@@ -728,6 +755,7 @@ export function clientEvents(
           if (error instanceof Error && error.name === ErrorName.SessionNotFound)
             await deleted(sessionID);
           else {
+            invalidateMessages(sessionID);
             console.error("Client bridge could not retry a session resync", { sessionID, error });
             scheduleCatchUp(sessionID, Math.min(retry.delay * 2, reconnectDelay.maxMs));
             return;
@@ -794,6 +822,7 @@ export function clientEvents(
               await deleted(session.id);
               continue;
             }
+            invalidateMessages(session.id);
             console.error("Client bridge could not resync a session", {
               sessionID: session.id,
               error,

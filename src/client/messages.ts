@@ -81,11 +81,22 @@ function* projectedMessages(
   if (pending !== undefined) yield pending;
 }
 
+/** Walk record order for parent/model attribution; materialize only the requested message bodies. */
+export function* legacyMessageEntries(
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[],
+  ids?: ReadonlySet<string>,
+): Generator<LegacyMessage, void> {
+  for (const entry of projectedMessages(session, records)) {
+    if (ids === undefined || ids.has(entry.record.id)) yield messageEntry(session, entry);
+  }
+}
+
 export function legacyMessages(
   session: SessionInfo,
   records: readonly SessionMessageInfo[],
 ): SessionMessagesResponse {
-  return Array.from(projectedMessages(session, records), (entry) => messageEntry(session, entry));
+  return Array.from(legacyMessageEntries(session, records));
 }
 
 export function legacyMessagePage(
