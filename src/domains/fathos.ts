@@ -32,6 +32,21 @@ const planningRequest = z.looseObject({
   task_id: z.literal("").optional(),
 });
 
+function roleIDs(configured: Config["agent"], role: OmoAgentName): readonly string[] {
+  const canonical = configured?.[role];
+  if (canonical?.["hidden"] !== true) return [role];
+  // OmO creates the canonical hidden alias by shallow-copying its (possibly renamed) entry.
+  const keys = Object.keys(canonical).filter((key) => key !== "hidden");
+  const aliases = Object.entries(configured ?? {}).filter(
+    ([, definition]) =>
+      definition !== undefined &&
+      definition["hidden"] !== true &&
+      keys.length === Object.keys(definition).filter((key) => key !== "hidden").length &&
+      keys.every((key) => Object.hasOwn(definition, key) && definition[key] === canonical[key]),
+  );
+  return aliases.length === 1 && aliases[0] !== undefined ? [role, aliases[0][0]] : [role];
+}
+
 export function addFathos(editor: AgentEditor, global: readonly NativePermission[]): boolean {
   if (editor.get(OmoAgentName.Sisyphus) === undefined || editor.get(fathos) !== undefined)
     return false;
@@ -58,20 +73,7 @@ export async function registerFathosHooks(
   enabled: () => boolean,
 ): Promise<() => Promise<void>> {
   await using scope = new AsyncDisposableStack();
-  const sisyphus = configured?.[OmoAgentName.Sisyphus];
-  const callers = new Set<string>([OmoAgentName.Sisyphus]);
-  if (sisyphus?.["hidden"] === true) {
-    // OmO creates the canonical hidden alias by shallow-copying its (possibly renamed) entry.
-    const keys = Object.keys(sisyphus).filter((key) => key !== "hidden");
-    const aliases = Object.entries(configured ?? {}).filter(
-      ([, definition]) =>
-        definition !== undefined &&
-        definition["hidden"] !== true &&
-        keys.length === Object.keys(definition).filter((key) => key !== "hidden").length &&
-        keys.every((key) => Object.hasOwn(definition, key) && definition[key] === sisyphus[key]),
-    );
-    if (aliases.length === 1 && aliases[0] !== undefined) callers.add(aliases[0][0]);
-  }
+  const callers = new Set(roleIDs(configured, OmoAgentName.Sisyphus));
   scope.defer(
     (
       await context.session.hook(NativeSessionHook.Context, (event) => {
