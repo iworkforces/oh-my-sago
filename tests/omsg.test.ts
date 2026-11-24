@@ -24,7 +24,7 @@ test("a queued OmO task wakes its idle parent to update native Todo before it fi
   expect(JSON.parse(result.stdout)).toEqual({ queuedStart: "passed" });
 }, 110_000);
 
-test("Sisyphus routes native plan delegation to a read-only Fathos child", async () => {
+test("Sisyphus consults Metis and Momus around read-only Fathos planning", async () => {
   const result = await runScenario("./omsago-planning-scenario.ts");
   expect(result.exitCode, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual({ planning: "passed" });

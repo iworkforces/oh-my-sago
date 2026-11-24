@@ -13,7 +13,7 @@ import {
   ToolStateStatus,
 } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
-import { planningFixture } from "./provider-plugin/index.js";
+import { planningFixture } from "./provider-plugin/planning.js";
 import { testModel } from "./scripted-provider.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
@@ -30,6 +30,8 @@ await Bun.write(
       agents: {
         [OmoAgentName.Sisyphus]: { model: "omsago-test/scripted", displayName: sago },
         [OmoAgentName.Prometheus]: { model: "omsago-test/scripted" },
+        [OmoAgentName.Metis]: { model: "omsago-test/scripted", displayName: planningFixture.metis },
+        [OmoAgentName.Momus]: { model: "omsago-test/scripted", displayName: planningFixture.momus },
         [NativeAgentName.Plan]: { model: "omsago-test/scripted" },
       },
     },
@@ -81,29 +83,24 @@ assert.ok(
   agents.some(({ id }) => id === sago),
   "OmO must register Sisyphus under its custom name",
 );
-const consult = async (agent: string) => {
+const consult = async (agent: string, text: string = planningFixture.parent) => {
   const parent = z
     .object({ data: session })
     .parse(await host.request("/api/session", { agent, model: testModel })).data;
-  await host.request(`/api/session/${parent.id}/prompt`, { text: planningFixture.parent });
+  await host.request(`/api/session/${parent.id}/prompt`, { text });
   await host.request(`/api/session/${parent.id}/command`, { name: "fixture-wait", text: "" });
   const children = z
     .object({ data: z.array(session) })
     .parse(await host.request("/api/session"))
     .data.filter((child) => child.parentID === parent.id);
-  assert.equal(children.length, 1, JSON.stringify({ parent, children }));
-  const child = children[0];
-  assert.ok(child);
-  return { parent, child };
+  return { parent, children };
 };
 
-const { parent, child } = await consult(sago);
+const { parent, children } = await consult(sago);
 
 const parentParts = await parts(parent.id);
 const tasks = parentParts.filter((part) => part.type === PartKind.Tool && part.name === "task");
-assert.equal(tasks.length, 1, JSON.stringify(parentParts));
-assert.equal(child.agent, "fathos", "native plan delegation must select Fathos");
-assert.equal(agents.find(({ id }) => id === child.agent)?.mode, AgentMode.Subagent);
+assert.equal(agents.find(({ id }) => id === "fathos")?.mode, AgentMode.Subagent);
 assert.ok(
   agents.some(({ id }) => id === NativeAgentName.Plan),
   "native Plan remains registered",
@@ -113,22 +110,6 @@ assert.equal(
   AgentMode.Primary,
   "Prometheus remains a primary planner",
 );
-assert.equal(child.outcome, SessionOutcome.Succeeded);
-const childParts = await parts(child.id);
-assert.ok(
-  childParts.some((part) => part.text === planningFixture.output),
-  JSON.stringify(childParts),
-);
-assert.equal(tasks[0]?.state?.status, ToolStateStatus.Completed, JSON.stringify(tasks[0]));
-assert.ok(
-  JSON.stringify(tasks[0].state.content).includes(planningFixture.output),
-  JSON.stringify(tasks[0]),
-);
-assert.ok(
-  parentParts.some((part) => part.text === planningFixture.output),
-  JSON.stringify(parentParts),
-);
-
 const current = z
   .object({ data: session })
   .parse(await host.request(`/api/session/${parent.id}`)).data;
@@ -142,10 +123,71 @@ for await (const path of new Bun.Glob(
   assert.fail(`Planning must not persist lifecycle state: ${path}`);
 
 const outsideSisyphus = await consult(NativeAgentName.Build);
-assert.equal(
-  outsideSisyphus.child.agent,
-  NativeAgentName.Plan,
+assert.deepEqual(
+  outsideSisyphus.children.map(({ agent }) => agent),
+  [NativeAgentName.Plan],
   "non-Sisyphus routing is unchanged",
+);
+const outsideParts = await parts(outsideSisyphus.parent.id);
+assert.ok(
+  outsideParts.some((part) => part.text === planningFixture.standalone),
+  JSON.stringify(outsideParts),
+);
+
+const expected = [
+  [planningFixture.metis, planningFixture.advice],
+  ["fathos", planningFixture.draft],
+  [planningFixture.momus, planningFixture.rejection],
+  ["fathos", planningFixture.revised],
+  [planningFixture.momus, planningFixture.approval],
+] as const;
+assert.deepEqual(
+  children.map(({ agent }) => agent ?? "").toSorted((a, b) => a.localeCompare(b)),
+  expected.map(([agent]) => agent).toSorted((a, b) => a.localeCompare(b)),
+  `Sago planning must consult Metis, Fathos, and Momus: ${JSON.stringify(parentParts)}`,
+);
+assert.equal(tasks.length, expected.length, JSON.stringify(parentParts));
+const childReplies = await Promise.all(
+  children.map(async (child) => {
+    assert.equal(child.outcome, SessionOutcome.Succeeded, JSON.stringify(child));
+    return {
+      agent: child.agent,
+      texts: (await parts(child.id))
+        .filter((part) => part.type === PartKind.Text)
+        .map(({ text }) => text),
+    };
+  }),
+);
+for (const [index, [agent, text]] of expected.entries()) {
+  assert.ok(
+    childReplies.some((reply) => reply.agent === agent && reply.texts.includes(text)),
+    JSON.stringify({ missing: { agent, text }, childReplies }),
+  );
+  const task = tasks[index];
+  assert.equal(task?.state?.status, ToolStateStatus.Completed, JSON.stringify(task));
+  assert.ok(JSON.stringify(task.state.content).includes(text), JSON.stringify(task));
+}
+assert.ok(
+  parentParts.some(
+    (part) =>
+      part.text !== undefined &&
+      part.text.includes(planningFixture.revised) &&
+      part.text.includes(planningFixture.approval),
+  ),
+  JSON.stringify(parentParts),
+);
+
+await mkdir(join(directory, ".omo", "plans"));
+await Bun.write(join(directory, planningFixture.savedPlan), "# Saved queue plan\n");
+const savedReview = await consult(sago, planningFixture.pathRequest);
+assert.deepEqual(
+  savedReview.children.map(({ agent }) => agent),
+  [planningFixture.momus],
+);
+const savedParts = await parts(savedReview.parent.id);
+assert.ok(
+  savedParts.some((part) => part.text === planningFixture.pathReview),
+  JSON.stringify(savedParts),
 );
 
 console.log(JSON.stringify({ planning: "passed" }));
