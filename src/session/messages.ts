@@ -149,23 +149,40 @@ function project(
   }
 }
 
+/** Calls with the same ID are matched in arrival order, including when results arrive inline. */
+class ByCallID<T> {
+  readonly #queues = new Map<string, { items: T[]; next: number }>();
+
+  add(id: string, value: T): void {
+    const queue = this.#queues.get(id);
+    if (queue === undefined) this.#queues.set(id, { items: [value], next: 0 });
+    else queue.items.push(value);
+  }
+
+  take(id: string): T | undefined {
+    const queue = this.#queues.get(id);
+    if (queue === undefined) return undefined;
+    const value = queue.items[queue.next++];
+    if (queue.next === queue.items.length) this.#queues.delete(id);
+    return value;
+  }
+}
+
 /**
  * Pairs each tool call with the first later result of the same id that comes before the next
  * assistant message, so a call id reused by another turn never borrows that turn's result.
  */
 function pairResults(messages: readonly RequestMessage[]): Map<ContentPart, ToolResultPart> {
   const pairs = new Map<ContentPart, ToolResultPart>();
-  let open: ToolCallPart[] = [];
+  let open = new ByCallID<ToolCallPart>();
   for (const native of messages) {
-    if (native.role === MessageRole.Assistant) open = [];
+    if (native.role === MessageRole.Assistant) open = new ByCallID<ToolCallPart>();
     for (const part of native.content) {
-      if (part.type === ContentKind.ToolCall) open.push(part);
+      if (part.type === ContentKind.ToolCall) open.add(part.id, part);
       if (part.type !== ContentKind.ToolResult) continue;
-      const index = open.findIndex((call) => call.id === part.id);
-      const call = open[index];
+      const call = open.take(part.id);
       if (call === undefined) continue;
       pairs.set(call, part);
-      open.splice(index, 1);
     }
   }
   return pairs;
@@ -256,6 +273,8 @@ function answerTurn(
   fallback: (call: ToolCallPart) => ToolResultPart,
 ): RequestMessage[] {
   const pending: Pending[] = [];
+  const inline = new ByCallID<Pending>();
+  const external = new ByCallID<Pending>();
   const leading: RequestMessage[] = [];
   const moved: RequestMessage[] = [];
   const rest: RequestMessage[] = [];
@@ -263,12 +282,14 @@ function answerTurn(
     switch (native.role) {
       case MessageRole.Assistant: {
         const content = native.content.filter((part) => {
-          if (part.type === ContentKind.ToolCall && part.providerExecuted !== true)
-            pending.push({ call: part, answered: false });
+          if (part.type === ContentKind.ToolCall && part.providerExecuted !== true) {
+            const entry: Pending = { call: part, answered: false };
+            pending.push(entry);
+            inline.add(part.id, entry);
+            external.add(part.id, entry);
+          }
           if (part.type !== ContentKind.ToolResult || part.providerExecuted === true) return true;
-          const entry = pending.find(
-            (item) => !item.answered && item.lifted === undefined && item.call.id === part.id,
-          );
+          const entry = inline.take(part.id);
           if (entry !== undefined) entry.lifted = part;
           return false;
         });
@@ -285,7 +306,7 @@ function answerTurn(
       }
       case MessageRole.Tool: {
         const content = native.content.filter((part) => {
-          const entry = pending.find((item) => !item.answered && item.call.id === part.id);
+          const entry = external.take(part.id);
           if (entry !== undefined) entry.answered = true;
           return entry !== undefined;
         });

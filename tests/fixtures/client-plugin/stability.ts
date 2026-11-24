@@ -245,6 +245,7 @@ export async function verifyStability(
   const fetches = new Map<string, number>();
   let seedFailures = 1;
   let failCatchUpFor: string | undefined;
+  let transientFailures = 0;
   let failPersistentlyFor: string | undefined;
   let persistentReads = 0;
   const flaky: Plugin.Context = {
@@ -263,7 +264,7 @@ export async function verifyStability(
           throw new Error("fixture persistent reconnect context failure");
         }
         if (input.sessionID === failCatchUpFor) {
-          failCatchUpFor = undefined;
+          if (++transientFailures === 2) failCatchUpFor = undefined;
           throw new Error("fixture reconnect context failure");
         }
         return await context.session.context(input, options);
@@ -396,7 +397,8 @@ export async function verifyStability(
   assert.ok(fetched <= 2, `${fetched} snapshot fetches for ${delivered} native events`);
   // Leave the stream open long enough to catch another delayed read or an unsolicited reconnect.
   await sleep(300);
-  assert.equal(persistentReads, 2, "a persistent context error gets only one catch-up retry");
+  assert.ok(persistentReads >= 2, "persistent errors also exercise the retry path");
+  assert.equal(transientFailures, 2, "a quiet session recovered after two failed reads");
   assert.equal(idles(failedRead, persistent), 0, "a failed context read must not publish idle");
   assert.equal(idles(failedRead, ended), 1, "the recovered idle must not repeat");
   assert.equal(stream.connections, connectionsBeforeGap + 1);

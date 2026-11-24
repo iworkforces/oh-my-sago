@@ -279,6 +279,24 @@ function expectPaired(messages: SessionRequest["messages"]): void {
   expect(open).toEqual([]);
 }
 
+test("duplicate call IDs use the first available call separately for inline and external results", async () => {
+  const first = readCall("same", "/first");
+  const second = readCall("same", "/second");
+  const lifted = readResult("same", "inline first");
+  const fallback = readResult("same", "inline second");
+  const actual = readResult("same", "external first");
+  const event = request([
+    assistantMessage({ content: [first, second, lifted, fallback] }),
+    toolMessage({ content: [actual] }),
+  ]);
+  await transformMessages(event, { async "experimental.chat.messages.transform"() {} });
+  expect(event.messages.map(({ content }) => content)).toEqual([
+    [first, second],
+    [actual],
+    [fallback],
+  ]);
+});
+
 test("a call id reused across turns shows and edits only the result of its own turn", async () => {
   const firstResult = readResult("call-1", "first output");
   const secondTool = toolMessage({

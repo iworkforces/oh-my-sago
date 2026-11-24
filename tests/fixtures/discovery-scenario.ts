@@ -139,6 +139,7 @@ await markdown(
   join(target, "SKILL.md"),
   "---\nname: discovery-symlink\ndescription: linked directory\n---\nLinked instructions.",
 );
+await symlink("SKILL.md", join(target, "README.md"));
 await symlink(target, join(homedir(), ".opencode", "skills", "linked"));
 await symlink(
   join(homedir(), ".opencode", "skills"),

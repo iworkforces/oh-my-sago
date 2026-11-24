@@ -7,6 +7,7 @@ type Listener = (snapshot: SubagentWatchSnapshot) => void;
 type ReadRows = (sessionID: string) => Subagent[];
 type Scope = {
   snapshot: SubagentWatchSnapshot;
+  present: boolean;
   readonly listeners: Set<Listener>;
 };
 
@@ -15,9 +16,11 @@ export class SubagentWatch {
   readonly #generation = randomUUID();
   readonly #scopes = new Map<string, Scope>();
   readonly #readRows: () => ReadRows;
+  readonly #exists: (sessionID: string) => boolean;
   #revision = 0;
 
-  constructor(readRows: () => ReadRows) {
+  constructor(readRows: () => ReadRows, exists: (sessionID: string) => boolean) {
+    this.#exists = exists;
     this.#readRows = readRows;
   }
 
@@ -28,7 +31,13 @@ export class SubagentWatch {
     signal.throwIfAborted();
     let scope = this.#scopes.get(sessionID);
     if (scope === undefined) {
-      scope = { snapshot: this.#snapshot(this.#readRows()(sessionID)), listeners: new Set() };
+      const exists = this.#exists(sessionID);
+      const snapshot = exists
+        ? this.#snapshot(this.#readRows()(sessionID))
+        : this.#missing(sessionID);
+      // An absent ID has no history to retain. Store it only while a caller is actually waiting.
+      if (!exists && cursor !== snapshot.cursor) return snapshot;
+      scope = { snapshot, present: exists, listeners: new Set() };
       this.#scopes.set(sessionID, scope);
     }
     if (cursor !== scope.snapshot.cursor) return scope.snapshot;
@@ -39,21 +48,35 @@ export class SubagentWatch {
       return await raceAbort(signal, promise);
     } finally {
       scope.listeners.delete(resolve);
+      if (scope.listeners.size === 0 && !scope.present && this.#scopes.get(sessionID) === scope)
+        this.#scopes.delete(sessionID);
     }
   }
 
-  /** Publish only completed reconciliations, and only when a scope's ordered rows differ. */
+  /** Publish only completed reconciliations, and when membership or a scope's ordered rows differ. */
   refresh(sessionIDs: Iterable<string> = this.#scopes.keys()): void {
     let readRows: ReadRows | undefined;
     for (const sessionID of sessionIDs) {
       const scope = this.#scopes.get(sessionID);
       if (scope === undefined) continue;
-      const rows = (readRows ??= this.#readRows())(sessionID);
-      if (isDeepStrictEqual(rows, scope.snapshot.rows)) continue;
-      scope.snapshot = this.#snapshot(rows);
+      if (this.#exists(sessionID)) {
+        const rows = (readRows ??= this.#readRows())(sessionID);
+        if (scope.present && isDeepStrictEqual(rows, scope.snapshot.rows)) continue;
+        scope.present = true;
+        scope.snapshot = this.#snapshot(rows);
+      } else {
+        if (!scope.present) continue;
+        scope.present = false;
+        scope.snapshot = this.#missing(sessionID);
+        this.#scopes.delete(sessionID);
+      }
       for (const resolve of scope.listeners) resolve(scope.snapshot);
       scope.listeners.clear();
     }
+  }
+
+  #missing(sessionID: string): SubagentWatchSnapshot {
+    return { cursor: `${this.#generation}:absent:${sessionID}`, rows: [] };
   }
 
   #snapshot(rows: Subagent[]): SubagentWatchSnapshot {

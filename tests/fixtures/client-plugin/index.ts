@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { Plugin } from "@opencode/plugin";
 import { createClientBridge } from "../../../src/client/index.js";
 import { PartKind, ReasoningEffort } from "../../../src/enums.js";
@@ -83,7 +84,8 @@ export default Plugin.define({
               part.text += " chat hook";
             }
           },
-          async "experimental.chat.system.transform"(_input, output) {
+          async "experimental.chat.system.transform"({ model: systemModel }, output) {
+            systemModel.options["fixtureSystemOnly"] = true;
             output.system.unshift(systemPrefix);
             output.system.push("system hook");
           },
@@ -92,7 +94,8 @@ export default Plugin.define({
               for (const part of message.parts)
                 if (part.type === PartKind.Text) part.text += " messages hook";
           },
-          async "chat.params"({ message }, output) {
+          async "chat.params"({ message, model: paramsModel }, output) {
+            assert.equal(paramsModel.options["fixtureSystemOnly"], undefined);
             const paramsProbe: unknown = output.options["paramsProbe"];
             if (paramsProbe === "delete" || paramsProbe === "replace") {
               Reflect.deleteProperty(output, "temperature" satisfies keyof typeof output);
