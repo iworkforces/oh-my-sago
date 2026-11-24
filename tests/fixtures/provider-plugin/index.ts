@@ -1,7 +1,30 @@
-import { ContentKind, MessageRole } from "../../../src/enums.js";
+import { ContentKind, LegacyTool, MessageRole, NativeTool } from "../../../src/enums.js";
 import { type Script, answer, scriptedProvider } from "../scripted-provider.js";
 import { Plugin } from "@opencode/plugin";
 import { delegationScript } from "./delegation.js";
+
+export const planningFixture = {
+  parent: "omsago_FATHOS_PARENT",
+  child: "omsago_FATHOS_CHILD",
+  output: "fathos fixture plan: inspect, test, and report",
+} as const;
+
+const planningBlockedTools = new Set<string>([
+  LegacyTool.Write,
+  LegacyTool.Edit,
+  LegacyTool.Bash,
+  NativeTool.WriteFile,
+  NativeTool.EditFile,
+  NativeTool.RunShell,
+  "apply_patch",
+  "plan_enter",
+  "plan_exit",
+  "start_work",
+  "task",
+  "subagent",
+  "call_omo_agent",
+  "question",
+]);
 
 function prompted(request: Parameters<Script>[0], text: string): boolean {
   return request.prompt.some(
@@ -12,6 +35,44 @@ function prompted(request: Parameters<Script>[0], text: string): boolean {
 }
 
 const provider = scriptedProvider(async (request) => {
+  if (prompted(request, planningFixture.child)) {
+    const names = (request.tools ?? []).map((tool) => tool.name);
+    const blocked = names.filter((name) => planningBlockedTools.has(name));
+    if (blocked.length > 0)
+      return answer(`Unexpected writable or handoff tools: ${blocked.join(", ")}`);
+    if (!names.includes(NativeTool.ReadFile) && !names.includes(LegacyTool.Read))
+      return answer(`Read tool not available: ${names.join(", ")}`);
+    return answer(planningFixture.output);
+  }
+  if (prompted(request, planningFixture.parent)) {
+    const result = request.prompt
+      .flatMap((message) => (message.role === MessageRole.Tool ? message.content : []))
+      .find((part) => part.type === ContentKind.ToolResult && part.toolName === "task");
+    if (result?.type === ContentKind.ToolResult)
+      return answer(
+        JSON.stringify(result.output).includes(planningFixture.output)
+          ? planningFixture.output
+          : "Parent received no fixture plan",
+      );
+    return {
+      ...answer(""),
+      content: [
+        {
+          type: ContentKind.ToolCall,
+          toolCallId: "fathos-plan-task",
+          toolName: "task",
+          input: JSON.stringify({
+            description: "Consult a planner without starting work",
+            prompt: planningFixture.child,
+            subagent_type: "plan",
+            run_in_background: false,
+            load_skills: [],
+          }),
+        },
+      ],
+      finishReason: { unified: "tool-calls", raw: "tool_calls" },
+    };
+  }
   if (prompted(request, "omsago_GUARD")) {
     if (request.prompt.some((message) => message.role === MessageRole.Tool))
       return answer("guard checked");
