@@ -91,14 +91,15 @@ export async function prepareTools(
             abort: call.signal,
             metadata(update) {
               observer.toolMetadata(call.sessionID, update.metadata ?? {});
-              progress.push(
-                call.progress(
-                  degradedMetadata(
-                    { ...update.metadata, [titleKey]: update.title },
-                    `${name} progress`,
-                  ),
+              const pending = call.progress(
+                degradedMetadata(
+                  { ...update.metadata, [titleKey]: update.title },
+                  `${name} progress`,
                 ),
               );
+              // Observe rejection now; keep the original promise so it still fails a successful call.
+              void pending.catch(() => undefined);
+              progress.push(pending);
             },
             async ask(request) {
               await context.permission.assert({
