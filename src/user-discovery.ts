@@ -62,7 +62,7 @@ async function protectedDirectories(root: string): Promise<Set<string>> {
   return protectedPaths;
 }
 
-async function* markdownFiles(root: string) {
+async function* markdownFiles(root: string, accepts = (name: string) => name.endsWith(".md")) {
   const blocked = await protectedDirectories(root);
   const pending = [root];
   const visited = new Set<string>();
@@ -97,12 +97,12 @@ async function* markdownFiles(root: string) {
           (child) =>
             !child.name.startsWith(".") &&
             child.name !== "node_modules" &&
-            (!child.isFile() || child.name.endsWith(".md")),
+            (!child.isFile() || accepts(child.name)),
         )
         .map(({ name }) => name);
       for (const name of names.sort().reverse()) pending.push(join(path, name));
-    } else if (entry.isFile() && path.endsWith(".md")) {
-      // A non-Markdown alias must not claim a file before a Markdown alias reaches it.
+    } else if (entry.isFile() && accepts(basename(path))) {
+      // An ineligible alias must not claim a file before a matching name reaches it.
       visited.add(canonical);
       yield { path, canonical };
     }
@@ -132,8 +132,7 @@ async function markdown(file: { readonly path: string; readonly canonical: strin
 }
 
 async function* skillsFrom(root: string): AsyncGenerator<Skill.Info> {
-  for await (const file of markdownFiles(root)) {
-    if (basename(file.path) !== "SKILL.md") continue;
+  for await (const file of markdownFiles(root, (name) => name === "SKILL.md")) {
     const entry = await markdown(file);
     if (entry === undefined) continue;
     const { metadata, content } = entry;
