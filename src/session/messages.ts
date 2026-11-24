@@ -14,7 +14,6 @@ import { assertNever } from "../client/errors.js";
 import { type JsonRecord, jsonRecord, legacyName } from "../domains/value.js";
 import {
   ContentKind,
-  LegacyTool,
   MediaSourceKind,
   MessageRole,
   PartKind,
@@ -22,18 +21,13 @@ import {
   ToolResultKind,
   ToolStateStatus,
 } from "../enums.js";
+import { ReturnedAnswers, toolValueText } from "./tool-answers.js";
 import { LegacyHook } from "../hooks.js";
 import { hideMarkers, showMarkers, storedMarkers } from "./markers.js";
 import { type Backing, answering, restore, unsupported } from "./message-restore.js";
 
 type RequestMessage = SessionRequest["messages"][number];
 type RecordMessage = { info: LegacyMessage; parts: Part[] };
-type ResultValue = Exclude<
-  ToolResultPart["result"],
-  { type: typeof ToolResultKind.Content }
->["value"];
-const text = (value: ResultValue): string =>
-  typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
 // The error OpenCode's own history normalization sends for a call that has no result.
 const missingResult = "Tool result missing";
 
@@ -43,7 +37,7 @@ function resultState(result: ToolResultPart, input: JsonRecord): ToolPart["state
       return {
         status: ToolStateStatus.Error,
         input,
-        error: text(result.result.value),
+        error: toolValueText(result.result.value),
         time: { start: 0, end: 0 },
       };
     case ToolResultKind.Text:
@@ -51,7 +45,7 @@ function resultState(result: ToolResultPart, input: JsonRecord): ToolPart["state
       return {
         status: ToolStateStatus.Completed,
         input,
-        output: text(result.result.value),
+        output: toolValueText(result.result.value),
         title: result.name,
         metadata: {},
         time: { start: 0, end: 0 },
@@ -350,89 +344,19 @@ function answerCalls(
 }
 
 export const reminderBlock: RegExp = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
-/** OpenCode's report of a child's answer, without a note of work the child still runs. */
-const childReport =
-  /^<subagent sessionID="[^"]+" state="completed" description="([^\n]*)">\n([\s\S]*)\n<\/subagent>$/;
-const childReportKey = { Source: "source", ChildID: "childID" } as const;
-const childReportSource = "subagent";
-/** OmO titles a `look_at` child with this prefix, and OpenCode reports the title as its description. */
-const lookAtTitle = `${LegacyTool.LookAt}: `;
-const words = (value: string): string => value.replace(/\s+/g, " ").trim();
-
-interface Report {
-  readonly childID: string;
-  readonly description: string;
-  readonly answer: string;
-}
-
-function childAnswer(native: RequestMessage): Report | undefined {
-  if (
-    native.role !== MessageRole.User ||
-    native.metadata?.[childReportKey.Source] !== childReportSource
-  )
-    return undefined;
-  const childID = native.metadata[childReportKey.ChildID];
-  const [part, ...rest] = native.content;
-  if (typeof childID !== "string" || part?.type !== ContentKind.Text || rest.length > 0)
-    return undefined;
-  const [, description, answer] = childReport.exec(part.text) ?? [];
-  return description === undefined || answer === undefined || words(answer) === ""
-    ? undefined
-    : { childID, description, answer };
-}
-
-function resultText(part: ToolResultPart): string | undefined {
-  switch (part.result.type) {
-    case ToolResultKind.Text:
-      return text(part.result.value);
-    case ToolResultKind.Content:
-      return part.result.value
-        .flatMap((item) => (item.type === ToolContentKind.Text ? [item.text] : []))
-        .join("\n");
-    case ToolResultKind.Json:
-    case ToolResultKind.Error:
-      return undefined;
-    default:
-      return assertNever(part.result);
-  }
-}
-
-/**
- * Whether a tool result already gave the model the reported answer: OmO's synchronous `task`
- * returns each of its lines whole with the child's session id, `look_at` returns it alone.
- * OpenCode joins the answer's text parts with blank lines, and OmO joins them, with reasoning
- * between, with line breaks.
- */
-function returned(report: Report, results: readonly ToolResultPart[]): boolean {
-  const answer = words(report.answer);
-  const lines = report.answer.split("\n").map(words);
-  return results.some((result) => {
-    const output = resultText(result);
-    if (output === undefined) return false;
-    if (result.name === LegacyTool.LookAt)
-      return report.description.startsWith(lookAtTitle) && words(output) === answer;
-    if (!output.includes(report.childID)) return false;
-    const whole = new Set(output.split("\n").map(words));
-    return lines.every((line) => line === "" || whole.has(line));
-  });
-}
-
 function cleanTurn(
   turn: readonly RequestMessage[],
   shown: ReadonlySet<string>,
-  earlier: readonly ToolResultPart[],
+  returned?: ReturnedAnswers,
 ): {
   messages: RequestMessage[];
   kept: ReadonlySet<string>;
-  results: readonly ToolResultPart[];
 } {
   const kept = new Set<string>();
-  const results: ToolResultPart[] = [];
   const messages = turn.flatMap((native): RequestMessage[] => {
-    if (native.role === MessageRole.Tool) results.push(...native.content);
+    if (native.role === MessageRole.Tool) returned?.add(native.content);
     if (native.role !== MessageRole.User) return [native];
-    const report = childAnswer(native);
-    if (report !== undefined && (returned(report, results) || returned(report, earlier))) return [];
+    if (returned?.alreadyReturned(native) === true) return [];
     const fromOmO =
       storedMarkers(native.metadata).length > 0 ||
       native.content.some(
@@ -468,7 +392,7 @@ function cleanTurn(
           ),
         ];
   });
-  return { messages, kept, results };
+  return { messages, kept };
 }
 
 const prompting = (native: RequestMessage): boolean => native.role !== MessageRole.Assistant;
@@ -488,13 +412,13 @@ const prompting = (native: RequestMessage): boolean => native.role !== MessageRo
  */
 export function cleanInternalPrompts(messages: readonly RequestMessage[]): RequestMessage[] {
   const shown = new Set<string>();
-  const results: ToolResultPart[] = [];
+  const returned = new ReturnedAnswers(messages);
   return splitTurns(messages).flatMap((turn) => {
-    let cleaned = cleanTurn(turn, shown, results);
+    let cleaned = cleanTurn(turn, shown, returned);
     if (turn.some(prompting) && !cleaned.messages.some(prompting))
-      cleaned = cleanTurn(turn, new Set(), []);
+      // Tool messages are never removed, so a repeat-only turn has no local results.
+      cleaned = cleanTurn(turn, new Set());
     for (const block of cleaned.kept) shown.add(block);
-    for (const result of cleaned.results) results.push(result);
     return cleaned.messages;
   });
 }

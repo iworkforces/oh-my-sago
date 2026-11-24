@@ -680,6 +680,26 @@ test("the model keeps a child's report no tool returned in full, and one that al
   expect(messages[10]).toBe(woken);
 });
 
+test("a child report needs one earlier output with both the child ID and all answer lines", () => {
+  const before = childReport("before", "ses_child", "first\nsecond");
+  const split = toolMessage({
+    id: "split",
+    content: [taskResult("one", "session:ses_child\nfirst"), taskResult("two", "second")],
+  });
+  const partial = childReport("partial", "ses_child", "first\nsecond");
+  const complete = toolMessage({
+    id: "complete",
+    content: [taskResult("three", "prefix:ses_child:suffix\nsecond\nfirst")],
+  });
+  const after = childReport("after", "ses_child", "first\nsecond");
+  expect(cleanInternalPrompts([before, split, partial, complete, after])).toEqual([
+    before,
+    split,
+    partial,
+    complete,
+  ]);
+});
+
 test("OmO reads back the markers a stored prompt was saved without", async () => {
   const hidden = hideMarkers(`${done}\n${initiator}\n\n${noReply}`);
   expect(hidden).toEqual({ text: done, markers: [initiator, noReply] });
