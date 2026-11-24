@@ -77,7 +77,7 @@ bun run format:check
 ## Notes
 
 - The CI matrix runs typecheck, lint, test, and build independently; format checking is a
-  separate local command. The workflows pin Bun separately from `packageManager`.
+  separate local command. The workflows read the Bun version from `packageManager` in `package.json`.
 - Installation can create `~/.omsago/omsago.json`; postinstall seeds a missing file and
   never overwrites an existing one. Test install behavior through the redirected-home test.
 - Release checks out the tested SHA after successful push CI on `main`. It skips npm publication
