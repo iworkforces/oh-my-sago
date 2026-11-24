@@ -268,6 +268,13 @@ export const OmoAgentName = {
 } as const;
 export type OmoAgentName = (typeof OmoAgentName)[keyof typeof OmoAgentName];
 
+export const PlanStep = {
+  Preflight: "preflight",
+  Draft: "draft",
+  Review: "review",
+  Closed: "closed",
+} as const;
+
 export const ReasoningEffort = {
   Low: "low",
   High: "high",
@@ -479,6 +486,10 @@ export const LegacyTool = {
   Read: "read",
   Write: "write",
   Edit: "edit",
+  Glob: "glob",
+  Grep: "grep",
+  List: "list",
+  Task: "task",
   Bash: "bash",
   Skill: "skill",
   LookAt: "look_at",
