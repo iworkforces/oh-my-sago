@@ -99,6 +99,10 @@ for (const [index, root] of homes.entries()) {
   );
 }
 await markdown(
+  join(homedir(), ".opencode", "skills", "z-skill-1", "SKILL.md"),
+  "---\nname: discovery-skill-1\n---\nLater skill with the same name.",
+);
+await markdown(
   join(homedir(), ".opencode", "skills", "invalid-yaml", "SKILL.md"),
   "---\nname: discovery-invalid-yaml\ndescription: How a video is made, measured: a deep teardown.\n---\nInvalid skill frontmatter.",
 );
@@ -225,18 +229,10 @@ assert.ok(
 console.error(
   JSON.stringify({ skills: skills.filter((skill) => skill.name.startsWith("discovery-")) }),
 );
-for (const name of [
-  "discovery-skill-0",
-  "discovery-skill-1",
-  "discovery-nested",
-  "discovery-symlink",
-  "discovery-dotfiles",
-  "discovery-large",
-])
-  assert.ok(
-    skills.some((skill) => skill.name === name),
-    `Missing native skill: ${name}`,
-  );
+for (const suffix of ["skill-0", "skill-1", "nested", "symlink", "dotfiles", "large"]) {
+  const name = `discovery-${suffix}`;
+  assert.equal(skills.filter((skill) => skill.name === name).length, 1, name);
+}
 assert.equal(
   skills.find((skill) => skill.name === "discovery-project-skill")?.description,
   "project skill",
