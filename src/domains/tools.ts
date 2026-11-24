@@ -79,7 +79,9 @@ export async function prepareTools(
       options: { codemode: false },
       async execute(input: Json, call) {
         call.signal.throwIfAborted();
-        const progress: Promise<void>[] = [];
+        const progress = new Map<Promise<void>, number>();
+        let nextProgress = 0;
+        let progressFailure: { readonly order: number; readonly reason: unknown } | undefined;
         const args = schema.parse(input);
         const result = await forSession(call.sessionID, () =>
           definition.execute(args, {
@@ -97,9 +99,20 @@ export async function prepareTools(
                   `${name} progress`,
                 ),
               );
-              // Observe rejection now; keep the original promise so it still fails a successful call.
-              void pending.catch(() => undefined);
-              progress.push(pending);
+              if (progress.has(pending)) return;
+              const order = nextProgress++;
+              progress.set(pending, order);
+              void pending.then(
+                () => {
+                  progress.delete(pending);
+                },
+                (reason: unknown) => {
+                  progress.delete(pending);
+                  if (progressFailure === undefined || order < progressFailure.order) {
+                    progressFailure = { order, reason };
+                  }
+                },
+              );
             },
             async ask(request) {
               await context.permission.assert({
@@ -114,7 +127,22 @@ export async function prepareTools(
             },
           }),
         );
-        await Promise.all(progress);
+        if (progressFailure === undefined) {
+          await Promise.all(progress.keys());
+        } else {
+          // Already-rejected updates compete in submission order. Later updates cannot win
+          // and already have rejection handlers.
+          const outstanding: Promise<void>[] = [];
+          for (const [pending, order] of progress) {
+            if (order > progressFailure.order) break;
+            outstanding.push(pending);
+          }
+          const failure = Promise.withResolvers<void>();
+          outstanding.push(failure.promise);
+          const drained = Promise.all(outstanding);
+          failure.reject(progressFailure.reason);
+          await drained;
+        }
         const resultMetadata = name === LegacyTool.Skill ? metadata({ name: args["name"] }) : {};
         if (typeof result === "string")
           return { output: result, content: result, metadata: resultMetadata };
