@@ -117,6 +117,7 @@ const unavailableRpc = z.object({ type: z.literal(RpcErrorKind.Unavailable) });
 
 /** Delay before resubscribing after the native stream fails or ends, doubled per failed attempt. */
 const reconnectDelay = { initialMs: 100, maxMs: 5_000 } as const;
+const catchUpRetryMs = 100;
 
 /** How long `start` waits for the seed snapshot and `stop` waits for an event handler in flight. */
 export interface EventBounds {
@@ -135,9 +136,14 @@ interface Connection {
 /** `seed` loads the initial snapshots silently; a resync announces what a gap before `connection` hid. */
 const seed = Symbol("seed");
 type Resync = { readonly connection: Connection };
+interface CatchUpRetry {
+  readonly sessionID: string;
+  readonly controller: AbortController;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
 /** A held child's idle, announced before its turn ends; see `IdleHolds`. */
 type Early = { readonly early: string };
-type Queued = NativeEvent | typeof seed | Resync | Early;
+type Queued = NativeEvent | typeof seed | Resync | Early | { readonly catchUpRetry: CatchUpRetry };
 
 /**
  * v1 todos carry no `id`; OmO keys them by content and priority. The legacy SDK defines no
@@ -199,6 +205,15 @@ export function clientEvents(
   let running: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
   let starts: QueuedStarts | undefined;
+  // Keep failed attempts until a fresh snapshot, a live transition, or the next stream gap.
+  const catchUpRetries = new Map<string, CatchUpRetry>();
+  const cancelCatchUp = (sessionID: string): void => {
+    const retry = catchUpRetries.get(sessionID);
+    if (retry === undefined) return;
+    clearTimeout(retry.timer);
+    retry.controller.abort();
+    catchUpRetries.delete(sessionID);
+  };
   const forget = (sessionID: string): void => {
     sessions.delete(sessionID);
     messages.delete(sessionID);
@@ -212,6 +227,7 @@ export function clientEvents(
   };
   /** Stops serving a session that belongs to another location, forgetting it if it moved away. */
   const disown = (sessionID: string): void => {
+    cancelCatchUp(sessionID);
     if (sessions.has(sessionID)) forget(sessionID);
     else retries.clear(sessionID);
     foreign.add(sessionID);
@@ -306,6 +322,7 @@ export function clientEvents(
       };
       const deleted = async (sessionID: string): Promise<void> => {
         const session = sessions.get(sessionID)?.session;
+        cancelCatchUp(sessionID);
         forget(sessionID);
         // Only another location's sessions go unobserved, and their deletion is not ours to announce.
         if (session === undefined) return;
@@ -322,8 +339,16 @@ export function clientEvents(
       let current: Connection | undefined;
       let failures = 0;
       const enqueue = (item: Queued): void => {
-        if (typeof item === "object" && "type" in item && retryTransitions.has(item.type))
+        if (typeof item === "object" && "type" in item && retryTransitions.has(item.type)) {
           queuedRetryTransitions.set(item.data.sessionID, item);
+          if (
+            item.type === SessionEventType.ExecutionStarted ||
+            item.type === SessionEventType.Moved ||
+            item.type === SessionEventType.Deleted ||
+            settles.has(item.type)
+          )
+            cancelCatchUp(item.data.sessionID);
+        }
         const last = queue.at(-1);
         if (
           typeof item === "object" &&
@@ -338,7 +363,17 @@ export function clientEvents(
         else queue.push(item);
         wake?.();
       };
-      signal.addEventListener("abort", () => wake?.(), { once: true });
+      const cancelCatchUps = (): void => {
+        for (const sessionID of catchUpRetries.keys()) cancelCatchUp(sessionID);
+      };
+      signal.addEventListener(
+        "abort",
+        () => {
+          cancelCatchUps();
+          wake?.();
+        },
+        { once: true },
+      );
 
       /**
        * Delivers a batch in stream order, fetching one snapshot per session. Message updates are
@@ -577,7 +612,8 @@ export function clientEvents(
       };
 
       /** Announces what changed in a session while no stream was delivering its events. */
-      const catchUp = async (session: SessionInfo): Promise<void> => {
+      const catchUp = async (session: SessionInfo, readSignal = signal): Promise<void> => {
+        readSignal.throwIfAborted();
         const known = sessions.get(session.id)?.session;
         const busy = isBusy(session);
         const idle = session.time.idle;
@@ -593,10 +629,10 @@ export function clientEvents(
         )
           return;
         const records = await raceAbort(
-          signal,
-          context.session.context({ sessionID: session.id }, options),
+          readSignal,
+          context.session.context({ sessionID: session.id }, { signal: readSignal }),
         );
-        signal.throwIfAborted();
+        readSignal.throwIfAborted();
         const retryChanged =
           busy &&
           !queuedRetryTransitions.has(session.id) &&
@@ -619,6 +655,7 @@ export function clientEvents(
             );
         }
         await emitMessages(session, records);
+        readSignal.throwIfAborted();
         holds.observed(session.id, busy, idle);
         if (!finished) return;
         settled.set(session.id, idle);
@@ -656,7 +693,33 @@ export function clientEvents(
         }
       };
 
-      const reconcile = async (announce: boolean): Promise<void> => {
+      const retryCatchUp = async (retry: CatchUpRetry): Promise<void> => {
+        const { sessionID } = retry;
+        const live = AbortSignal.any([signal, retry.controller.signal]);
+        if (live.aborted) return;
+        try {
+          const session = await raceAbort(
+            live,
+            context.session.get({ sessionID }, { signal: live }),
+          );
+          live.throwIfAborted();
+          if (owns(session)) await catchUp(session, live);
+          else disown(sessionID);
+          cancelCatchUp(sessionID);
+        } catch (error) {
+          if (stopped(error)) throw error;
+          if (live.aborted) return;
+          if (error instanceof Error && error.name === ErrorName.SessionNotFound)
+            await deleted(sessionID);
+          else {
+            console.error("Client bridge could not retry a session resync", { sessionID, error });
+            return;
+          }
+        }
+        watches.refresh();
+      };
+
+      const reconcile = async (connection?: Connection): Promise<void> => {
         const listed = await raceAbort(
           signal,
           listSessions(context, new Request("http://omsago.invalid/session", { signal })),
@@ -666,7 +729,7 @@ export function clientEvents(
           if (owns(session)) fresh.set(session.id, session);
           else disown(session.id);
         }
-        if (!announce) {
+        if (connection === undefined) {
           await Promise.all(
             Array.from(fresh.values(), async (session) => {
               let records: readonly SessionMessageInfo[] | undefined;
@@ -707,12 +770,27 @@ export function clientEvents(
         for (const session of fresh.values()) {
           try {
             await catchUp(session);
+            cancelCatchUp(session.id);
           } catch (error) {
             if (stopped(error)) throw error;
+            if (error instanceof Error && error.name === ErrorName.SessionNotFound) {
+              await deleted(session.id);
+              continue;
+            }
             console.error("Client bridge could not resync a session", {
               sessionID: session.id,
               error,
             });
+            if (current !== connection || signal.aborted || catchUpRetries.has(session.id))
+              continue;
+            const retry: CatchUpRetry = {
+              sessionID: session.id,
+              controller: new AbortController(),
+              timer: setTimeout(() => {
+                enqueue({ catchUpRetry: retry });
+              }, catchUpRetryMs),
+            };
+            catchUpRetries.set(session.id, retry);
           }
         }
       };
@@ -741,6 +819,8 @@ export function clientEvents(
             if (stopped(error)) return;
             console.error("Client bridge event subscription failed; resubscribing", error);
           } finally {
+            current = undefined;
+            cancelCatchUps();
             try {
               await iterator?.return?.();
             } catch (error) {
@@ -772,7 +852,7 @@ export function clientEvents(
             for (const item of queue.splice(0)) {
               if (item === seed) {
                 try {
-                  await reconcile(false);
+                  await reconcile();
                 } catch (error) {
                   ready.reject(error);
                   return;
@@ -782,7 +862,7 @@ export function clientEvents(
               } else if ("connection" in item) {
                 await deliver(events.splice(0));
                 try {
-                  await reconcile(true);
+                  await reconcile(item.connection);
                   watches.refresh();
                   item.connection.synced = true;
                 } catch (error) {
@@ -790,6 +870,9 @@ export function clientEvents(
                   console.error("Client bridge could not resync; reconnecting", error);
                   item.connection.controller.abort(error);
                 }
+              } else if ("catchUpRetry" in item) {
+                await deliver(events.splice(0));
+                await retryCatchUp(item.catchUpRetry);
               } else if ("early" in item) {
                 await deliver(events.splice(0));
                 await announceHeld(item.early);
