@@ -117,7 +117,6 @@ const unavailableRpc = z.object({ type: z.literal(RpcErrorKind.Unavailable) });
 
 /** Delay before resubscribing after the native stream fails or ends, doubled per failed attempt. */
 const reconnectDelay = { initialMs: 100, maxMs: 5_000 } as const;
-const catchUpRetryMs = 100;
 
 /** How long `start` waits for the seed snapshot and `stop` waits for an event handler in flight. */
 export interface EventBounds {
@@ -137,6 +136,7 @@ interface Connection {
 const seed = Symbol("seed");
 type Resync = { readonly connection: Connection };
 interface CatchUpRetry {
+  readonly delay: number;
   readonly sessionID: string;
   readonly controller: AbortController;
   readonly timer: ReturnType<typeof setTimeout>;
@@ -693,6 +693,18 @@ export function clientEvents(
         }
       };
 
+      const scheduleCatchUp = (sessionID: string, delay: number): void => {
+        const retry: CatchUpRetry = {
+          sessionID,
+          delay,
+          controller: new AbortController(),
+          timer: setTimeout(() => {
+            enqueue({ catchUpRetry: retry });
+          }, delay),
+        };
+        catchUpRetries.set(sessionID, retry);
+      };
+
       const retryCatchUp = async (retry: CatchUpRetry): Promise<void> => {
         const { sessionID } = retry;
         const live = AbortSignal.any([signal, retry.controller.signal]);
@@ -713,6 +725,7 @@ export function clientEvents(
             await deleted(sessionID);
           else {
             console.error("Client bridge could not retry a session resync", { sessionID, error });
+            scheduleCatchUp(sessionID, Math.min(retry.delay * 2, reconnectDelay.maxMs));
             return;
           }
         }
@@ -783,14 +796,7 @@ export function clientEvents(
             });
             if (current !== connection || signal.aborted || catchUpRetries.has(session.id))
               continue;
-            const retry: CatchUpRetry = {
-              sessionID: session.id,
-              controller: new AbortController(),
-              timer: setTimeout(() => {
-                enqueue({ catchUpRetry: retry });
-              }, catchUpRetryMs),
-            };
-            catchUpRetries.set(session.id, retry);
+            scheduleCatchUp(session.id, reconnectDelay.initialMs);
           }
         }
       };
