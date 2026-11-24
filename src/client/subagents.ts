@@ -89,40 +89,43 @@ function activityOf(
 }
 
 /**
- * A session's descendants doing work now, oldest first. A parked child's turn is done until it
- * resumes, though OpenCode still reports it busy.
+ * Reads active descendants, oldest first, sharing the location's child index within one refresh.
+ * A parked child's turn is done until it resumes, though OpenCode still reports it busy.
  */
-export function activeSubagents(sources: SubagentSources, parentID: string): Subagent[] {
-  if (!sources.sessions.has(parentID)) return [];
-  const children = Map.groupBy(sources.sessions.values(), ({ session }) => session.parentID);
-  const pending = [parentID];
-  const seen = new Set(pending);
-  const active: (SubagentSnapshot & Activity)[] = [];
-  for (let ancestor = pending.pop(); ancestor !== undefined; ancestor = pending.pop()) {
-    for (const snapshot of children.get(ancestor) ?? []) {
-      const { session } = snapshot;
-      if (seen.has(session.id)) continue;
-      seen.add(session.id);
-      // A finished intermediate session can still have active subagents of its own.
-      pending.push(session.id);
-      if (session.time.archived !== undefined || sources.holds.parked(session.id)) continue;
-      const activity = activityOf(session, sources);
-      if (activity !== undefined) active.push({ ...snapshot, ...activity });
+export function subagentRows(sources: SubagentSources): (parentID: string) => Subagent[] {
+  let children: ReadonlyMap<string | undefined, readonly SubagentSnapshot[]> | undefined;
+  return (parentID) => {
+    if (!sources.sessions.has(parentID)) return [];
+    children ??= Map.groupBy(sources.sessions.values(), ({ session }) => session.parentID);
+    const pending = [parentID];
+    const seen = new Set(pending);
+    const active: (SubagentSnapshot & Activity)[] = [];
+    for (let ancestor = pending.pop(); ancestor !== undefined; ancestor = pending.pop()) {
+      for (const snapshot of children.get(ancestor) ?? []) {
+        const { session } = snapshot;
+        if (seen.has(session.id)) continue;
+        seen.add(session.id);
+        // A finished intermediate session can still have active subagents of its own.
+        pending.push(session.id);
+        if (session.time.archived !== undefined || sources.holds.parked(session.id)) continue;
+        const activity = activityOf(session, sources);
+        if (activity !== undefined) active.push({ ...snapshot, ...activity });
+      }
     }
-  }
-  return active
-    .toSorted(
-      (a, b) =>
-        a.session.time.created - b.session.time.created ||
-        Number(a.session.id > b.session.id) - Number(a.session.id < b.session.id),
-    )
-    .map(({ session, model, ...activity }) => ({
-      id: session.id,
-      title:
-        session.title === undefined || session.title === ""
-          ? (session.agent ?? "Subagent")
-          : session.title,
-      ...activity,
-      ...(model === undefined ? {} : { model }),
-    }));
+    return active
+      .toSorted(
+        (a, b) =>
+          a.session.time.created - b.session.time.created ||
+          Number(a.session.id > b.session.id) - Number(a.session.id < b.session.id),
+      )
+      .map(({ session, model, ...activity }) => ({
+        id: session.id,
+        title:
+          session.title === undefined || session.title === ""
+            ? (session.agent ?? "Subagent")
+            : session.title,
+        ...activity,
+        ...(model === undefined ? {} : { model }),
+      }));
+  };
 }

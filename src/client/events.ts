@@ -34,8 +34,8 @@ import { abortedBy, raceAbort } from "./signal.js";
 import type { ClientSessionState } from "./state.js";
 import { SubagentWatch } from "./subagent-watch.js";
 import {
-  activeSubagents,
   addSubagentScopes,
+  subagentRows,
   subagentSnapshot,
   type SubagentSnapshot,
 } from "./subagents.js";
@@ -179,9 +179,8 @@ export function clientEvents(
   const { startMs, stopMs } = { ...defaultBounds, ...bounds };
   const controller = new AbortController();
   const sessions = new Map<string, SubagentSnapshot>();
-  const subagents = (parentID: string) =>
-    activeSubagents({ sessions, retries, waits, holds }, parentID);
-  const watches = new SubagentWatch(subagents);
+  const readSubagents = () => subagentRows({ sessions, retries, waits, holds });
+  const watches = new SubagentWatch(readSubagents);
   const seeded = Promise.withResolvers<void>();
   const messages = new Map<string, SessionMessagesResponse>();
   /** The latest `time.idle` per session that OmO has been told about, so a resync can spot missed turns. */
@@ -918,7 +917,7 @@ export function clientEvents(
       stopping ??= halt();
       return stopping;
     },
-    subagents,
+    subagents: (parentID) => readSubagents()(parentID),
     async watchSubagents(input, signal) {
       const live = AbortSignal.any([signal, controller.signal]);
       await raceAbort(live, seeded.promise);

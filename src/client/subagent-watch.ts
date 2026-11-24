@@ -4,6 +4,7 @@ import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../sub
 import { raceAbort } from "./signal.js";
 
 type Listener = (snapshot: SubagentWatchSnapshot) => void;
+type ReadRows = (sessionID: string) => Subagent[];
 type Scope = {
   snapshot: SubagentWatchSnapshot;
   readonly listeners: Set<Listener>;
@@ -13,11 +14,11 @@ type Scope = {
 export class SubagentWatch {
   readonly #generation = randomUUID();
   readonly #scopes = new Map<string, Scope>();
-  readonly #rows: (sessionID: string) => Subagent[];
+  readonly #readRows: () => ReadRows;
   #revision = 0;
 
-  constructor(rows: (sessionID: string) => Subagent[]) {
-    this.#rows = rows;
+  constructor(readRows: () => ReadRows) {
+    this.#readRows = readRows;
   }
 
   async read(
@@ -27,7 +28,7 @@ export class SubagentWatch {
     signal.throwIfAborted();
     let scope = this.#scopes.get(sessionID);
     if (scope === undefined) {
-      scope = { snapshot: this.#snapshot(this.#rows(sessionID)), listeners: new Set() };
+      scope = { snapshot: this.#snapshot(this.#readRows()(sessionID)), listeners: new Set() };
       this.#scopes.set(sessionID, scope);
     }
     if (cursor !== scope.snapshot.cursor) return scope.snapshot;
@@ -43,10 +44,11 @@ export class SubagentWatch {
 
   /** Publish only completed reconciliations, and only when a scope's ordered rows differ. */
   refresh(sessionIDs: Iterable<string> = this.#scopes.keys()): void {
+    let readRows: ReadRows | undefined;
     for (const sessionID of sessionIDs) {
       const scope = this.#scopes.get(sessionID);
       if (scope === undefined) continue;
-      const rows = this.#rows(sessionID);
+      const rows = (readRows ??= this.#readRows())(sessionID);
       if (isDeepStrictEqual(rows, scope.snapshot.rows)) continue;
       scope.snapshot = this.#snapshot(rows);
       for (const resolve of scope.listeners) resolve(scope.snapshot);
