@@ -126,7 +126,10 @@ if (unprivileged) {
   await chmod(lockedDirectory, 0o000);
   restore.defer(() => chmod(lockedDirectory, 0o755));
 }
-await markdown(join(homedir(), ".agents", "commands", "nested", "review.md"), "nested $ARGUMENTS");
+const nestedCommands = join(homedir(), ".agents", "commands", "nested");
+await markdown(join(nestedCommands, "0.data"), "nested $ARGUMENTS");
+for (const alias of ["1.data", "alternate.md", "Review.md"])
+  await symlink("0.data", join(nestedCommands, alias));
 await markdown(
   join(homedir(), ".opencode", "skills", "collection", "deep", "nested", "SKILL.md"),
   "---\nname: discovery-nested\ndescription: nested directory\n---\nNested instructions.",
@@ -192,6 +195,7 @@ await using host = await cliHost(directory, sources);
 const inventory = commandsSchema.parse(await host.request("/api/command")).data;
 assert.ok(inventory.every((command) => command.name !== "invalid-metadata"));
 assert.ok(inventory.every((command) => command.name !== "unreadable-command"));
+assert.ok(inventory.every((command) => command.name !== "nested/alternate"));
 assert.ok(inventory.every((command) => !/^(home|ancestor)-link\//.test(command.name)));
 console.error(
   JSON.stringify({
@@ -200,7 +204,7 @@ console.error(
     ),
   }),
 );
-for (const name of ["from-0", "from-1", "nested/review", "explicit-wins", "project-wins"])
+for (const name of ["from-0", "from-1", "nested/Review", "explicit-wins", "project-wins"])
   assert.ok(
     inventory.some((command) => command.name === name),
     `Missing native command: ${name}`,
@@ -255,7 +259,7 @@ async function session() {
 for (const [name, expected] of [
   ["from-0", ".agents argument=example first=example"],
   ["from-1", ".opencode argument=example first=example"],
-  ["nested/review", "nested example"],
+  ["nested/Review", "nested example"],
   ["explicit-wins", "explicit argument=example"],
   ["project-wins", "project argument=example"],
 ] as const) {

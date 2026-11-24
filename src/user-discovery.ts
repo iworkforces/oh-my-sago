@@ -76,7 +76,6 @@ async function* markdownFiles(root: string) {
       continue;
     }
     if (visited.has(canonical)) continue;
-    visited.add(canonical);
     let entry: Stats;
     try {
       entry = await stat(canonical);
@@ -85,6 +84,7 @@ async function* markdownFiles(root: string) {
       continue;
     }
     if (entry.isDirectory()) {
+      visited.add(canonical);
       let names: string[];
       try {
         names = (await readdir(path)).sort().reverse();
@@ -96,6 +96,8 @@ async function* markdownFiles(root: string) {
         if (!name.startsWith(".") && name !== "node_modules") pending.push(join(path, name));
       }
     } else if (entry.isFile() && path.endsWith(".md")) {
+      // A non-Markdown alias must not claim a file before a Markdown alias reaches it.
+      visited.add(canonical);
       yield { path, canonical };
     }
   }
