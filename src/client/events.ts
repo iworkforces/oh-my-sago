@@ -270,16 +270,32 @@ export function clientEvents(
         records: readonly SessionMessageInfo[],
       ): Promise<void> => {
         const current = legacyMessages(session, records);
-        const previous = messages.get(session.id) ?? [];
+        type Entry = SessionMessagesResponse[number];
+        const previous = new Map<
+          string,
+          {
+            readonly info: Entry["info"];
+            readonly parts: ReadonlyMap<string, Entry["parts"][number]>;
+          }
+        >();
+        // Like find(), keep the first previous entry for each message or part ID.
+        for (const { info, parts } of messages.get(session.id) ?? []) {
+          if (previous.has(info.id)) continue;
+          const partsByID = new Map<string, Entry["parts"][number]>();
+          for (const part of parts) {
+            if (!partsByID.has(part.id)) partsByID.set(part.id, part);
+          }
+          previous.set(info.id, { info, parts: partsByID });
+        }
         for (const message of current) {
-          const old = previous.find((entry) => entry.info.id === message.info.id);
+          const old = previous.get(message.info.id);
           if (JSON.stringify(old?.info) !== JSON.stringify(message.info))
             await emit(session.id, {
               type: LegacyEventType.MessageUpdated,
               properties: { info: message.info },
             });
           for (const part of message.parts) {
-            const prior = old?.parts.find((entry) => entry.id === part.id);
+            const prior = old?.parts.get(part.id);
             if (JSON.stringify(prior) !== JSON.stringify(part))
               await emit(session.id, {
                 type: LegacyEventType.MessagePartUpdated,
