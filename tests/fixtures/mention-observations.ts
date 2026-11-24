@@ -7,6 +7,7 @@ import type { LegacyEventSink } from "../../src/client/events.js";
 import { raceAbort } from "../../src/client/signal.js";
 import { promptFilesMetadata } from "../../src/prompt-files.js";
 import type { LegacyAttachment, MentionOutcome } from "./mention-cases.js";
+import { imageExpectation } from "./mention-provenance-review-cases.js";
 
 export const reply = "mention fixture reply";
 type UserIdentity = { readonly sessionID: string; readonly messageID: string };
@@ -46,7 +47,7 @@ export function mentionObservations(
         }
       },
     },
-    async verify(sessionID, expected) {
+    async verify(sessionID, expectation) {
       const signal = AbortSignal.timeout(10_000);
       if (!settled.has(sessionID)) {
         const { resolve, promise } = Promise.withResolvers<void>();
@@ -61,6 +62,7 @@ export function mentionObservations(
       const users = records.filter((record) => record.type === "user");
       const [user] = users;
       assert.ok(users.length === 1 && user !== undefined, "expected one stored native user record");
+      const expected = imageExpectation(expectation, user, context.app.version);
       assert.ok(
         records.some(
           (record) =>
