@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -126,7 +132,8 @@ function mixedConfigs(root: string): { home: string; project: string } {
 }
 
 test("OmO's disabled hooks add up across its config files' opencode blocks and the profile's", () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "omsago-omo-config-")));
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-config-"));
+  const root = realpathSync(fixture.path);
   const { home, outer, inner } = nestedConfigs(root);
 
   expect(readOmoConfig(inner, { HOME: home, OMO_PROFILE: "work" })).toEqual({
@@ -147,14 +154,16 @@ test("OmO's disabled hooks add up across its config files' opencode blocks and t
 });
 
 test("OmO skips a config file its parser rejects, and looks for a project's 256 directories up", () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "omsago-omo-broken-")));
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-broken-"));
+  const root = realpathSync(fixture.path);
   const { home, deep } = brokenConfigs(root);
 
   expect(disabledHooks(deep, { HOME: home })).toEqual(["kept-hook"]);
 });
 
 test("omsago reads OmO's config files as the installed OmO does", async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "omsago-omo-reader-")));
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-reader-"));
+  const root = realpathSync(fixture.path);
   const nested = nestedConfigs(join(root, "nested"));
   const broken = brokenConfigs(join(root, "broken"));
   const mixed = mixedConfigs(join(root, "mixed"));
@@ -207,7 +216,8 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
 }, 60_000);
 
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), "omsago-omo-marker-")));
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-marker-"));
+  const directory = realpathSync(fixture.path);
   const markers = join(directory, ".omo", "run-continuation");
   mkdirSync(markers, { recursive: true });
   const at = Date.now();

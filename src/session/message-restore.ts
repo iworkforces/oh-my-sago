@@ -30,6 +30,21 @@ export const answering = (call: ToolCallPart): ResultBase => ({
   ...(call.namespace === undefined ? {} : { namespace: call.namespace }),
 });
 
+// The projected strings lose native structure, so rebuild only for result-bearing edits.
+function resultChanged(state: ToolPart["state"], before: ToolPart["state"] | undefined): boolean {
+  switch (state.status) {
+    case ToolStateStatus.Completed:
+      return before?.status !== state.status || before.output !== state.output;
+    case ToolStateStatus.Error:
+      return before?.status !== state.status || before.error !== state.error;
+    case ToolStateStatus.Pending:
+    case ToolStateStatus.Running:
+      return before?.status !== state.status;
+    default:
+      return assertNever(state);
+  }
+}
+
 function editResult(base: ResultBase, part: ToolPart): ToolResultPart {
   switch (part.state.status) {
     case ToolStateStatus.Error:
@@ -162,14 +177,13 @@ export function restore(
           const result = backing?.result;
           if (result === undefined) return answered(call, part);
           answers.set(call, result);
-          if (!isDeepStrictEqual(part.state, before?.state))
-            edits.set(result, editResult(result, part));
+          if (resultChanged(part.state, before?.state)) edits.set(result, editResult(result, part));
           return [call];
         }
         case ContentKind.ToolResult:
           if (!isDeepStrictEqual(part.state.input, before?.state.input))
             return unsupported("tool result input");
-          return [editResult(native, part)];
+          return [resultChanged(part.state, before?.state) ? editResult(native, part) : native];
         case undefined: {
           // A hook may write either legacy or native tool names and argument keys.
           const name = nativeName(part.tool);

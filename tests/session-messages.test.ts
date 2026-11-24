@@ -147,6 +147,12 @@ test("cloned legacy messages can remove history and repair a tool result without
       expect(part?.type).toBe(PartKind.Tool);
       if (part?.type === PartKind.Tool && part.state.status === ToolStateStatus.Completed)
         part.state.output = "repaired";
+      const resultPart = output.messages[1]?.parts[0];
+      if (
+        resultPart?.type === PartKind.Tool &&
+        resultPart.state.status === ToolStateStatus.Completed
+      )
+        resultPart.state.title = "display title";
     },
   });
   expect(event.messages.map((message) => message.id)).toEqual(["call", "result"]);
@@ -200,6 +206,58 @@ const readResult = (id: string, value: string): ToolResultPart => ({
   id,
   name: NativeTool.ReadFile,
   result: { type: ToolResultKind.Text, value },
+});
+
+test.each([
+  { type: ToolResultKind.Json, value: { matched: 2 } },
+  {
+    type: ToolResultKind.Content,
+    value: [
+      { type: ToolContentKind.Text, text: "before file" },
+      { type: ToolContentKind.File, uri: "file:///fixture/image.png", mime: "image/png" },
+      { type: ToolContentKind.Text, text: "after file" },
+    ],
+  },
+  { type: ToolResultKind.Error, value: { code: "not_found" } },
+] satisfies ToolResultPart["result"][])(
+  "a tool input edit preserves the native $type result",
+  async (value) => {
+    const call = readCall("call-1", "/original");
+    const result: ToolResultPart = { ...readResult(call.id, ""), result: value };
+    const event = request([
+      assistantMessage({ content: [call] }),
+      toolMessage({ content: [result] }),
+    ]);
+    await transformMessages(event, {
+      async "experimental.chat.messages.transform"(_input, output) {
+        const part = output.messages[0]?.parts[0];
+        if (part?.type === PartKind.Tool) part.state.input = { filePath: "/changed" };
+      },
+    });
+    expect(event.messages[0]?.content[0]).toEqual(readCall(call.id, "/changed"));
+    expect(event.messages[1]?.content[0]).toBe(result);
+  },
+);
+
+test("a status edit on the separately projected tool result is restored", async () => {
+  const result = readResult("call-1", "original output");
+  const event = request([
+    assistantMessage({ content: [readCall(result.id, "/fixture")] }),
+    toolMessage({ content: [result] }),
+  ]);
+  await transformMessages(event, {
+    async "experimental.chat.messages.transform"(_input, output) {
+      const part = output.messages[1]?.parts[0];
+      if (part?.type === PartKind.Tool && part.state.status === ToolStateStatus.Completed) {
+        const { input, time } = part.state;
+        part.state = { status: ToolStateStatus.Error, input, time, error: "read failed" };
+      }
+    },
+  });
+  expect(event.messages[1]?.content[0]).toEqual({
+    ...result,
+    result: { type: ToolResultKind.Error, value: "read failed" },
+  });
 });
 
 /** Every call is answered exactly once by a tool message of its turn, and no result lacks a call. */
