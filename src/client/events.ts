@@ -186,7 +186,7 @@ export function clientEvents(
   const controller = new AbortController();
   const sessions = new Map<string, SubagentSnapshot>();
   const readSubagents = () => subagentRows({ sessions, retries, waits, holds });
-  const watches = new SubagentWatch(readSubagents);
+  const watches = new SubagentWatch(readSubagents, (sessionID) => sessions.has(sessionID));
   const seeded = Promise.withResolvers<void>();
   const messages = new Map<string, SessionMessagesResponse>();
   /** The latest `time.idle` per session that OmO has been told about, so a resync can spot missed turns. */
