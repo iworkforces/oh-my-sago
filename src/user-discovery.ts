@@ -1,4 +1,4 @@
-import type { Stats } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
@@ -76,7 +76,6 @@ async function* markdownFiles(root: string) {
       continue;
     }
     if (visited.has(canonical)) continue;
-    visited.add(canonical);
     let entry: Stats;
     try {
       entry = await stat(canonical);
@@ -85,17 +84,26 @@ async function* markdownFiles(root: string) {
       continue;
     }
     if (entry.isDirectory()) {
-      let names: string[];
+      visited.add(canonical);
+      let children: Dirent[];
       try {
-        names = (await readdir(path)).sort().reverse();
+        children = await readdir(path, { withFileTypes: true });
       } catch (error) {
         skipUnreadable(path, error);
         continue;
       }
-      for (const name of names) {
-        if (!name.startsWith(".") && name !== "node_modules") pending.push(join(path, name));
-      }
+      const names = children
+        .filter(
+          (child) =>
+            !child.name.startsWith(".") &&
+            child.name !== "node_modules" &&
+            (!child.isFile() || child.name.endsWith(".md")),
+        )
+        .map(({ name }) => name);
+      for (const name of names.sort().reverse()) pending.push(join(path, name));
     } else if (entry.isFile() && path.endsWith(".md")) {
+      // A non-Markdown alias must not claim a file before a Markdown alias reaches it.
+      visited.add(canonical);
       yield { path, canonical };
     }
   }

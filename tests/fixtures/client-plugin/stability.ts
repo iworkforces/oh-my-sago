@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, rm } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { SessionInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
 import { Location } from "@opencode/schema/location";
@@ -55,12 +56,14 @@ function forgotten(state: ClientSessionState, retries: SessionRetries, sessionID
 /** A native event stream the fixture can end, fail or hold down, counting what it delivers. */
 export class FlakyStream {
   down = false;
+  connections = 0;
   /** Relayed subscriptions their consumer has not closed yet. */
   active = 0;
   readonly delivered = new Map<string, number>();
   readonly #pulled = new Map<string, PromiseWithResolvers<void>>();
   #cut: PromiseWithResolvers<Outcome> | undefined;
   #reopened = Promise.withResolvers<void>();
+  #resume: Promise<void> | undefined;
 
   readonly subscribe: Plugin.Context["event"]["subscribe"];
 
@@ -85,8 +88,9 @@ export class FlakyStream {
     this.#cut?.resolve({ done: true, value: undefined });
   }
 
-  fail(error: Error): void {
+  fail(error: Error, resume?: Promise<void>): void {
     this.#reopened = Promise.withResolvers<void>();
+    this.#resume = resume;
     this.#cut?.reject(error);
   }
 
@@ -97,6 +101,7 @@ export class FlakyStream {
     const cut = Promise.withResolvers<Outcome>();
     this.#cut = cut;
     const iterator = open()[Symbol.asyncIterator]();
+    this.connections++;
     this.active++;
     try {
       const first = iterator.next();
@@ -114,6 +119,9 @@ export class FlakyStream {
     } finally {
       this.active--;
       await iterator.return?.();
+      const resume = this.#resume;
+      this.#resume = undefined;
+      await resume;
     }
   }
 }
@@ -236,6 +244,9 @@ export async function verifyStability(
   const stream = new FlakyStream(context);
   const fetches = new Map<string, number>();
   let seedFailures = 1;
+  let failCatchUpFor: string | undefined;
+  let failPersistentlyFor: string | undefined;
+  let persistentReads = 0;
   const flaky: Plugin.Context = {
     ...context,
     event: { subscribe: stream.subscribe },
@@ -247,6 +258,14 @@ export async function verifyStability(
       },
       async context(input, options) {
         fetches.set(input.sessionID, (fetches.get(input.sessionID) ?? 0) + 1);
+        if (input.sessionID === failPersistentlyFor) {
+          persistentReads++;
+          throw new Error("fixture persistent reconnect context failure");
+        }
+        if (input.sessionID === failCatchUpFor) {
+          failCatchUpFor = undefined;
+          throw new Error("fixture reconnect context failure");
+        }
         return await context.session.context(input, options);
       },
     },
@@ -321,6 +340,34 @@ export async function verifyStability(
   );
   await live(missed, "idle for a live turn after the outage");
 
+  const persistent = await create("stability persistent reconnect failure");
+  await live(persistent, "initial idle for persistent reconnect failure");
+  const failedRead = log.mark();
+  const deliveredBeforeGap = stream.delivered.get(ended);
+  const connectionsBeforeGap = stream.connections;
+  const resume = Promise.withResolvers<void>();
+  stream.fail(new Error("fixture reconnect gap"), resume.promise);
+  try {
+    await prompt(ended);
+    await prompt(missed);
+    await prompt(persistent);
+    failCatchUpFor = ended;
+    failPersistentlyFor = persistent;
+  } finally {
+    resume.resolve();
+  }
+  await stream.reopened();
+  await log.until(idleOf(missed), "a healthy session's recovered idle", failedRead);
+  await log.until(idleOf(ended), "idle after a failed reconnect context read", failedRead);
+  assert.equal(failCatchUpFor, undefined, "the fixture must force a catch-up context failure");
+  assert.equal(stream.delivered.get(ended), deliveredBeforeGap, "no live event recovered the idle");
+  assert.equal(stream.connections, connectionsBeforeGap + 1, "idle needed another reconnect");
+  const recovered = settledOrder(log.since(failedRead, ended));
+  assert.ok(recovered.includes(LegacyEventType.MessagePartUpdated), JSON.stringify(recovered));
+  assert.equal(idles(failedRead, ended), 1, JSON.stringify(recovered));
+  const gapEvents = log.since(failedRead);
+  assert.ok(gapEvents.findIndex(idleOf(missed)) < gapEvents.findIndex(idleOf(ended)));
+
   const busy = await create("stability coalescing");
   await log.until(
     (event) => event.type === LegacyEventType.SessionCreated && event.properties.info.id === busy,
@@ -347,6 +394,12 @@ export async function verifyStability(
   const fetched = (fetches.get(busy) ?? 0) - before.fetches;
   assert.ok(delivered >= 4, `only ${delivered} native events reached the bridge`);
   assert.ok(fetched <= 2, `${fetched} snapshot fetches for ${delivered} native events`);
+  // Leave the stream open long enough to catch another delayed read or an unsolicited reconnect.
+  await sleep(300);
+  assert.equal(persistentReads, 2, "a persistent context error gets only one catch-up retry");
+  assert.equal(idles(failedRead, persistent), 0, "a failed context read must not publish idle");
+  assert.equal(idles(failedRead, ended), 1, "the recovered idle must not repeat");
+  assert.equal(stream.connections, connectionsBeforeGap + 1);
   return { startup: "passed", recovery: "passed", coalescing: "passed" };
 }
 
