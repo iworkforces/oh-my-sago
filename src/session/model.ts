@@ -4,8 +4,8 @@ import type { Model, UserMessage } from "@opencode-ai/sdk";
 import type { Hooks, ProviderContext } from "@opencode-ai/plugin";
 import { BridgeError } from "../client/errors.js";
 import { latestUserInfo } from "../client/messages.js";
-import { metadata } from "../domains/value.js";
-import { MessageRole, ModelCapabilityFormat } from "../enums.js";
+import { errorMessage, metadata } from "../domains/value.js";
+import { ErrorName, MessageRole, ModelCapabilityFormat } from "../enums.js";
 import type { LegacyHook } from "../hooks.js";
 
 type ModelSelection = { readonly providerID: string; readonly id: string };
@@ -95,8 +95,21 @@ export async function applySwitch(
 ): Promise<void> {
   if (resolved.agent !== undefined)
     await context.session.switchAgent({ sessionID, agent: resolved.agent }, options);
-  if (resolved.model !== undefined)
+  if (resolved.model === undefined) return;
+  try {
     await context.session.switchModel({ sessionID, model: resolved.model }, options);
+  } catch (cause) {
+    if (
+      resolved.agent === undefined ||
+      (cause instanceof Error && cause.name === ErrorName.SessionNotFound)
+    )
+      throw cause;
+    // The host has separate writes. Rolling the agent back could undo a concurrent switch.
+    throw new Error(
+      `Session ${sessionID} switched to agent ${resolved.agent}, but the switch to model ${resolved.model.providerID}/${resolved.model.id} was not confirmed: ${errorMessage(cause)}`,
+      { cause },
+    );
+  }
 }
 
 export async function requestContext(

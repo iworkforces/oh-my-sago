@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Plugin } from "@opencode/plugin";
+import { applySwitch } from "../../../src/session/model.js";
 import type { ClientBridge } from "../../../src/client/index.js";
 import {
   ContentKind,
@@ -26,6 +27,29 @@ export async function verifyChatParams(
 ): Promise<void> {
   const location = { directory: context.location.directory };
   const { id: sessionID } = await context.session.create({ location, title: "legacy chat.params" });
+  const partial = await context.session.create({ location, title: "partial switch" });
+  const alternate = (await context.agent.list({ location })).data.find(
+    (agent) => agent.id !== partial.agent,
+  );
+  assert.ok(alternate);
+  const refusal = new Error("fixture model write rejected");
+  const rejecting = {
+    ...context,
+    session: {
+      ...context.session,
+      async switchModel() {
+        throw refusal;
+      },
+    },
+  } satisfies Plugin.Context;
+  await assert.rejects(
+    applySwitch(rejecting, partial.id, { agent: alternate.id, model: testModel }),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.cause === refusal &&
+      error.message.includes(`switched to agent ${alternate.id}`),
+  );
+  assert.equal((await context.session.get({ sessionID: partial.id })).agent, alternate.id);
   const requests: CallOptions[] = [];
   paramsRequests.set(sessionID, requests);
   const prompt = (paramsProbe: "delete" | "replace", text: string) => {
