@@ -101,6 +101,8 @@ const passive: ReadonlySet<NativeEvent["type"]> = new Set([
   SessionEventType.ToolProgress,
 ]);
 
+const nativeQueueLimit = 256;
+
 /** The part of OpenCode's `/goal` RPC the bridge reads. */
 const goalRpc = Rpc.define({
   id: "opencode.goal",
@@ -336,6 +338,7 @@ export function clientEvents(
       const queue: Queued[] = [];
       const queuedRetryTransitions = new Map<string, NativeEvent>();
       let wake: (() => void) | undefined;
+      let drained: (() => void) | undefined;
       let current: Connection | undefined;
       let failures = 0;
       const enqueue = (item: Queued): void => {
@@ -371,6 +374,7 @@ export function clientEvents(
         () => {
           cancelCatchUps();
           wake?.();
+          drained?.();
         },
         { once: true },
       );
@@ -816,8 +820,16 @@ export function clientEvents(
             const first = iterator.next();
             if (attempt > 0) enqueue({ connection });
             for (let next = await first; next.done !== true; next = await iterator.next()) {
+              if (live.aborted) break;
               if (connection.synced) failures = 0;
               enqueue(next.value);
+              if (queue.length >= nativeQueueLimit) {
+                await new Promise<void>((resolve) => {
+                  drained = resolve;
+                });
+                drained = undefined;
+                if (live.aborted) break;
+              }
             }
             if (signal.aborted) return;
             console.error("Client bridge event subscription ended; resubscribing");
@@ -855,7 +867,9 @@ export function clientEvents(
               continue;
             }
             const events: NativeEvent[] = [];
-            for (const item of queue.splice(0)) {
+            const batch = queue.splice(0);
+            drained?.();
+            for (const item of batch) {
               if (item === seed) {
                 try {
                   await reconcile();
