@@ -14,6 +14,7 @@ import {
   NativeTool,
   OmoAgentName,
   PermissionEffect,
+  PlanStep,
   RecordType,
 } from "../enums.js";
 import { NativeSessionHook, NativeToolHook } from "../hooks.js";
@@ -31,6 +32,7 @@ import {
   managedContinuation,
   markedPreflight,
   markedReview,
+  PlanningAgentLabel,
   type PlanStage,
   preflightMarker,
   type SessionID,
@@ -38,8 +40,9 @@ import {
 } from "./fathos-plan.js";
 
 export { fathos } from "./fathos-plan.js";
-const readActions = [LegacyTool.Read, "glob", "grep", "list"];
-const readTools = new Set([...readActions, NativeTool.ReadFile]);
+const readActions = [LegacyTool.Read, LegacyTool.Glob, LegacyTool.Grep, LegacyTool.List] as const;
+const readTools = new Set<string>([...readActions, NativeTool.ReadFile]);
+const toolHookError = "error" satisfies ToolHooks[typeof NativeToolHook.ExecuteAfter]["status"];
 const planningTask = z.looseObject({
   category: z.string().optional(),
   subagent_type: z.string().optional(),
@@ -108,7 +111,7 @@ export function addFathos(editor: AgentEditor, global: readonly NativePermission
   if (editor.get(OmoAgentName.Sisyphus) === undefined || editor.get(fathos) !== undefined)
     return false;
   editor.update(fathos, (agent) => {
-    agent.name = Agent.Name.make("Fathos");
+    agent.name = Agent.Name.make(PlanningAgentLabel.Fathos);
     agent.mode = AgentMode.Subagent;
     agent.description =
       "Read-only planning consultant for design decisions and implementation plans.";
@@ -124,7 +127,7 @@ export function addFathos(editor: AgentEditor, global: readonly NativePermission
   return true;
 }
 
-type Before = ToolHooks["execute.before"];
+type Before = ToolHooks[typeof NativeToolHook.ExecuteBefore];
 type Turn = { readonly started: number; stage?: PlanStage };
 interface Running extends Pick<Before, "id" | "messageID"> {
   readonly started: number;
@@ -180,15 +183,15 @@ export async function registerFathosHooks(
     }
     const metis = collaborators?.metis;
     const momus = collaborators?.momus;
-    if (callers.has(event.agent) && event.tools["task"] !== undefined) {
+    if (callers.has(event.agent) && event.tools[LegacyTool.Task] !== undefined) {
       const text =
         metis === undefined || momus === undefined
-          ? `Managed planning requires Metis and Momus. ${metis === undefined ? "Metis" : "Momus"} is unavailable; report the limitation rather than using an unreviewed fallback.`
+          ? `Managed planning requires Metis and Momus. ${metis === undefined ? PlanningAgentLabel.Metis : PlanningAgentLabel.Momus} is unavailable; report the limitation rather than using an unreviewed fallback.`
           : [
               "Use managed planning for explicit requests for a plan or genuinely undecided implementation. Skip routine work. A planning-only request does not authorize implementation, even after approval.",
               "For this workflow only, override generic delegation, continuation and file-only review instructions. Make fresh synchronous sibling task calls: omit category and task_id, and set run_in_background=false.",
               `First call subagent_type=${JSON.stringify(metis)}. Put exactly ${preflightMarker} on the first line and include any relevant constraints.`,
-              `Then call subagent_type="fathos" for the draft. Next call subagent_type=${JSON.stringify(momus)} and start its prompt with "${inlinePlan}". The runtime forwards advice, the current draft, and blockers, so do not copy them.`,
+              `Then call subagent_type="${fathos}" for the draft. Next call subagent_type=${JSON.stringify(momus)} and start its prompt with "${inlinePlan}". The runtime forwards advice, the current draft, and blockers, so do not copy them.`,
               "If Momus rejects the first draft, request one fresh Fathos revision and one fresh inline Momus review. Report approval only if the managed result says Plan approved for that draft. On Plan not approved, report the limitation.",
             ].join("\n");
       event.system.push({ type: ContentKind.Text, text });
@@ -202,7 +205,7 @@ export async function registerFathosHooks(
     if (latest === undefined || !markedReview(latest)) return;
     const { parentID } = await context.session.get({ sessionID: event.sessionID });
     const request = parentID === undefined ? undefined : running.get(parentID)?.request;
-    if (request?.handoff.step !== "review" || request.prompt !== latest) return;
+    if (request?.handoff.step !== PlanStep.Review || request.prompt !== latest) return;
     // The pinned host puts the agent prompt first, followed by repository instructions.
     event.system = [{ type: ContentKind.Text, text: inlineReview }, ...event.system.slice(1)];
   });
@@ -213,7 +216,7 @@ export async function registerFathosHooks(
     if (!enabled) return;
     if (event.agent === fathos && !readTools.has(event.tool))
       throw new ToolError({ message: "Fathos can only use read-only workspace tools." });
-    if (event.tool !== "task" || !callers.has(event.agent)) return;
+    if (event.tool !== LegacyTool.Task || !callers.has(event.agent)) return;
     const parsed = planningTask.safeParse(event.input);
     if (!parsed.success || (parsed.data.category ?? "") !== "") return;
     const args = parsed.data;
@@ -223,11 +226,11 @@ export async function registerFathosHooks(
     const { sessionID: id } = event;
     const step =
       target === NativeAgentName.Plan || target === fathos
-        ? "draft"
+        ? PlanStep.Draft
         : roles.metis.includes(target) && markedPreflight(prompt)
-          ? "preflight"
+          ? PlanStep.Preflight
           : roles.momus.includes(target) && markedReview(prompt)
-            ? "review"
+            ? PlanStep.Review
             : undefined;
     if (step === undefined) {
       const resume = { taskID, parentID: id, prompt, ...roles };
@@ -240,12 +243,15 @@ export async function registerFathosHooks(
     const metis = collaborators?.metis;
     const momus = collaborators?.momus;
     if (metis === undefined || momus === undefined)
-      throw reject((metis === undefined ? "Metis" : "Momus") + " is unavailable.");
+      throw reject(
+        (metis === undefined ? PlanningAgentLabel.Metis : PlanningAgentLabel.Momus) +
+          " is unavailable.",
+      );
     if (running.has(id)) throw reject("Another managed planning step is still running.");
     const turn: Turn = turns.get(id) ?? { started: Date.now() };
     const stage = turn.stage;
-    if (stage?.step === "closed") throw reject("The workflow is closed for this user turn.");
-    const expected = stage?.step ?? "preflight";
+    if (stage?.step === PlanStep.Closed) throw reject("The workflow is closed for this user turn.");
+    const expected = stage?.step ?? PlanStep.Preflight;
     if (step !== expected)
       throw reject(`Managed planning is out of order: expected ${expected} before ${step}.`);
     const call: Running = { id: event.id, messageID: event.messageID, started: Date.now() };
@@ -259,10 +265,15 @@ export async function registerFathosHooks(
         if (goal === undefined || goal.trim() === "") throw reject("The user goal is missing.");
         const extra = prompt.slice(preflightMarker.length).trim();
         const brief = extra === "" || extra === goal.trim() ? goal : [goal, extra].join("\n\n");
-        handoff = { step: "preflight", brief };
+        handoff = { step: PlanStep.Preflight, brief };
       } else handoff = stage;
       if (turns.get(id) !== turn) throw reject("The parent turn changed before dispatch.");
-      const agent = step === "preflight" ? metis : step === "draft" ? fathos : momus;
+      const agentsByStep = {
+        [PlanStep.Preflight]: metis,
+        [PlanStep.Draft]: fathos,
+        [PlanStep.Review]: momus,
+      } satisfies Record<Handoff["step"], string>;
+      const agent = agentsByStep[step];
       call.request = { handoff, agent, prompt: taskPrompt(handoffPrompt(handoff)) };
       event.input = {
         ...args,
@@ -274,7 +285,7 @@ export async function registerFathosHooks(
       };
     } catch (error) {
       if (running.get(id) === call) running.delete(id);
-      if (turns.get(id) === turn) turn.stage = { step: "closed" };
+      if (turns.get(id) === turn) turn.stage = { step: PlanStep.Closed };
       throw error instanceof ToolError
         ? error
         : reject("Could not dispatch: " + errorMessage(error));
@@ -285,12 +296,17 @@ export async function registerFathosHooks(
   const after = await context.tool.hook(NativeToolHook.ExecuteAfter, async (event) => {
     const { sessionID: id } = event;
     const call = running.get(id);
-    if (event.tool !== "task" || call?.id !== event.id || call.messageID !== event.messageID)
+    if (
+      event.tool !== LegacyTool.Task ||
+      call?.id !== event.id ||
+      call.messageID !== event.messageID
+    )
       return;
     const turn = turns.get(id);
     const request = call.request;
     try {
-      if (event.status === "error") throw reject("Planning task failed: " + event.error.message);
+      if (event.status === toolHookError)
+        throw reject("Planning task failed: " + event.error.message);
       if (turn === undefined || request === undefined) throw reject("The parent turn changed.");
       const child = await completedChild(context, {
         parentID: id,
@@ -305,10 +321,10 @@ export async function registerFathosHooks(
       turn.stage = stage;
       event.result = { ...event.result, output, content: output };
     } catch (error) {
-      if (turn !== undefined && turns.get(id) === turn) turn.stage = { step: "closed" };
+      if (turn !== undefined && turns.get(id) === turn) turn.stage = { step: PlanStep.Closed };
       const failure =
         error instanceof ToolError ? error : reject("Could not verify: " + errorMessage(error));
-      if (event.status === "error") throw failure;
+      if (event.status === toolHookError) throw failure;
       event.result = { ...event.result, output: failure.message, content: failure.message };
     } finally {
       if (running.get(id) === call) running.delete(id);
