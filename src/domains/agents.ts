@@ -5,7 +5,13 @@ import { z } from "zod";
 import { AgentMode, DefaultModelVariant, PermissionEffect, permissionEffects } from "../enums.js";
 import { type NativePermission, nativeAction, nativePermissions } from "./permissions.js";
 import { errorMessage, jsonRecord } from "./value.js";
-import { addFathos, fathos, registerFathosHooks } from "./fathos.js";
+import {
+  addFathos,
+  fathos,
+  fathosCollaborators,
+  type FathosCollaborators,
+  registerFathosHooks,
+} from "./fathos.js";
 
 /** Every legacy agent field the update applies, including the extras the SDK type omits. */
 const agentSettings = z.object({
@@ -155,6 +161,7 @@ export async function registerAgents(
     ? (await context.model.list({ location: { directory: context.location.directory } })).data
     : [];
   let fathosEnabled = false;
+  let collaborators: FathosCollaborators | undefined;
   await using scope = new AsyncDisposableStack();
   const agents = await context.agent.transform((editor) => {
     for (const name of removals) editor.remove(name);
@@ -194,6 +201,7 @@ export async function registerAgents(
       });
     }
     fathosEnabled = !removals.includes(fathos) && addFathos(editor, global);
+    collaborators = fathosEnabled ? fathosCollaborators(editor, config.agent) : undefined;
     if (defaultAgent === undefined || editor.get(defaultAgent) === undefined) {
       if (requested !== undefined)
         console.warn("omsago: Keeping the native default agent", {
@@ -205,7 +213,12 @@ export async function registerAgents(
     editor.default(defaultAgent);
   });
   scope.defer(agents.dispose);
-  scope.defer(await registerFathosHooks(context, config.agent, () => fathosEnabled));
+  scope.defer(
+    await registerFathosHooks(context, config.agent, () => ({
+      enabled: fathosEnabled,
+      collaborators,
+    })),
+  );
   const owned = scope.move();
   return { dispose: () => owned.disposeAsync() };
 }
