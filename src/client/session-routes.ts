@@ -155,10 +155,10 @@ export function sessionRoutes(
     }
     if (operation === SessionOperation.Message && request.method === LegacyMethod.Get) {
       const session = await context.session.get({ sessionID }, options);
-      const records = await context.session.context({ sessionID }, options);
+      const records = () => context.session.context({ sessionID }, options);
       const messageID = path[3];
       if (messageID !== undefined) {
-        const message = legacyMessage(session, records, messageID);
+        const message = legacyMessage(session, await records(), messageID);
         if (message === undefined) throw new BridgeError(404, `Message ${messageID} was not found`);
         return Response.json(message);
       }
@@ -167,14 +167,16 @@ export function sessionRoutes(
       const before = query.get(LegacyQuery.Before) ?? "";
       if (limit === null) {
         if (before !== "") throw new BridgeError(400, "Message cursor requires a limit");
-        return Response.json(legacyMessages(session, records));
+        return Response.json(legacyMessages(session, await records()));
       }
       const count = Number(limit);
       if (!Number.isSafeInteger(count) || count < 0)
         throw new BridgeError(400, "Message limit must be a nonnegative integer");
-      const { messages, nextCursor } = legacyMessagePage(session, records, {
+      const cursor = before === "" ? undefined : parseMessageCursor(before);
+      if (count === 0) return Response.json([]);
+      const { messages, nextCursor } = legacyMessagePage(session, await records(), {
         limit: count,
-        before: before === "" ? undefined : parseMessageCursor(before),
+        before: cursor,
       });
       return Response.json(
         messages,

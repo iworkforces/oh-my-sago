@@ -24,12 +24,19 @@ export async function verifySelectiveHistory(
     outcome: SessionOutcome.Succeeded,
   } as const;
   let visible = rows;
+  let contextReads = 0;
   const context = {
     ...native,
     session: {
       ...native.session,
-      get: () => Promise.resolve(nativeSession),
-      context: () => Promise.resolve(visible),
+      get: (input, options) =>
+        input.sessionID === sessionID
+          ? Promise.resolve(nativeSession)
+          : native.session.get(input, options),
+      context: () => {
+        contextReads++;
+        return Promise.resolve(visible);
+      },
       prompt({ id, text }) {
         assert.equal(id, user.id);
         const { time, type } = user;
@@ -114,7 +121,12 @@ export async function verifySelectiveHistory(
     [reply.id, [`${reply.id}:tool`]],
     ["orphan-idle", []],
   ] as const) {
-    const single = await client.message({ path: { ...path, messageID }, throwOnError: true });
+    const query = { directory: native.location.directory, limit: 0, before: "not a cursor" };
+    const single = await client.message({
+      path: { ...path, messageID },
+      query,
+      throwOnError: true,
+    });
     assertReads(`message lookup: ${messageID}`, reads);
     assert.deepEqual(single.data, find(messageID));
   }
@@ -151,7 +163,9 @@ export async function verifySelectiveHistory(
   // Append a projected record after the cursor was issued. Older pages must not shift.
   visible = [...rows, appended];
   const query = { limit: 3, before };
+  const readsBeforePage = contextReads;
   const middlePage = await client.messages({ path, query, throwOnError: true });
+  assert.equal(contextReads, readsBeforePage + 1);
   assertReads("middle history page after append", []);
   assert.deepEqual(middlePage.data, full.data.slice(3, 6));
   const older = middlePage.response.headers.get("x-next-cursor");
@@ -164,10 +178,12 @@ export async function verifySelectiveHistory(
   assert.equal(oldest.response.headers.get("x-next-cursor"), null);
 
   const zeroQuery = { limit: 0, before };
+  const readsBeforeZero = contextReads;
   const zero = await client.messages({ path, query: zeroQuery, throwOnError: true });
   assertReads("zero limit with a cursor", []);
   assert.deepEqual(zero.data, []);
   assert.equal(zero.response.headers.get("x-next-cursor"), null);
+  assert.equal(contextReads, readsBeforeZero);
 
   const malformed = { limit: 3, before: "not a cursor" };
   assert.equal((await client.messages({ path, query: malformed })).response.status, 400);
@@ -176,6 +192,17 @@ export async function verifySelectiveHistory(
   assertReads("invalid cursor queries", []);
 
   visible = [appended];
+  const readsBeforeStale = contextReads;
+  const staleZero = await client.messages({ path, query: zeroQuery, throwOnError: true });
+  assert.deepEqual(staleZero.data, []);
+  const malformedZero = { limit: 0, before: "not a cursor" };
+  assert.equal((await client.messages({ path, query: malformedZero })).response.status, 400);
+  assert.equal(
+    (await client.messages({ path: { id: Session.ID.create() }, query: zeroQuery })).response
+      .status,
+    404,
+  );
+  assert.equal(contextReads, readsBeforeStale);
   assert.equal((await client.messages({ path, query })).response.status, 400);
   assertReads("cursor no longer in native context", []);
 
