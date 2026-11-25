@@ -22,7 +22,18 @@ bun install --frozen-lockfile --ignore-scripts
 npm pkg set "devDependencies.effect=$effect" "devDependencies.@opentui/core=$opentui" \
   "devDependencies.@opentui/solid=$opentui" "devDependencies.solid-js=$solid"
 bun install --ignore-scripts
-test "$(node -p "require('effect/package.json').version")" = "$effect"
+EFFECT_VERSION="$effect" OPENTUI_VERSION="$opentui" SOLID_VERSION="$solid" node <<'JS'
+const assert = require('node:assert/strict');
+const expected = {
+  effect: process.env.EFFECT_VERSION,
+  '@opentui/core': process.env.OPENTUI_VERSION,
+  '@opentui/solid': process.env.OPENTUI_VERSION,
+  'solid-js': process.env.SOLID_VERSION,
+};
+for (const [peer, version] of Object.entries(expected)) {
+  assert.equal(require(`./node_modules/${peer}/package.json`).version, version, peer);
+}
+JS
 # tsc checks every production source with the selected peers before emitting the tarball.
 bun run build
 bun test tests/tui.test.ts
@@ -33,16 +44,21 @@ cd "$scratch/consumer"
 printf '{"private":true}\n' > package.json
 npm_flags=(--strict-peer-deps --ignore-scripts --no-audit --no-fund --save-exact)
 npm install "${npm_flags[@]}" "$scratch/omsago.tgz" "effect@$effect"
-# A server-only installation must not acquire a renderer on behalf of omsago.
-node <<'JS'
-const assert = require('node:assert/strict');
-const plugin = require('./node_modules/omsago/package.json');
-for (const peer of ['@opentui/core', '@opentui/solid', 'solid-js']) {
-  assert.ok(plugin.peerDependencies[peer], peer);
-  assert.equal(plugin.peerDependenciesMeta[peer].optional, true, peer);
-  assert.equal(plugin.dependencies[peer], undefined, peer);
-}
-JS
+# A server consumer supplies no renderer peers. OmO can still install its own renderer.
+EFFECT_VERSION="$effect" bun -e '
+  import assert from "node:assert/strict";
+  const plugin = import.meta.resolve("omsago/server");
+  const manifest = await Bun.file("node_modules/omsago/package.json").json();
+  for (const peer of ["@opentui/core", "@opentui/solid", "solid-js"]) {
+    assert.ok(manifest.peerDependencies[peer], peer);
+    assert.equal(manifest.peerDependenciesMeta[peer].optional, true, peer);
+    assert.equal(manifest.dependencies[peer], undefined, peer);
+  }
+  assert.equal(import.meta.resolve("effect", plugin), import.meta.resolve("effect"));
+  assert.equal((await import("effect/package.json")).default.version, process.env.EFFECT_VERSION);
+  const { default: server } = await import("omsago/server");
+  assert.equal(typeof server.setup, "function");
+  console.log("Packed server imported with host Effect and no consumer TUI peers");'
 npm install "${npm_flags[@]}" "@opentui/core@$opentui" "@opentui/solid@$opentui" "solid-js@$solid"
 npm ls --depth=0
 # Resolve from inside the installed plugin, not from a sibling test's dependency tree.
@@ -54,7 +70,8 @@ EFFECT_VERSION="$effect" bun -e '
   }
   assert.equal((await import("effect/package.json")).default.version, process.env.EFFECT_VERSION);
   const { default: tui } = await import("omsago/tui");
-  assert.equal(typeof tui.setup, "function");'
+  assert.equal(typeof tui.setup, "function");
+  console.log("Packed TUI imported with host peers");'
 
 cd "$scratch/source"
 bun run tests/fixtures/packaged-plugin-scenario.ts "$scratch/workspace" "$scratch/consumer/node_modules/omsago"
