@@ -276,10 +276,12 @@ Legacy prompt `tools` maps are appended to the native session's permission
 list. Later maps do not remove omitted rules. [OpenCode](https://github.com/anomalyco/opencode) exposes one list and
 does not distinguish rules added by the bridge from native rules.
 
-Development and the peer dependency pin Effect 4.1.5. [OpenCode](https://github.com/anomalyco/opencode) supplies its
-own Effect and plugin runtime instances when loading the plugin; do not bundle
-a second runtime into the plugin. The integration suite uses that native loader
-rather than importing an embedded host with a different dependency graph.
+OpenCode supplies the Effect and plugin runtimes when loading the plugin; do
+not bundle a second Effect runtime. The npm package requires Effect 4.1.5. A
+strict npm consumer pinned to OpenCode 2.4.1's Effect 4.1.0 cannot install it,
+even though the plugin loads in that CLI. The optional renderer peers for
+`omsago/tui` are `@opentui/core` and `@opentui/solid` 0.9.9 and `solid-js`
+1.9.20. Server-only consumers need not supply them.
 
 ## Development
 

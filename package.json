@@ -75,10 +75,25 @@
     "oxfmt": "0.80.0",
     "oxlint": "1.95.0",
     "oxlint-tsgolint": "7.0.2008",
+    "solid-js": "1.9.20",
     "typescript": "7.0.2"
   },
   "peerDependencies": {
-    "effect": "4.1.5"
+    "@opentui/core": "0.9.9",
+    "@opentui/solid": "0.9.9",
+    "effect": "4.1.5",
+    "solid-js": "1.9.20"
+  },
+  "peerDependenciesMeta": {
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
   },
   "packageManager": "bun@1.4.5"
 }
