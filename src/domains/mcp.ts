@@ -122,11 +122,21 @@ export async function registerMcp(context: Plugin.Context, config: Config): Prom
 }
 
 /**
- * The prefix of an MCP server's tool actions. OpenCode names them `<server>_<tool>`, with
- * characters other than letters, digits, `_` and `-` in the server name replaced by `_`.
+ * A name as OpenCode spells it in an action, with characters other than letters, digits, `_` and
+ * `-` replaced by `_`.
  */
+function actionName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+/** The prefix of an MCP server's tool actions, which OpenCode names `<server>_<tool>`. */
 function actionPrefix(server: string): string {
-  return `${server.replace(/[^a-zA-Z0-9_-]/g, "_")}_`;
+  return `${actionName(server)}_`;
+}
+
+/** The action OpenCode gives `tool` of MCP server `server`. */
+export function mcpAction(server: string, tool: string): string {
+  return `${actionPrefix(server)}${actionName(tool)}`;
 }
 
 export interface McpServers {

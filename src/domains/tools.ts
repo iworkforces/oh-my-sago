@@ -1,4 +1,4 @@
-import type { Hooks } from "@opencode-ai/plugin";
+import type { Hooks, ToolContext } from "@opencode-ai/plugin";
 import type { Plugin } from "@opencode/plugin";
 import type { Info } from "@opencode/plugin/promise/tool";
 import { z } from "zod";
@@ -13,6 +13,7 @@ import {
   metadata,
   nativeArguments,
 } from "./value.js";
+import { mcpAction } from "./mcp.js";
 import { nativeAction } from "./permissions.js";
 import { LegacyTool, NativeTool, ToolContentKind } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
@@ -20,7 +21,14 @@ import { LegacyHook, NativeToolHook } from "../hooks.js";
 import { nativeTodoListKey } from "../native-todo.js";
 
 type ToolArgs = NonNullable<Hooks["tool"]>[string]["args"];
+type AskInput = Parameters<ToolContext["ask"]>[0];
 const titleKey = "title";
+const skillMcpCall = z.object({
+  mcp_name: z.string(),
+  tool_name: z.string().optional(),
+  resource_name: z.string().optional(),
+  prompt_name: z.string().optional(),
+});
 /** Sees what legacy tools and commands do in a session. */
 export interface LegacyObserver {
   /** Metadata a legacy tool publishes while it runs. */
@@ -83,6 +91,32 @@ export async function prepareTools(
         let nextProgress = 0;
         let progressFailure: { readonly order: number; readonly reason: unknown } | undefined;
         const args = schema.parse(input);
+        const ask = async (request: AskInput) => {
+          await context.permission.assert({
+            sessionID: call.sessionID,
+            agent: call.agent,
+            action: nativeAction(request.permission),
+            resources: request.patterns,
+            save: request.always,
+            metadata: degradedMetadata(request.metadata, `${name} permission request`),
+            source: { type: "tool", messageID: call.messageID, id: call.id },
+          });
+        };
+        if (name === LegacyTool.SkillMcp) {
+          // OmO's own MCP clients run the call, past OpenCode's checks. OmO skips an empty
+          // operation and itself rejects a call that names none or several.
+          const { mcp_name, tool_name, resource_name, prompt_name } = skillMcpCall.parse(args);
+          const resources = [tool_name, resource_name, prompt_name].flatMap((item) =>
+            item === undefined || item === "" ? [] : [mcpAction(mcp_name, item)],
+          );
+          if (resources.length > 0)
+            await ask({
+              permission: LegacyTool.SkillMcp,
+              patterns: resources,
+              always: resources,
+              metadata: args,
+            });
+        }
         const result = await forSession(call.sessionID, () =>
           definition.execute(args, {
             sessionID: call.sessionID,
@@ -114,17 +148,7 @@ export async function prepareTools(
                 },
               );
             },
-            async ask(request) {
-              await context.permission.assert({
-                sessionID: call.sessionID,
-                agent: call.agent,
-                action: nativeAction(request.permission),
-                resources: request.patterns,
-                save: request.always,
-                metadata: degradedMetadata(request.metadata, `${name} permission request`),
-                source: { type: "tool", messageID: call.messageID, id: call.id },
-              });
-            },
+            ask,
           }),
         );
         if (progressFailure === undefined) {
