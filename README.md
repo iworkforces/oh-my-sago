@@ -199,6 +199,10 @@ interruption, and replacement/unload/reload. Models are deterministic local
 fixtures; the tests do not use credentials or call a model service. A failed
 background model can take about 30 seconds to settle because OmO's existing
 manager confirms generic idle errors over multiple observations.
+Two separate compatibility checks vary one dependency at a time: the
+[host check](.github/workflows/host-compat.yml) runs a candidate OpenCode CLI
+with the locked plugin dependencies; the [OmO check](.github/workflows/omo-compat.yml)
+runs a candidate OmO against the pinned CLI and checks real delegation and completion.
 
 ## Compatibility boundaries
 

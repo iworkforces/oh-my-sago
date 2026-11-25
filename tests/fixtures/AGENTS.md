@@ -58,6 +58,22 @@ stored bytes match. The cancellation probe checks caller abandonment before and 
 work. It verifies the known ignored native signals on 2.4.1 and requires other candidates to
 interrupt the native calls themselves before treating their signal support as qualified.
 
+## Upstream OmO canary
+
+The separate [OmO compatibility workflow](../../.github/workflows/omo-compat.yml) checks the
+public npm `latest` stable weekly or an exact published `oh-my-openagent` version on manual
+dispatch. The OpenCode CLI stays at the repository's frozen pin. To run the same check locally:
+
+```sh
+bash scripts/omo-compat.sh exact 5.1.83
+```
+
+The runner installs the candidate separately, links it only into a disposable frozen checkout,
+and rejects a resolution outside that exact install. The CLI receipt comes from the scenario
+child that checks delegation and background child completion with the real OmO factory and
+scripted provider. Config parity runs against the same candidate. Neither workflow changes the
+ordinary pinned test suite or triggers a release.
+
 ## Timeouts and cleanup
 
 - `host.request` has a 60 s deadline, the CLI a 90 s deadline, and the scenario child a 100 s
