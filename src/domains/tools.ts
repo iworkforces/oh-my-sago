@@ -1,3 +1,4 @@
+import { isAbsolute, posix } from "node:path";
 import type { Hooks, ToolContext } from "@opencode-ai/plugin";
 import type { SkillInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
@@ -30,6 +31,7 @@ const skillMcpCall = z.object({
   resource_name: z.string().optional(),
   prompt_name: z.string().optional(),
 });
+const loadedSkill = /^## Skill: (.*)\n\n\*\*Base directory\*\*: (.*)\n/;
 /** Sees what legacy tools and commands do in a session. */
 export interface LegacyObserver {
   /** Metadata a legacy tool publishes while it runs. */
@@ -74,6 +76,29 @@ function skillResource(skills: readonly SkillInfo[], name: string): string {
   const skill = skills.find((item) => item.name === name);
   if (skill !== undefined) return skill.id;
   return skills.some(({ id }) => id === name) ? `omo:${name}` : name;
+}
+
+/**
+ * OmO gives a skill without a file its working directory as base directory. OpenCode keeps the
+ * files of such a skill, `skill://<id>/SKILL.md`, under `skill://<id>`.
+ */
+async function withSkillBase(context: Plugin.Context, output: string): Promise<string> {
+  const loaded = loadedSkill.exec(output);
+  if (loaded === null || loaded[2] !== process.cwd()) return output;
+  const [header, name] = loaded;
+  let skills: readonly SkillInfo[];
+  try {
+    skills = await hostSkills(context);
+  } catch (error) {
+    console.warn("omsago: Keeping the base directory OmO reported for a skill", {
+      skill: name,
+      reason: errorMessage(error),
+    });
+    return output;
+  }
+  const skill = skills.find((item) => item.name === name && !isAbsolute(item.path));
+  if (skill === undefined) return output;
+  return `## Skill: ${name}\n\n**Base directory**: ${posix.dirname(skill.path)}\n${output.slice(header.length)}`;
 }
 
 export async function prepareTools(
@@ -137,7 +162,7 @@ export async function prepareTools(
               metadata: args,
             });
         }
-        const result = await forSession(call.sessionID, () =>
+        const returned = await forSession(call.sessionID, () =>
           definition.execute(args, {
             sessionID: call.sessionID,
             messageID: call.messageID,
@@ -171,6 +196,10 @@ export async function prepareTools(
             ask,
           }),
         );
+        const result =
+          name === LegacyTool.Skill && typeof returned === "string"
+            ? await withSkillBase(context, returned)
+            : returned;
         if (progressFailure === undefined) {
           await Promise.all(progress.keys());
         } else {
