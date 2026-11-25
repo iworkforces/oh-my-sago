@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Network canary: use the real npm resolver, never a link into the checkout's node_modules.
+set -euo pipefail
+effect=${1:?Effect version required}
+opentui=${2:?OpenTUI version required}
+solid=${3:?Solid version required}
+repo=$(cd "$(dirname "$0")/../.." && pwd -P)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/omsago-consumer.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+export HOME="$scratch/home" OPENCODE_TEST_HOME="$scratch/home" TMPDIR="$scratch/tmp"
+export XDG_CACHE_HOME="$scratch/cache" XDG_CONFIG_HOME="$scratch/config"
+export XDG_STATE_HOME="$scratch/state" XDG_DATA_HOME="$scratch/data"
+export BUN_INSTALL_CACHE_DIR="$scratch/bun-install" NODE_COMPILE_CACHE="$scratch/node-cache"
+export BUN_RUNTIME_TRANSPILER_CACHE_PATH="$scratch/bun-transpiler" npm_config_cache="$scratch/npm-cache"
+mkdir -p "$HOME" "$TMPDIR" "$scratch/source" "$scratch/consumer" "$scratch/workspace"
+
+cd "$repo"
+cp -R src tests skills scripts LICENSE README.md package.json bun.lock tsconfig*.json "$scratch/source/"
+cd "$scratch/source"
+bun install --frozen-lockfile --ignore-scripts
+# Vary only the compiler/test install. Pack the checkout's original manifest below.
+npm pkg set "devDependencies.effect=$effect" "devDependencies.@opentui/core=$opentui" \
+  "devDependencies.@opentui/solid=$opentui" "devDependencies.solid-js=$solid"
+bun install --ignore-scripts
+test "$(node -p "require('effect/package.json').version")" = "$effect"
+# tsc checks every production source with the selected peers before emitting the tarball.
+bun run build
+bun test tests/tui.test.ts
+cp "$repo/package.json" package.json
+bun pm pack --ignore-scripts --filename "$scratch/omsago.tgz" --quiet
+
+cd "$scratch/consumer"
+printf '{"private":true}\n' > package.json
+npm_flags=(--strict-peer-deps --ignore-scripts --no-audit --no-fund --save-exact)
+npm install "${npm_flags[@]}" "$scratch/omsago.tgz" "effect@$effect"
+# A server-only installation must not acquire a renderer on behalf of omsago.
+node <<'JS'
+const assert = require('node:assert/strict');
+const plugin = require('./node_modules/omsago/package.json');
+for (const peer of ['@opentui/core', '@opentui/solid', 'solid-js']) {
+  assert.ok(plugin.peerDependencies[peer], peer);
+  assert.equal(plugin.peerDependenciesMeta[peer].optional, true, peer);
+  assert.equal(plugin.dependencies[peer], undefined, peer);
+}
+JS
+npm install "${npm_flags[@]}" "@opentui/core@$opentui" "@opentui/solid@$opentui" "solid-js@$solid"
+npm ls --depth=0
+# Resolve from inside the installed plugin, not from a sibling test's dependency tree.
+EFFECT_VERSION="$effect" bun -e '
+  import assert from "node:assert/strict";
+  const plugin = import.meta.resolve("omsago/tui");
+  for (const peer of ["effect", "@opentui/core", "@opentui/solid", "solid-js"]) {
+    assert.equal(import.meta.resolve(peer, plugin), import.meta.resolve(peer), peer);
+  }
+  assert.equal((await import("effect/package.json")).default.version, process.env.EFFECT_VERSION);
+  const { default: tui } = await import("omsago/tui");
+  assert.equal(typeof tui.setup, "function");'
+
+cd "$scratch/source"
+bun run tests/fixtures/packaged-plugin-scenario.ts "$scratch/workspace" "$scratch/consumer/node_modules/omsago"

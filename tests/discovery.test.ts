@@ -21,3 +21,17 @@ test("user-root commands and skills are native and retain existing definitions o
     unreadable: process.getuid?.() === 0 ? "skipped" : "passed",
   });
 }, 110_000);
+
+test("exact native skill paths avoid extra reads and bridge skills survive both reloads", async () => {
+  const result = await runScenario("./discovery-reload-scenario.ts");
+  console.error(result.stderr);
+  console.error(result.stdout.trim());
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({
+    exactNativePaths: 8,
+    bridgeBodyReads: 0,
+    distinctSameFileAliases: "passed",
+    skillReplay: "passed",
+    locationReload: "passed",
+  });
+}, 110_000);

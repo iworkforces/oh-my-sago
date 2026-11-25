@@ -24,12 +24,16 @@ import {
 import { ReturnedAnswers, toolValueText } from "./tool-answers.js";
 import { LegacyHook } from "../hooks.js";
 import { hideMarkers, showMarkers, storedMarkers } from "./markers.js";
-import { type Backing, answering, restore, unsupported } from "./message-restore.js";
+import { type Backing, restore, unsupported } from "./message-restore.js";
+import {
+  answerTurn,
+  pairResults,
+  type RequestMessage,
+  type RestoredPairing,
+  splitTurns,
+} from "./tool-pairing.js";
 
-type RequestMessage = SessionRequest["messages"][number];
 type RecordMessage = { info: LegacyMessage; parts: Part[] };
-// The error OpenCode's own history normalization sends for a call that has no result.
-const missingResult = "Tool result missing";
 
 function resultState(result: ToolResultPart, input: JsonRecord): ToolPart["state"] {
   switch (result.result.type) {
@@ -149,45 +153,6 @@ function project(
   }
 }
 
-/** Calls with the same ID are matched in arrival order, including when results arrive inline. */
-class ByCallID<T> {
-  readonly #queues = new Map<string, { items: T[]; next: number }>();
-
-  add(id: string, value: T): void {
-    const queue = this.#queues.get(id);
-    if (queue === undefined) this.#queues.set(id, { items: [value], next: 0 });
-    else queue.items.push(value);
-  }
-
-  take(id: string): T | undefined {
-    const queue = this.#queues.get(id);
-    if (queue === undefined) return undefined;
-    const value = queue.items[queue.next++];
-    if (queue.next === queue.items.length) this.#queues.delete(id);
-    return value;
-  }
-}
-
-/**
- * Pairs each tool call with the first later result of the same id that comes before the next
- * assistant message, so a call id reused by another turn never borrows that turn's result.
- */
-function pairResults(messages: readonly RequestMessage[]): Map<ContentPart, ToolResultPart> {
-  const pairs = new Map<ContentPart, ToolResultPart>();
-  let open = new ByCallID<ToolCallPart>();
-  for (const native of messages) {
-    if (native.role === MessageRole.Assistant) open = new ByCallID<ToolCallPart>();
-    for (const part of native.content) {
-      if (part.type === ContentKind.ToolCall) open.add(part.id, part);
-      if (part.type !== ContentKind.ToolResult) continue;
-      const call = open.take(part.id);
-      if (call === undefined) continue;
-      pairs.set(call, part);
-    }
-  }
-  return pairs;
-}
-
 /** Copies the identity and metadata fields the adapter carries into a rebuilt message. */
 function nativeFields(native: RequestMessage) {
   return {
@@ -260,108 +225,48 @@ function message(
   }
 }
 
-type Pending = { readonly call: ToolCallPart; answered: boolean; lifted?: ToolResultPart };
-
-/**
- * Makes one turn (an assistant message and everything before the next one) a valid exchange: each
- * call the client answers gets exactly one result, in a tool message right after the assistant
- * message, and a result without an earlier unanswered call is dropped. A result restored inside
- * the assistant message moves to a tool message unless the provider executed it.
- */
-function answerTurn(
-  turn: readonly RequestMessage[],
-  fallback: (call: ToolCallPart) => ToolResultPart,
-): RequestMessage[] {
-  const pending: Pending[] = [];
-  const inline = new ByCallID<Pending>();
-  const external = new ByCallID<Pending>();
-  const leading: RequestMessage[] = [];
-  const moved: RequestMessage[] = [];
-  const rest: RequestMessage[] = [];
-  for (const native of turn) {
-    switch (native.role) {
-      case MessageRole.Assistant: {
-        const content = native.content.filter((part) => {
-          if (part.type === ContentKind.ToolCall && part.providerExecuted !== true) {
-            const entry: Pending = { call: part, answered: false };
-            pending.push(entry);
-            inline.add(part.id, entry);
-            external.add(part.id, entry);
-          }
-          if (part.type !== ContentKind.ToolResult || part.providerExecuted === true) return true;
-          const entry = inline.take(part.id);
-          if (entry !== undefined) entry.lifted = part;
-          return false;
-        });
-        leading.push(
-          content.length === native.content.length
-            ? native
-            : withNativeParts(
-                new AssistantMessage({ role: native.role, content: [] }),
-                content,
-                nativeFields(native),
-              ),
-        );
-        break;
-      }
-      case MessageRole.Tool: {
-        const content = native.content.filter((part) => {
-          const entry = external.take(part.id);
-          if (entry !== undefined) entry.answered = true;
-          return entry !== undefined;
-        });
-        if (content.length === 0) break;
-        const kept =
-          content.length === native.content.length
-            ? native
-            : withNativeParts(
-                new ToolMessage({ role: native.role, content: [] }),
-                content,
-                nativeFields(native),
-              );
-        if (rest.length === 0) leading.push(kept);
-        else moved.push(kept);
-        break;
-      }
-      case MessageRole.System:
-      case MessageRole.User:
-        rest.push(native);
-        break;
-      default:
-        return assertNever(native);
-    }
-  }
-  const answers = pending.flatMap(({ call, answered, lifted }) =>
-    answered
-      ? []
-      : [
-          withNativeParts(new ToolMessage({ role: MessageRole.Tool, content: [] }), [
-            lifted ?? fallback(call),
-          ]),
-        ],
-  );
-  return [...leading, ...moved, ...answers, ...rest];
-}
-
-function splitTurns(messages: readonly RequestMessage[]): RequestMessage[][] {
-  const turns: RequestMessage[][] = [];
-  let turn: RequestMessage[] = [];
-  for (const native of messages) {
-    if (native.role === MessageRole.Assistant) {
-      turns.push(turn);
-      turn = [];
-    }
-    turn.push(native);
-  }
-  turns.push(turn);
-  return turns;
-}
-
-function answerCalls(
+function restoreTurns(
   messages: readonly RequestMessage[],
-  fallback: (call: ToolCallPart) => ToolResultPart,
+  pairing: RestoredPairing,
 ): RequestMessage[] {
-  return splitTurns(messages).flatMap((entries) => answerTurn(entries, fallback));
+  return splitTurns(messages).flatMap((turn) => {
+    const { assistant, batches, rest } = answerTurn(turn, pairing);
+    const repaired: RequestMessage[] = [];
+    if (assistant !== undefined) {
+      const { native, content } = assistant;
+      repaired.push(
+        content.length === native.content.length
+          ? native
+          : withNativeParts(
+              new AssistantMessage({ role: native.role, content: [] }),
+              content,
+              nativeFields(native),
+            ),
+      );
+    }
+    const claimed = new Set<ToolMessage>();
+    for (const { native, content } of batches) {
+      const owner = native !== undefined && !claimed.has(native) ? native : undefined;
+      if (owner !== undefined) {
+        claimed.add(owner);
+        if (
+          content.length === owner.content.length &&
+          content.every((part, index) => part === owner.content[index])
+        ) {
+          repaired.push(owner);
+          continue;
+        }
+      }
+      repaired.push(
+        withNativeParts(
+          new ToolMessage({ role: MessageRole.Tool, content: [] }),
+          content,
+          owner === undefined ? undefined : nativeFields(owner),
+        ),
+      );
+    }
+    return [...repaired, ...rest];
+  });
 }
 
 export const reminderBlock: RegExp = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
@@ -449,7 +354,7 @@ export async function transformMessages(event: SessionRequest, hooks: Hooks): Pr
   if (hook === undefined) return;
   const messages = new Map<string, RequestMessage>();
   const parts = new Map<string, Backing>();
-  const answers = pairResults(event.messages);
+  const source = pairResults(event.messages);
   const output: { messages: RecordMessage[] } = {
     messages: event.messages.map((native, index) => {
       const id = native.id ?? `omsago:request:${index}`;
@@ -482,7 +387,7 @@ export async function transformMessages(event: SessionRequest, hooks: Hooks): Pr
       return {
         info,
         parts: native.content.map((part, partIndex) => {
-          const result = answers.get(part);
+          const result = part.type === ContentKind.ToolCall ? source.answers.get(part) : undefined;
           const projected = project(
             part,
             {
@@ -506,9 +411,18 @@ export async function transformMessages(event: SessionRequest, hooks: Hooks): Pr
   };
   await hook({}, output);
   const edits = new Map<ToolResultPart, ToolResultPart>();
+  const origins = new Map<ContentPart, ToolCallPart | ToolResultPart>();
   const converted = output.messages.map((record) => ({
     record,
-    content: record.parts.flatMap((part) => restore(part, parts.get(part.id), edits, answers)),
+    content: record.parts.flatMap((part) => {
+      const backing = parts.get(part.id);
+      const content = restore(part, backing, edits);
+      const native = backing?.native;
+      if (native?.type === ContentKind.ToolCall || native?.type === ContentKind.ToolResult) {
+        for (const restored of content) origins.set(restored, native);
+      }
+      return content;
+    }),
   }));
   const claimed = new Set<RequestMessage>();
   const restored = converted.map(({ record, content }) =>
@@ -516,14 +430,14 @@ export async function transformMessages(event: SessionRequest, hooks: Hooks): Pr
       record.info,
       messages.get(record.info.id),
       claimed,
-      content.map((part) =>
-        part.type === ContentKind.ToolResult ? (edits.get(part) ?? part) : part,
-      ),
+      content.map((part) => {
+        if (part.type !== ContentKind.ToolResult) return part;
+        const edit = edits.get(part);
+        if (edit === undefined) return part;
+        origins.set(edit, part);
+        return edit;
+      }),
     ),
   );
-  event.messages = answerCalls(restored, (call) => {
-    const answer = answers.get(call);
-    if (answer !== undefined) return edits.get(answer) ?? answer;
-    return { ...answering(call), result: { type: ToolResultKind.Error, value: missingResult } };
-  });
+  event.messages = restoreTurns(restored, { source, origins, edits });
 }

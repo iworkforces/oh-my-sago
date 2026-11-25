@@ -93,14 +93,12 @@ function answered(call: ToolCallPart, part: ToolPart): ContentPart[] {
 
 /**
  * Converts a legacy part back to native content. `edits` collects replacements for native results
- * whose call part changed, keyed by the result that call was paired with; `answers` maps each
- * restored call to that paired result.
+ * whose call part changed, keyed by the result that call was paired with.
  */
 export function restore(
   part: Part,
   backing: Backing | undefined,
   edits: Map<ToolResultPart, ToolResultPart>,
-  answers: Map<ContentPart, ToolResultPart>,
 ): ContentPart[] {
   if (backing !== undefined && isDeepStrictEqual(part, backing.before)) return [backing.native];
   switch (part.type) {
@@ -176,7 +174,6 @@ export function restore(
           const call = isDeepStrictEqual(input, native.input) ? native : { ...native, input };
           const result = backing?.result;
           if (result === undefined) return answered(call, part);
-          answers.set(call, result);
           if (resultChanged(part.state, before?.state)) edits.set(result, editResult(result, part));
           return [call];
         }

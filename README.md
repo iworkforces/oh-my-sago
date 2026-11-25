@@ -199,6 +199,10 @@ interruption, and replacement/unload/reload. Models are deterministic local
 fixtures; the tests do not use credentials or call a model service. A failed
 background model can take about 30 seconds to settle because OmO's existing
 manager confirms generic idle errors over multiple observations.
+Two separate compatibility checks vary one dependency at a time: the
+[host check](.github/workflows/host-compat.yml) runs a candidate OpenCode CLI
+with the locked plugin dependencies; the [OmO check](.github/workflows/omo-compat.yml)
+runs a candidate OmO against the pinned CLI and checks real delegation and completion.
 
 ## Compatibility boundaries
 
@@ -253,14 +257,16 @@ background-task toasts. When one [OpenCode](https://github.com/anomalyco/opencod
 directories at once, those features can use the client of the directory that
 started last. omsago cannot scope that state without changing OmO.
 
-Some native events have no legacy translation. An interrupted turn reaches OmO
-as a `session.error` with an abort, not as a separate stop event. Permission
-requests, permission replies, and questions are not forwarded as events, so OmO
-sends no desktop notification while a permission prompt waits; OmO still sees
-questions through its tool hooks.
+An interrupted turn reaches OmO as a `session.error` with an abort, not as a
+separate stop event. Live permission requests reach OmO's notification hook;
+the notification does not answer the request or change the native decision.
+Requests missed during a disconnect are not replayed. Permission replies and
+questions are not forwarded as events; OmO still sees questions through its tool hooks.
 
 Commands support text templates, `$ARGUMENTS`, positional arguments, and
-agent/model selection. Legacy command subtasks and shell/file expansion fail
+agent/model selection. Quotes group positional arguments, the highest numbered
+placeholder takes the remaining arguments, and a template without placeholders
+appends nonblank input after a blank line. Legacy command subtasks and shell/file expansion fail
 explicitly. Native v2 features without a legacy equivalent, and legacy hooks
 without a v2 equivalent such as compaction autocontinue, are not claimed as
 compatible.
@@ -274,10 +280,14 @@ Legacy prompt `tools` maps are appended to the native session's permission
 list. Later maps do not remove omitted rules. [OpenCode](https://github.com/anomalyco/opencode) exposes one list and
 does not distinguish rules added by the bridge from native rules.
 
-Development and the peer dependency pin Effect 4.1.5. [OpenCode](https://github.com/anomalyco/opencode) supplies its
-own Effect and plugin runtime instances when loading the plugin; do not bundle
-a second runtime into the plugin. The integration suite uses that native loader
-rather than importing an embedded host with a different dependency graph.
+OpenCode supplies the Effect and plugin runtimes when loading the plugin; do
+not bundle a second Effect runtime. The npm package requires Effect 4.1.5. A
+strict npm consumer pinned to OpenCode 2.4.1's Effect 4.1.0 cannot install it,
+even though the plugin loads in that CLI. The optional renderer peers for
+`omsago/tui` are `@opentui/core` and `@opentui/solid` 0.9.9 and `solid-js`
+1.9.20. Server-only consumers need not supply them. The [packed consumer
+check](.github/workflows/consumer-compat.yml) tests the declared pins; its
+manual host profile can be used to reproduce the strict-install boundary.
 
 ## Development
 

@@ -44,7 +44,7 @@ function isUserRecord(record: SessionMessageInfo) {
 
 function* projectedMessages(
   session: SessionInfo,
-  records: readonly SessionMessageInfo[],
+  records: Iterable<SessionMessageInfo>,
 ): Generator<ProjectedMessage, void> {
   let parentID = "";
   let agent = session.agent ?? "";
@@ -116,19 +116,82 @@ export function legacyMessages(
   return Array.from(legacyMessageEntries(session, records));
 }
 
+type PageQuery = { readonly limit: number; readonly before: MessageCursor | undefined };
+
+/** Narrow the fresh native window, not the projected message or cursor semantics. */
+function* pageRecords(records: readonly SessionMessageInfo[], { limit, before }: PageQuery) {
+  if (limit >= records.length) {
+    yield* records;
+    return;
+  }
+  // An ID and creation time locate a native record, not necessarily a projected message.
+  // Include the anchor itself so the normal projector can reject hidden/annotating idles.
+  const end =
+    before === undefined
+      ? records.length
+      : records.findLastIndex(
+          (record) => record.id === before.id && record.time.created === before.time,
+        );
+  if (end < 0) return;
+  let start = end <= limit ? 0 : end;
+  let definite = 0;
+  let needsParent = false;
+  let needsAgent = false;
+  let needsModel = false;
+  while (start > 0) {
+    const record = records[--start];
+    if (record === undefined) continue;
+    const user = isUserRecord(record);
+    if (user) needsParent = false;
+    // Both kinds unconditionally project and reset pending idle state. This extra row
+    // is a fence: nothing earlier can be returned or affect idle grouping after it.
+    if ((user || record.type === RecordType.Assistant) && ++definite > limit) break;
+    // An orphan idle inherits from its preceding user and any intervening switches.
+    // An orphan before the first of the last 'limit' definite rows cannot be returned.
+    if (user) {
+      needsAgent = true;
+      needsModel = true;
+    } else if (record.type === RecordType.Assistant) needsParent = true;
+    else if (record.type === RecordType.AgentSwitched) needsAgent = false;
+    else if (record.type === RecordType.ModelSwitched) needsModel = false;
+  }
+  // Seed only inherited state used inside the window, in native order. A page of
+  // assistants needs no switch history; a page of users may need both switches.
+  const seed: SessionMessageInfo[] = [];
+  for (let i = start - 1; i >= 0 && (needsParent || needsAgent || needsModel); i--) {
+    const record = records[i];
+    if (record === undefined) continue;
+    if (needsParent && isUserRecord(record)) needsParent = false;
+    else if (needsAgent && record.type === RecordType.AgentSwitched) needsAgent = false;
+    else if (needsModel && record.type === RecordType.ModelSwitched) needsModel = false;
+    else continue;
+    seed.push(record);
+  }
+  yield* seed.reverse();
+  for (let i = start; i <= end && i < records.length; i++) {
+    const record = records[i];
+    if (record !== undefined) yield record;
+  }
+}
+
 export function legacyMessagePage(
   session: SessionInfo,
   records: readonly SessionMessageInfo[],
-  { limit, before }: { readonly limit: number; readonly before: MessageCursor | undefined },
+  query: PageQuery,
 ): { readonly messages: SessionMessagesResponse; readonly nextCursor?: string } {
+  const { limit, before } = query;
   if (limit === 0) return { messages: [] };
   // Grow with the history, not the requested limit; rotate only if a slot was overwritten.
   const tail: ProjectedMessage[] = [];
   let next = 0;
   let more = false;
   let found = before === undefined;
-  for (const entry of projectedMessages(session, records)) {
-    if (entry.record.id === before?.id && entry.record.time.created === before.time) {
+  for (const entry of projectedMessages(session, pageRecords(records, query))) {
+    if (
+      before !== undefined &&
+      entry.record.id === before.id &&
+      entry.record.time.created === before.time
+    ) {
       found = true;
       break;
     }

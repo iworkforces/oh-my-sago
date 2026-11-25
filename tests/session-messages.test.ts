@@ -297,6 +297,207 @@ test("duplicate call IDs use the first available call separately for inline and 
   ]);
 });
 
+test.each([
+  { scenario: "explicit call edit", edited: "edited first" },
+  { scenario: "unchanged call", edited: undefined },
+])("pruned duplicate-ID external answer: $scenario", async ({ edited }) => {
+  const first = readCall("same", "/first");
+  const second = readCall("same", "/second");
+  const other = readCall("other", "/other");
+  const inlineFirst = readResult("same", "inline first");
+  const inlineSecond = readResult("same", "inline second");
+  const externalFirst = readResult("same", "external first");
+  const externalOther = readResult("other", "external other");
+  const event = request([
+    assistantMessage({ content: [first, second, other, inlineFirst, inlineSecond] }),
+    toolMessage({ content: [externalFirst, externalOther] }),
+  ]);
+
+  await transformMessages(event, {
+    async "experimental.chat.messages.transform"(_input, output) {
+      const [calls, results] = output.messages;
+      const call = calls?.parts[0];
+      assert.ok(call?.type === PartKind.Tool && call.state.status === ToolStateStatus.Completed);
+      assert.ok(results);
+      expect(call.state.output).toBe("external first");
+      if (edited !== undefined) call.state.output = edited;
+      results.parts.splice(0, 1);
+    },
+  });
+
+  expect(event.messages.map(({ content }) => content)).toEqual([
+    [first, second, other],
+    [externalOther],
+    [edited === undefined ? inlineFirst : readResult("same", edited)],
+    [inlineSecond],
+  ]);
+  expect(event.messages[1]?.content[0]).toBe(externalOther);
+  expect(event.messages[3]?.content[0]).toBe(inlineSecond);
+  expectPaired(event.messages);
+});
+
+test.each([
+  { scenario: "no-op", pruneCall: false, edit: false, pruneResult: false },
+  { scenario: "first call pruned", pruneCall: true, edit: false, pruneResult: false },
+  { scenario: "cloned and edited parts", pruneCall: true, edit: true, pruneResult: false },
+  { scenario: "second result pruned", pruneCall: true, edit: true, pruneResult: true },
+])(
+  "same-ID external results keep their calls: $scenario",
+  async ({ pruneCall, edit, pruneResult }) => {
+    const first = readCall("same", "/first");
+    const second = readCall("same", "/second");
+    const firstOutput = readResult("same", "first output");
+    const secondOutput = readResult("same", "second output");
+    const assistant = assistantMessage({ id: "calls", content: [first, second] });
+    const firstTool = toolMessage({ id: "first", content: [firstOutput] });
+    const secondTool = toolMessage({ id: "second", content: [secondOutput] });
+    const event = request([assistant, firstTool, secondTool]);
+
+    await transformMessages(event, {
+      async "experimental.chat.messages.transform"(_input, output) {
+        if (edit) output.messages = structuredClone(output.messages);
+        const [calls, , result] = output.messages;
+        assert.ok(calls && result);
+        const call = calls.parts[1];
+        const answer = result.parts[0];
+        assert.ok(call?.type === PartKind.Tool && call.state.status === ToolStateStatus.Completed);
+        assert.ok(
+          answer?.type === PartKind.Tool && answer.state.status === ToolStateStatus.Completed,
+        );
+        if (pruneCall) calls.parts = [call];
+        if (edit) {
+          call.state.input = { filePath: "/second-edited" };
+          if (pruneResult) call.state.output = "recovered second output";
+          else answer.state.output = "edited second output";
+        }
+        if (pruneResult) result.parts = [];
+      },
+    });
+
+    if (!pruneCall) {
+      expect(event.messages[0]).toBe(assistant);
+      expect(event.messages[1]).toBe(firstTool);
+      expect(event.messages[2]).toBe(secondTool);
+    } else {
+      expect(event.messages).toHaveLength(2);
+      expect(event.messages[0]?.content).toEqual([
+        edit ? readCall("same", "/second-edited") : second,
+      ]);
+      if (edit) {
+        expect(event.messages[1]?.content).toEqual([
+          readResult("same", pruneResult ? "recovered second output" : "edited second output"),
+        ]);
+      } else {
+        expect(event.messages[0]?.content[0]).toBe(second);
+        expect(event.messages[1]).toBe(secondTool);
+      }
+    }
+    expectPaired(event.messages);
+  },
+);
+
+test("a recovered same-ID result precedes the next call's retained result", async () => {
+  const firstOutput = readResult("same", "first output");
+  const secondOutput = readResult("same", "second output");
+  const assistant = assistantMessage({
+    content: [readCall("same", "/first"), readCall("same", "/second")],
+  });
+  const firstTool = toolMessage({ content: [firstOutput] });
+  const secondTool = toolMessage({ content: [secondOutput] });
+  const event = request([assistant, firstTool, secondTool]);
+
+  await transformMessages(event, {
+    async "experimental.chat.messages.transform"(_input, output) {
+      output.messages.splice(1, 1);
+    },
+  });
+
+  expect(event.messages).toHaveLength(3);
+  expect(event.messages[0]).toBe(assistant);
+  expect(event.messages[1]?.content[0]).toBe(firstOutput);
+  expect(event.messages[2]).toBe(secondTool);
+  expectPaired(event.messages);
+});
+
+test("pruning a same-ID call drops both the inline and external results that belonged to it", async () => {
+  const second = readCall("same", "/second");
+  const secondOutput = readResult("same", "inline second");
+  const event = request([
+    assistantMessage({
+      content: [
+        readCall("same", "/first"),
+        second,
+        readResult("same", "inline first"),
+        secondOutput,
+      ],
+    }),
+    toolMessage({ content: [readResult("same", "external first")] }),
+  ]);
+
+  await transformMessages(event, {
+    async "experimental.chat.messages.transform"(_input, output) {
+      output.messages[0]?.parts.splice(0, 1);
+    },
+  });
+
+  expect(event.messages.map(({ content }) => content)).toEqual([[second], [secondOutput]]);
+  expect(event.messages[1]?.content[0]).toBe(secondOutput);
+  expectPaired(event.messages);
+});
+
+test("injected same-ID calls use their unbacked results, not a removed native call's result", async () => {
+  const removed = readCall("same", "/removed");
+  const pending = readCall("same", "/pending");
+  const orphan = readResult("same", "orphaned output");
+  const event = request([
+    assistantMessage({ content: [removed, pending] }),
+    toolMessage({ content: [orphan] }),
+  ]);
+
+  await transformMessages(event, {
+    async "experimental.chat.messages.transform"(_input, output) {
+      const record = output.messages[0];
+      assert.ok(record);
+      const [completed, running] = record.parts;
+      assert.ok(
+        completed?.type === PartKind.Tool && completed.state.status === ToolStateStatus.Completed,
+      );
+      assert.ok(running?.type === PartKind.Tool);
+      const { state } = completed;
+      const injected = ["one", "two"].map((value) => ({
+        ...completed,
+        id: "injected:" + value,
+        state: { ...state, input: { filePath: "/" + value }, output: value },
+      }));
+      record.parts = [running, ...injected];
+    },
+  });
+
+  expect(event.messages.map(({ content }) => content)).toEqual([
+    [pending, readCall("same", "/one"), readCall("same", "/two")],
+    [{ ...orphan, result: { type: ToolResultKind.Error, value: "Tool result missing" } }],
+    [readResult("same", "one")],
+    [readResult("same", "two")],
+  ]);
+  expectPaired(event.messages);
+});
+
+test("a provider-executed pair stays inline beside a client call with the same ID", async () => {
+  const providerCall = { ...readCall("same", "/provider"), providerExecuted: true };
+  const providerResult = { ...readResult("same", "provider output"), providerExecuted: true };
+  const clientCall = readCall("same", "/client");
+  const clientResult = readResult("same", "client output");
+  const assistant = assistantMessage({ content: [providerCall, clientCall, providerResult] });
+  const tool = toolMessage({ content: [clientResult] });
+  const event = request([assistant, tool]);
+
+  await transformMessages(event, { async "experimental.chat.messages.transform"() {} });
+
+  expect(event.messages).toHaveLength(2);
+  expect(event.messages[0]).toBe(assistant);
+  expect(event.messages[1]).toBe(tool);
+});
+
 test("a call id reused across turns shows and edits only the result of its own turn", async () => {
   const firstResult = readResult("call-1", "first output");
   const secondTool = toolMessage({

@@ -1,38 +1,84 @@
+import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { cliHost } from "./cli-host.js";
 import { testFiles } from "./mention-cases.js";
-import { commandCases } from "./mention-command-cases.js";
+import { commandCases, commandTextCases, commandTextConfig } from "./mention-command-cases.js";
 import { testModel } from "./scripted-provider.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 const plugin = fileURLToPath(new URL("./domain-mention-plugin/", import.meta.url));
 const paths = testFiles(directory);
 await Promise.all(paths.map((file) => Bun.write(file.path, file.contents)));
-await using host = await cliHost(directory, [plugin]);
+await using host = await cliHost(directory, [plugin], { commands: commandTextConfig("native") });
 const created = z.object({ data: z.object({ id: z.string() }) });
+const mention = z.object({ text: z.string(), start: z.number(), end: z.number() });
+const records = z.object({
+  data: z.array(
+    z.object({
+      type: z.string(),
+      text: z.string().optional(),
+      skills: z.array(z.object({ id: z.string(), mention: mention.optional() })).optional(),
+    }),
+  ),
+});
 const session = async () =>
   created.parse(await host.request("/api/session", { location: { directory }, model: testModel }))
     .data.id;
+const user = async (id: string) => {
+  const users = records
+    .parse(await host.request(`/api/session/${id}/context`))
+    .data.filter((record) => record.type === "user");
+  const [record] = users;
+  assert.ok(users.length === 1 && record?.text !== undefined, "expected one stored user turn");
+  return record;
+};
 
 await host.request(`/api/session/${await session()}/command`, {
   name: "fixture-mention-sdk",
   text: "",
 });
 
+const native: Record<string, string | undefined> = {};
+const bridged: Record<string, string | undefined> = {};
+for (const [name, { text }] of Object.entries(commandTextCases)) {
+  for (const [prefix, results] of [
+    ["native", native],
+    ["bridge", bridged],
+  ] as const) {
+    const id = await session();
+    await host.request(`/api/session/${id}/command`, { name: `${prefix}-text-${name}`, text });
+    results[name] = (await user(id)).text;
+  }
+}
+assert.deepEqual(bridged, native, "bridged command text must match the native config command");
+
 for (const scenario of commandCases(directory)) {
   const id = await session();
-  const { text, files, agents } = scenario.input;
+  const { text, files, agents, skills } = scenario.input;
   await host.request(`/api/session/${id}/command`, {
     name: scenario.name,
     text,
     files: [...files],
     agents: [...agents],
+    ...(skills === undefined ? {} : { skills: [...skills] }),
   });
   await host.request(`/api/session/${id}/command`, {
     name: "fixture-mention-check",
     text: scenario.name,
   });
+  if (scenario.skills !== undefined)
+    assert.deepEqual((await user(id)).skills, scenario.skills, scenario.name);
+}
+
+for (const [name, reason] of [
+  ["bridge-reject-subtask", /subtask/],
+  ["bridge-reject-shell", /shell or file expansion/],
+  ["bridge-reject-file", /shell or file expansion/],
+] as const) {
+  const id = await session();
+  await assert.rejects(host.request(`/api/session/${id}/command`, { name, text: "input" }), reason);
+  assert.deepEqual(records.parse(await host.request(`/api/session/${id}/context`)).data, []);
 }
 
 console.log(JSON.stringify({ runtime: host.runtime, sdk: "passed", commands: "passed" }));
