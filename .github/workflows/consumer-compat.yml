@@ -38,7 +38,7 @@ jobs:
           if [[ "$PROFILE" == host-release-2.4.1 ]]; then
             exec bash tests/fixtures/qualify-consumer.sh 4.1.0 0.9.4 1.9.17
           fi
-          effect=$(jq -er '.peerDependencies.effect' package.json)
-          opentui=$(jq -er '.peerDependencies | select(.["@opentui/core"] == .["@opentui/solid"]) | .["@opentui/core"]' package.json)
-          solid=$(jq -er '.peerDependencies["solid-js"]' package.json)
+          effect=$(jq -er '.devDependencies.effect' package.json)
+          opentui=$(jq -er '.devDependencies | select(.["@opentui/core"] == .["@opentui/solid"]) | .["@opentui/core"]' package.json)
+          solid=$(jq -er '.devDependencies["solid-js"]' package.json)
           exec bash tests/fixtures/qualify-consumer.sh "$effect" "$opentui" "$solid"
