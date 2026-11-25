@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { Plugin } from "@opencode/plugin";
 import { raceAbort } from "../../../src/client/signal.js";
+import { verifyBridgeCancellation } from "./bridge.js";
 
 export default Plugin.define({
   id: "host-cancellation-fixture",
@@ -36,6 +37,7 @@ export default Plugin.define({
           const other = await context.session.create({
             location: { directory: context.location.directory },
           });
+          await verifyBridgeCancellation(context, other.id, deadline);
           const during = new AbortController();
           const command = context.session.command(
             { sessionID: other.id, name: held, text: "" },

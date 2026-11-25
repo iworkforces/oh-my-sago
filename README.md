@@ -257,6 +257,12 @@ background-task toasts. When one [OpenCode](https://github.com/anomalyco/opencod
 directories at once, those features can use the client of the directory that
 started last. omsago cannot scope that state without changing OmO.
 
+Cancelling an SDK request and interrupting a session are different operations.
+An already-aborted SDK request does not start the route. Aborting a request
+in flight stops the caller waiting, but OpenCode 2.4.1 can still finish work
+it already accepted. If a prompt changes session permissions before an abort,
+that change stays in place; the bridge does not send the subsequent prompt.
+Use `session.abort` to request a session interruption.
 An interrupted turn reaches OmO as a `session.error` with an abort, not as a
 separate stop event. Live permission requests reach OmO's notification hook;
 the notification does not answer the request or change the native decision.

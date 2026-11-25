@@ -55,8 +55,10 @@ missing child install cannot fall back to an ancestor and reports each validated
 The packed server/API/TUI and mention fixtures run on every candidate. Only 2.4.1 is qualified
 for private normalized-image identity; other hosts must preserve legacy ID/MIME only when the
 stored bytes match. The cancellation probe checks caller abandonment before and during native
-work. It verifies the known ignored native signals on 2.4.1 and requires other candidates to
-interrupt the native calls themselves before treating their signal support as qualified.
+work. It checks that aborting during a prerequisite prevents the following permission write or
+prompt, without rolling back a permission write that already completed. It verifies the known
+ignored native signals on 2.4.1 and requires other candidates to interrupt the native calls
+themselves before treating their signal support as qualified.
 
 ## Upstream OmO canary
 
