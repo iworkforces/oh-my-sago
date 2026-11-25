@@ -226,7 +226,10 @@ matching checkpoint, the lookup fails instead of reporting an empty list.
 OmO's configuration hook receives agents, the selected model, and commands
 from the native runtime, not your merged `opencode.json`. After startup,
 `skill_mcp` can load a skill from its resolved local Markdown file. The bridge
-passes individual files, not parent directories or remote source URLs.
+passes individual files, not parent directories or remote source URLs. OmO's
+`skill` tool and `load_skills` also load OpenCode's own skills that have no
+file, such as `OpenCode`; OmO reports the working directory as their base
+directory.
 OpenCode still applies your MCP, permission, default-agent, and formatter
 settings natively:
 
@@ -238,6 +241,13 @@ settings natively:
   OmO's allow.
 - An MCP server you define keeps your definition when OmO's configuration has
   one with the same name. omsago logs a warning and does not use OmO's.
+- OmO's `explore` replaces OpenCode's read-only explore agent but can still
+  use skills, Code Mode, and your MCP servers, including ones that connect
+  later. It still cannot edit or delegate, and it keeps OmO's selection of LSP
+  tools and its `grep_app` denial. A server named after the tools of
+  OpenCode or a plugin, such as `automation` or `session`, stays unavailable
+  to it. The MCP servers a skill declares run through `skill_mcp` outside
+  OpenCode's permission checks.
 
 File edits use OpenCode's native `edit` tool and its configured formatter.
 If you enable OmO's `hashline_edit`, omsago warns and keeps the native editor:
