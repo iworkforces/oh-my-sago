@@ -257,11 +257,11 @@ background-task toasts. When one [OpenCode](https://github.com/anomalyco/opencod
 directories at once, those features can use the client of the directory that
 started last. omsago cannot scope that state without changing OmO.
 
-Some native events have no legacy translation. An interrupted turn reaches OmO
-as a `session.error` with an abort, not as a separate stop event. Permission
-requests, permission replies, and questions are not forwarded as events, so OmO
-sends no desktop notification while a permission prompt waits; OmO still sees
-questions through its tool hooks.
+An interrupted turn reaches OmO as a `session.error` with an abort, not as a
+separate stop event. Live permission requests reach OmO's notification hook;
+the notification does not answer the request or change the native decision.
+Requests missed during a disconnect are not replayed. Permission replies and
+questions are not forwarded as events; OmO still sees questions through its tool hooks.
 
 Commands support text templates, `$ARGUMENTS`, positional arguments, and
 agent/model selection. Quotes group positional arguments, the highest numbered

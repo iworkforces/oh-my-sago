@@ -86,6 +86,7 @@ const defaultBounds: EventBounds = { startMs: 15_000, stopMs: 5_000, passiveMs: 
  */
 export type LegacyEvent =
   | Exclude<Event, EventTodoUpdated>
+  | { type: typeof LegacyEventType.PermissionAsked; properties: { sessionID: string; id: string } }
   | { type: typeof LegacyEventType.TodoUpdated; properties: { sessionID: string; todos: Todo[] } }
   | {
       type:
@@ -98,6 +99,9 @@ export interface LegacyEventSink {
   // Method syntax keeps OmO's `Hooks`, typed against the id-carrying todo, assignable here.
   event?(input: { event: LegacyEvent }): Promise<void>;
 }
+
+type PermissionWait = Extract<NativeEvent, { type: typeof SessionEventType.PermissionAsked }>;
+type SessionChange = Exclude<NativeEvent, PermissionWait>;
 
 export interface ClientEvents {
   start(hooks: LegacyEventSink, notices?: boolean): Promise<void>;
@@ -319,7 +323,7 @@ export function clientEvents(
        * diffed once per session, and settling events (`session.idle`, `session.compacted`) wait
        * for that diff unless a later lifecycle event, from any session, forces them out first.
        */
-      const deliver = async (events: readonly NativeEvent[]): Promise<void> => {
+      const deliver = async (events: readonly SessionChange[]): Promise<void> => {
         for (const event of events) {
           const { sessionID } = event.data;
           if (queuedRetryTransitions.get(sessionID) === event)
@@ -812,12 +816,51 @@ export function clientEvents(
         }
       };
 
+      // A wait is ephemeral: verify its owner, but never read history, replay it or answer it.
+      const permissionWait = async ({ data, location, created }: PermissionWait): Promise<void> => {
+        const { sessionID, id, source } = data;
+        if (location !== undefined && location.directory !== context.location.directory) return;
+        try {
+          if (!owns(await raceAbort(signal, context.session.get({ sessionID }, options)))) return;
+          // The v1 SDK requires a message ID. OmO also understands asked for source-less requests.
+          await emit(
+            sessionID,
+            source === undefined
+              ? {
+                  type: LegacyEventType.PermissionAsked,
+                  properties: { sessionID, id },
+                }
+              : {
+                  type: LegacyEventType.PermissionUpdated,
+                  properties: {
+                    sessionID,
+                    id,
+                    type: data.action,
+                    pattern: data.resources,
+                    messageID: source.messageID,
+                    callID: source.id,
+                    title: data.message ?? data.action,
+                    metadata: data.metadata ?? {},
+                    time: { created },
+                  },
+                },
+          );
+        } catch (error) {
+          if (stopped(error)) throw error;
+          if (!(error instanceof Error && error.name === ErrorName.SessionNotFound))
+            console.error("Client bridge could not deliver a permission wait", {
+              sessionID,
+              error,
+            });
+        }
+      };
+
       const work = async (): Promise<void> => {
         try {
           while (!signal.aborted) {
             const batch = await queue.take();
             signal.throwIfAborted();
-            const events: NativeEvent[] = [];
+            const events: SessionChange[] = [];
             for (const item of batch) {
               if (item === seed) {
                 try {
@@ -845,6 +888,9 @@ export function clientEvents(
               } else if ("early" in item) {
                 await deliver(events.splice(0));
                 await announceHeld(item.early);
+              } else if (item.type === SessionEventType.PermissionAsked) {
+                await deliver(events.splice(0));
+                await permissionWait(item);
               } else events.push(item);
             }
             await deliver(events);

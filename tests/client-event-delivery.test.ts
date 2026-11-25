@@ -1,6 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import { expect, test } from "bun:test";
-import type { SessionMessageAssistant, SessionTextDelta } from "@opencode/client";
+import type { PermissionAsked, SessionMessageAssistant, SessionTextDelta } from "@opencode/client";
 import { LegacyEventType, SessionEventType } from "../src/enums.js";
 import { EventSource, eventSession } from "./fixtures/client-plugin/event-source.js";
 import { idleOf } from "./fixtures/client-plugin/events.js";
@@ -206,5 +206,65 @@ test("reconnect prefetch stays bounded behind a slow first read; apply is ordere
           : [],
       ),
     ).toEqual([2]);
+  });
+});
+
+test("native permission waits notify only their owned location, once, without history or reconnect replay", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("mine"), eventSession("other", "/foreign"));
+  const asked: PermissionAsked = {
+    type: "permission.asked",
+    id: "event",
+    created: 10,
+    data: {
+      id: "request",
+      sessionID: "mine",
+      action: "read",
+      resources: ["/path"],
+      source: { type: "tool", id: "call", messageID: "msg" },
+      message: "Read file?",
+      metadata: { label: "file" },
+    },
+  };
+  await source.run(async () => {
+    await source.send(asked);
+    await source.send({ ...asked, data: { ...asked.data, sessionID: "other" } });
+    await source.send({ ...asked, location: { directory: "/foreign" } });
+    await source.send({
+      ...asked,
+      data: { sessionID: "mine", id: "no-tool", action: "read", resources: [] },
+    });
+    await source.send({
+      type: "permission.replied",
+      id: "reply",
+      created: 11,
+      data: { sessionID: "mine", requestID: "request", reply: "once" },
+    });
+    await setImmediate();
+    expect(source.contexts).toEqual([]);
+    const notifications = source.log.since(0);
+    expect(notifications).toEqual([
+      {
+        type: "permission.updated",
+        properties: {
+          id: "request",
+          sessionID: "mine",
+          type: "read",
+          pattern: ["/path"],
+          messageID: "msg",
+          callID: "call",
+          title: "Read file?",
+          metadata: { label: "file" },
+          time: { created: 10 },
+        },
+      },
+      { type: "permission.asked", properties: { sessionID: "mine", id: "no-tool" } },
+    ]);
+    source.sessions[0] = { ...eventSession("mine"), title: "after gap" };
+    source.end();
+    await source.log.until((event) => event.type === LegacyEventType.SessionUpdated, "reconnect");
+    expect(source.log.since(0).filter((event) => event.type.startsWith("permission."))).toEqual(
+      notifications,
+    );
   });
 });

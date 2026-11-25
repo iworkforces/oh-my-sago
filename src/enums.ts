@@ -335,6 +335,7 @@ export const LegacyAction = {
 export type LegacyAction = (typeof LegacyAction)[keyof typeof LegacyAction];
 
 export const SessionEventType: {
+  readonly PermissionAsked: "permission.asked";
   readonly Created: "session.created";
   readonly Deleted: "session.deleted";
   readonly Renamed: "session.renamed";
@@ -367,6 +368,7 @@ export const SessionEventType: {
   readonly CompactionEnded: "session.compaction.ended";
   readonly CompactionFailed: "session.compaction.failed";
 } = {
+  PermissionAsked: "permission.asked",
   Created: "session.created",
   Deleted: "session.deleted",
   Renamed: "session.renamed",
@@ -443,8 +445,10 @@ export const LegacyFileSourceKind: {
 export type LegacyFileSourceKind = (typeof LegacyFileSourceKind)[keyof typeof LegacyFileSourceKind];
 
 /** Legacy event types OmO reads that no SDK `Event` union defines. */
-type OmoEventType = "session.compaction.started" | "session.compaction.failed";
+type OmoEventType = "session.compaction.started" | "session.compaction.failed" | "permission.asked";
 export const LegacyEventType: {
+  readonly PermissionUpdated: "permission.updated";
+  readonly PermissionAsked: "permission.asked";
   readonly SessionCreated: "session.created";
   readonly SessionUpdated: "session.updated";
   readonly SessionDeleted: "session.deleted";
@@ -458,6 +462,8 @@ export const LegacyEventType: {
   readonly MessagePartUpdated: "message.part.updated";
   readonly TodoUpdated: "todo.updated";
 } = {
+  PermissionUpdated: "permission.updated",
+  PermissionAsked: "permission.asked",
   SessionCreated: "session.created",
   SessionUpdated: "session.updated",
   SessionDeleted: "session.deleted",
