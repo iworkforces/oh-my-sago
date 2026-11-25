@@ -38,7 +38,7 @@ export async function registerDomains(
 ): Promise<() => Promise<void>> {
   await using scope = new AsyncDisposableStack();
   await hooks.config?.(config);
-  scope.defer((await registerAgents(context, config)).dispose);
+  scope.defer((await registerAgents(context, config, Object.keys(hooks.tool ?? {}))).dispose);
   scope.defer((await registerCommands(context, hooks, config, observer)).dispose);
   scope.defer((await registerMcp(context, config)).dispose);
   scope.defer(

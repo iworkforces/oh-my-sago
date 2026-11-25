@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdir, symlink } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/client";
 import { z } from "zod";
+import { OmoAgentName, PartKind, ToolStateStatus } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
 import { testModel } from "./scripted-provider.js";
 
@@ -62,7 +63,12 @@ await Bun.write(
       telemetry: false,
       model_fallback: false,
       disabled_mcps: ["websearch", "context7", "grep_app"],
-      agents: { sisyphus: { model: "omsago-test/scripted" } },
+      agents: Object.fromEntries(
+        [OmoAgentName.Sisyphus, OmoAgentName.Explore].map((name) => [
+          name,
+          { model: "omsago-test/scripted" },
+        ]),
+      ),
     },
   }),
 );
@@ -72,9 +78,26 @@ await symlink(join(".opencode", "opencode.json"), join(directory, "opencode.json
 const plugins = ["./skill-mcp-plugin/", "./omsago-plugin/"].map((path) =>
   fileURLToPath(new URL(path, import.meta.url)),
 );
-await using host = await cliHost(directory, plugins, { skills: [source] });
+// The same server is also a host MCP server, which reaches the model through Code Mode. Named
+// `session`, it shares the prefix of OmO's session tools; named `automation`, the namespace
+// of OpenCode's automation tools.
+await using host = await cliHost(directory, plugins, {
+  skills: [source],
+  mcp: {
+    servers: Object.fromEntries(
+      ["fixture", "session", "automation"].map((name) => [
+        name,
+        { type: "remote", url: mcp.url.href },
+      ]),
+    ),
+  },
+});
 const inventory = z
-  .object({ data: z.array(z.object({ name: z.string(), path: z.string() })) })
+  .object({
+    data: z.array(
+      z.object({ id: z.string(), name: z.string(), path: z.string(), content: z.string() }),
+    ),
+  })
   .parse(await host.request("/api/skill")).data;
 assert.equal(
   inventory.find(({ name }) => name === "fixture-mcp-selected")?.path,
@@ -105,11 +128,113 @@ for (const name of ["fixture-mcp-selected", "fixture-mcp-base", "fixture-mcp-sib
     assert.ok(JSON.stringify(result.state.content).includes(receipt), JSON.stringify(result.state));
   }
 }
+// A delegated subagent loads skills, including a host skill with no file of its own, and reaches
+// both a skill MCP and a host MCP server.
+const opencode = inventory.find(({ id }) => id === "opencode");
+assert.ok(opencode !== undefined && !isAbsolute(opencode.path), JSON.stringify(opencode));
+const agentInventory = z.object({
+  data: z.array(
+    z.object({
+      id: z.string(),
+      permissions: z.array(
+        z.object({ action: z.string(), resource: z.string(), effect: z.string() }),
+      ),
+    }),
+  ),
+});
+const agents = async () => agentInventory.parse(await host.request("/api/agent")).data;
+const sisyphus = (await agents()).find(({ id }) =>
+  id.toLowerCase().startsWith(OmoAgentName.Sisyphus),
+);
+assert.ok(sisyphus);
+// The host connects the fixture server after setup; wait for the agent update that lets explore
+// reach it.
+const watching = new AbortController();
+try {
+  const stream = native.event.subscribe({
+    types: ["agent.updated"],
+    signal: AbortSignal.any([watching.signal, AbortSignal.timeout(20_000)]),
+  });
+  const updates = stream[Symbol.asyncIterator]();
+  const next = async () => {
+    const result = await updates.next();
+    assert.ok(result.done !== true, "The agent subscription ended");
+    return result.value;
+  };
+  assert.equal((await next()).type, "server.connected");
+  const reachable = async () =>
+    (await agents())
+      .find(({ id }) => id === OmoAgentName.Explore)
+      ?.permissions.some(({ action }) => action === "fixture_*") === true;
+  while (!(await reachable())) await next();
+} finally {
+  watching.abort();
+}
+const parent = await native.session.create({
+  location: { directory },
+  agent: sisyphus.id,
+  model: testModel,
+});
+const delegated = { signal: AbortSignal.timeout(40_000) };
+await native.session.prompt({ sessionID: parent.id, text: "fixture-subagent" }, delegated);
+await native.experimental.session.wait({ sessionID: parent.id }, delegated);
+const parts = async (sessionID: string) =>
+  (await native.session.context({ sessionID }, delegated)).flatMap((record) =>
+    record.type === "assistant" ? record.content : [],
+  );
+const task = (await parts(parent.id)).find(
+  (part) => part.type === PartKind.Tool && part.name === "task",
+);
+assert.ok(task?.type === PartKind.Tool, JSON.stringify(await parts(parent.id)));
+assert.equal(task.state.status, ToolStateStatus.Completed, JSON.stringify(task.state));
+const children = z
+  .object({ data: z.array(z.object({ id: z.string(), parentID: z.string().optional() })) })
+  .parse(await host.request("/api/session"))
+  .data.filter(({ parentID }) => parentID === parent.id);
+assert.equal(children.length, 1, JSON.stringify({ task: task.state, children }));
+const child = await parts(z.string().parse(children[0]?.id));
+const called = (name: string, expected: string) => {
+  const part = child.find((item) => item.type === PartKind.Tool && item.name === name);
+  assert.ok(part?.type === PartKind.Tool, JSON.stringify(child));
+  assert.equal(part.state.status, ToolStateStatus.Completed, JSON.stringify(part.state));
+  const content = JSON.stringify(part.state.content);
+  assert.ok(content.includes(JSON.stringify(expected).slice(1, -1)), content);
+};
+called("skill", opencode.content.trim());
+called("skill_mcp", receipt);
+called("execute", receipt);
+const reply = child.findLast((part) => part.type === PartKind.Text);
+assert.equal(reply?.type === PartKind.Text ? reply.text : undefined, "skills injected");
+// Explore still may not edit, use the LSP tools OmO leaves out of its selection, or reach OmO's
+// session tools or OpenCode's automation tools through a server that shares their prefix.
+const explore = (await agents()).find(({ id }) => id === OmoAgentName.Explore);
+assert.ok(explore);
+const effect = (action: string) =>
+  explore.permissions.findLast(
+    (rule) =>
+      rule.resource === "*" &&
+      (rule.action === action ||
+        (rule.action.endsWith("*") && action.startsWith(rule.action.slice(0, -1)))),
+  )?.effect;
+assert.deepEqual(
+  ["edit", "lsp_rename", "session_list", "automation_create", "lsp_symbols", "fixture_ping"].map(
+    effect,
+  ),
+  ["deny", "deny", "deny", "deny", "allow", "allow"],
+  JSON.stringify(explore.permissions),
+);
 console.log(
   JSON.stringify({
     runtime: host.runtime,
     selected: "called",
     base: "called",
     sibling: "unavailable",
+    subagent: {
+      loadSkills: "injected",
+      skill: "loaded",
+      skillMcp: "called",
+      hostMcp: "called",
+      denied: ["edit", "lsp_rename", "session_list", "automation_create"],
+    },
   }),
 );
