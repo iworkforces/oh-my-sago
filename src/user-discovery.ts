@@ -1,5 +1,5 @@
-import type { Dirent, Stats } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { readFileSync, realpathSync, statSync, type Dirent, type Stats } from "node:fs";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -109,15 +109,32 @@ async function* markdownFiles(root: string, accepts = (name: string) => name.end
   }
 }
 
-async function markdown(file: { readonly path: string; readonly canonical: string }) {
+type MarkdownFile = { readonly path: string; readonly canonical: string };
+
+const markdownHeader = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+
+async function markdown(file: MarkdownFile, readHeader = false) {
   let text: string;
+  let header: string | undefined;
   try {
-    text = await readFile(file.canonical, "utf8");
+    if (readHeader) {
+      await using handle = await open(file.canonical, "r");
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(4096));
+      const prefix = markdownHeader.exec(buffer.toString("utf8", 0, bytesRead))?.[0];
+      // Without a complete delimiter, a bounded prefix cannot distinguish a header from body.
+      if (prefix?.endsWith("\n") === true) header = prefix;
+    }
+    text = header ?? (await readFile(file.canonical, "utf8"));
   } catch (error) {
     skipUnreadable(file.path, error);
     return undefined;
   }
-  const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  const entry = parseMarkdown(file.path, text);
+  return entry === undefined ? undefined : { ...entry, headerOnly: header !== undefined };
+}
+
+function parseMarkdown(path: string, text: string) {
+  const header = markdownHeader.exec(text);
   try {
     const yaml = header?.[1];
     return {
@@ -126,26 +143,34 @@ async function markdown(file: { readonly path: string; readonly canonical: strin
     };
   } catch (error) {
     if (!(error instanceof SyntaxError || error instanceof z.ZodError)) throw error;
-    console.warn("omsago: Skipping Markdown with invalid frontmatter", { path: file.path });
+    console.warn("omsago: Skipping Markdown with invalid frontmatter", { path });
     return undefined;
   }
 }
 
-async function* skillsFrom(root: string): AsyncGenerator<Skill.Info> {
+type SkillFile = MarkdownFile & { readonly id: Skill.Info["id"] };
+type SkillIdentity = Pick<Skill.Info, "id" | "name">;
+
+async function* skillFiles(root: string): AsyncGenerator<SkillFile> {
   for await (const file of markdownFiles(root, (name) => name === "SKILL.md")) {
-    const entry = await markdown(file);
-    if (entry === undefined) continue;
-    const { metadata, content } = entry;
-    const directory = dirname(file.path);
-    yield Skill.Info.make({
-      id: Skill.ID.make(relative(root, directory).split(sep).join("/")),
-      name: Skill.Name.make(metadata.name ?? basename(directory)),
-      path: Skill.Info.fields.path.make(file.canonical),
-      content,
-      ...(metadata.description === undefined ? {} : { description: metadata.description }),
-      ...(metadata.autoinvoke === undefined ? {} : { autoinvoke: metadata.autoinvoke }),
-    });
+    yield { ...file, id: Skill.ID.make(relative(root, dirname(file.path)).split(sep).join("/")) };
   }
+}
+
+function skillIdentity(file: SkillFile, name: string | undefined): SkillIdentity {
+  return { id: file.id, name: Skill.Name.make(name ?? basename(dirname(file.path))) };
+}
+
+function skillFrom(file: SkillFile, entry: ReturnType<typeof parseMarkdown>) {
+  if (entry === undefined) return undefined;
+  const { metadata, content } = entry;
+  return Skill.Info.make({
+    ...skillIdentity(file, metadata.name),
+    path: Skill.Info.fields.path.make(file.canonical),
+    content,
+    ...(metadata.description === undefined ? {} : { description: metadata.description }),
+    ...(metadata.autoinvoke === undefined ? {} : { autoinvoke: metadata.autoinvoke }),
+  });
 }
 
 type CommandDefinition = NonNullable<Config["command"]>[string];
@@ -157,7 +182,7 @@ export interface UserDiscovery {
 
 export async function registerUserDiscovery(context: Plugin.Context): Promise<UserDiscovery> {
   const commands = new Map<string, CommandDefinition>();
-  const skills = new Map<Skill.Info["id"], Skill.Info>();
+  const homeFiles: SkillFile[] = [];
   for (const directory of [".agents", ".opencode"]) {
     const root = join(homedir(), directory);
     const commandRoot = join(root, "commands");
@@ -173,21 +198,59 @@ export async function registerUserDiscovery(context: Plugin.Context): Promise<Us
         ...(metadata.subtask === undefined ? {} : { subtask: metadata.subtask }),
       });
     }
-    for await (const skill of skillsFrom(join(root, "skills"))) {
-      skills.set(skill.id, skill);
+    for await (const file of skillFiles(join(root, "skills"))) {
+      homeFiles.push(file);
     }
   }
-  const homeSkillNames = new Set(Array.from(skills.values(), (skill) => skill.name));
   const bundledSkillRoot = fileURLToPath(new URL("../skills/", import.meta.url));
-  for await (const skill of skillsFrom(bundledSkillRoot)) {
-    if (skills.has(skill.id) || homeSkillNames.has(skill.name)) continue;
-    skills.set(skill.id, skill);
+  const bundledFiles = await Array.fromAsync(skillFiles(bundledSkillRoot));
+  const knownPaths = new Set<string>((await context.skill.list()).data.map(({ path }) => path));
+  const loaded = new Map<SkillFile, Skill.Info | SkillIdentity | undefined>();
+  for (const file of [...homeFiles, ...bundledFiles]) {
+    const entry = await markdown(file, knownPaths.has(file.canonical));
+    loaded.set(
+      file,
+      entry?.headerOnly === true
+        ? skillIdentity(file, entry.metadata.name)
+        : skillFrom(file, entry),
+    );
   }
   const existing = new Set((await context.command.list()).data.map((command) => command.name));
   const registration = await context.skill.transform((editor) => {
-    const names = new Set(editor.list().map((entry) => entry.name));
+    const names = new Set(editor.list().map(({ name }) => name));
+    const load = (file: SkillFile) => {
+      const skill = loaded.get(file);
+      if (skill === undefined || "content" in skill) return skill;
+      // Keep the identity for home/bundled precedence. Only a collision in this fresh editor
+      // can suppress the body; a provider may rename or remove its entry on skill-only reload.
+      if (editor.get(skill.id) !== undefined || names.has(skill.name)) return skill;
+      let text: string;
+      try {
+        if (realpathSync(file.path) !== file.canonical || !statSync(file.canonical).isFile())
+          return undefined;
+        text = readFileSync(file.canonical, "utf8");
+      } catch (error) {
+        skipUnreadable(file.path, error);
+        return undefined;
+      }
+      const resolved = skillFrom(file, parseMarkdown(file.path, text));
+      loaded.set(file, resolved);
+      return resolved;
+    };
+    const skills = new Map<Skill.Info["id"], Skill.Info | SkillIdentity>();
+    for (const file of homeFiles) {
+      const skill = load(file);
+      if (skill !== undefined) skills.set(skill.id, skill);
+    }
+    const homeSkillNames = new Set(Array.from(skills.values(), (skill) => skill.name));
+    for (const file of bundledFiles) {
+      const skill = load(file);
+      if (skill === undefined || skills.has(skill.id) || homeSkillNames.has(skill.name)) continue;
+      skills.set(skill.id, skill);
+    }
     for (const skill of skills.values()) {
-      if (editor.get(skill.id) !== undefined || names.has(skill.name)) continue;
+      if (editor.get(skill.id) !== undefined || names.has(skill.name) || !("content" in skill))
+        continue;
       editor.add(skill);
       names.add(skill.name);
     }
