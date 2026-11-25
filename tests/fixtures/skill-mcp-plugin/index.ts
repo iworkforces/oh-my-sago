@@ -8,9 +8,9 @@ type Call = readonly [toolName: string, input: Readonly<Record<string, unknown>>
 function calls(...entries: readonly Call[]): Awaited<ReturnType<Script>> {
   return {
     ...answer(""),
-    content: entries.map(([toolName, input]) => ({
+    content: entries.map(([toolName, input], index) => ({
       type: ContentKind.ToolCall,
-      toolCallId: toolName,
+      toolCallId: `${toolName}-${index}`,
       toolName,
       input: JSON.stringify(input),
     })),
@@ -31,6 +31,7 @@ const provider = scriptedProvider(async (request) => {
     if (!answered)
       return calls(
         ["skill", { name: "OpenCode" }],
+        ["skill", { name: "browser" }],
         ["skill_mcp", { mcp_name: "fixture-mcp-selected", tool_name: "ping" }],
         ["execute", { code: "return await tools.fixture.ping({})" }],
       );
@@ -42,7 +43,8 @@ const provider = scriptedProvider(async (request) => {
     return answer(
       opencode !== undefined &&
         system.includes(opencode.content.trim()) &&
-        system.includes("Fixture skill.")
+        system.includes("Fixture skill.") &&
+        system.includes("# Git Master Agent")
         ? "skills injected"
         : "skills missing",
     );
@@ -57,12 +59,25 @@ const provider = scriptedProvider(async (request) => {
             prompt: "fixture-subagent-child",
             subagent_type: OmoAgentName.Explore,
             run_in_background: false,
-            load_skills: ["OpenCode", "fixture-mcp-selected"],
+            load_skills: ["OpenCode", "fixture-mcp-selected", "git-master"],
           },
         ]);
+  // OmO's own skills, one named like OpenCode's browser skill, and an OpenCode skill by its name.
+  if (prompt.includes("fixture-skills"))
+    return answered
+      ? answer("done")
+      : calls(
+          ["skill", { name: "git-master" }],
+          ["skill", { name: "browser" }],
+          ["skill", { name: "Report" }],
+        );
   const server = prompt.find((text) => text.startsWith("fixture-mcp-"));
   if (server === undefined || answered) return answer("done");
-  return calls(["skill_mcp", { mcp_name: server, tool_name: "ping" }]);
+  const ping: Call = ["skill_mcp", { mcp_name: server, tool_name: "ping" }];
+  // OmO skips an empty operation, so the denied server also gets a call that names one.
+  return server === "fixture-mcp-denied"
+    ? calls(ping, ["skill_mcp", { mcp_name: server, tool_name: "ping", prompt_name: "" }])
+    : calls(ping);
 });
 
 export default Plugin.define({
