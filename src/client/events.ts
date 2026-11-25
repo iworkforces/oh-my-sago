@@ -45,12 +45,7 @@ import {
 import { abortedBy, raceAbort } from "./signal.js";
 import type { ClientSessionState } from "./state.js";
 import { SubagentWatch } from "./subagent-watch.js";
-import {
-  addSubagentScopes,
-  subagentRows,
-  subagentSnapshot,
-  type SubagentSnapshot,
-} from "./subagents.js";
+import { SubagentProjection, subagentSnapshot, type SubagentSnapshot } from "./subagents.js";
 import { forSession } from "./toast-session.js";
 import { checkpointTodos, currentTodoUpdate, todoCheckpointKey } from "./todos.js";
 
@@ -124,8 +119,14 @@ export function clientEvents(
   const { startMs, stopMs, passiveMs } = { ...defaultBounds, ...bounds };
   const controller = new AbortController();
   const sessions = new Map<string, SubagentSnapshot>();
-  const readSubagents = () => subagentRows({ sessions, retries, waits, holds });
-  const watches = new SubagentWatch(readSubagents, (sessionID) => sessions.has(sessionID));
+  const subagents = new SubagentProjection({ sessions, retries, waits, holds });
+  const watches = new SubagentWatch(
+    (id) => subagents.rows(id),
+    (id) => subagents.has(id),
+  );
+  const refreshSubagents = (ids?: Iterable<string>): void => {
+    watches.refresh(subagents.update(ids));
+  };
   const seeded = Promise.withResolvers<void>();
   // Keep immutable comparison values, not payloads a legacy hook may mutate after delivery.
   type Signature = { info: string; parts: Map<string, string> };
@@ -335,14 +336,10 @@ export function clientEvents(
         >();
         const groups = Map.groupBy(events, (event) => event.data.sessionID);
         const targets = new Map<string, Set<string>>();
-        const scopes = new Set<string>();
-        const changed = [...groups].filter(([id, group]) => {
+        for (const [id, group] of groups) {
           const ids = group.map(passiveTarget);
-          if (!ids.every((value) => value !== undefined)) return true;
-          targets.set(id, new Set(ids));
-          return false;
-        });
-        for (const [sessionID] of changed) addSubagentScopes(scopes, sessions, sessionID);
+          if (ids.every((value) => value !== undefined)) targets.set(id, new Set(ids));
+        }
         await Promise.all(
           Array.from(groups, async ([sessionID, group]) => {
             if (group.some((event) => event.type === SessionEventType.Deleted)) return;
@@ -555,8 +552,7 @@ export function clientEvents(
           }
         }
         await flush();
-        for (const [sessionID] of changed) addSubagentScopes(scopes, sessions, sessionID);
-        watches.refresh(scopes);
+        refreshSubagents(groups.keys());
         for (const sessionID of groups.keys()) await diff(sessionID);
       };
 
@@ -639,9 +635,7 @@ export function clientEvents(
           if (!holds.parked(sessionID)) return;
           const ranOn = holds.announce(sessionID);
           sessions.set(sessionID, subagentSnapshot(session, records));
-          const scopes = new Set<string>();
-          addSubagentScopes(scopes, sessions, sessionID);
-          watches.refresh(scopes);
+          refreshSubagents([sessionID]);
           if (ranOn) await emit(sessionID, status(sessionID, SessionStatusKind.Busy));
           await emitMessages(session, records);
           await emit(sessionID, status(sessionID, SessionStatusKind.Idle));
@@ -650,6 +644,7 @@ export function clientEvents(
           if (stopped(error)) throw error;
           // The turn's own end then announces its idle.
           holds.delete(sessionID);
+          refreshSubagents([sessionID]);
           console.error("Client bridge could not announce a held idle", { sessionID, error });
         }
       };
@@ -691,7 +686,7 @@ export function clientEvents(
             return;
           }
         }
-        watches.refresh();
+        refreshSubagents([sessionID]);
       };
 
       const reconcile = async (connection?: Connection): Promise<void> => {
@@ -865,6 +860,7 @@ export function clientEvents(
               if (item === seed) {
                 try {
                   await reconcile();
+                  refreshSubagents();
                 } catch (error) {
                   ready.reject(error);
                   return;
@@ -875,7 +871,7 @@ export function clientEvents(
                 await deliver(events.splice(0));
                 try {
                   await reconcile(item.connection);
-                  watches.refresh();
+                  refreshSubagents();
                   item.connection.synced = true;
                 } catch (error) {
                   if (stopped(error)) throw error;
@@ -1015,7 +1011,7 @@ export function clientEvents(
       stopping ??= halt();
       return stopping;
     },
-    subagents: (parentID) => readSubagents()(parentID),
+    subagents: (parentID) => subagents.list(parentID),
     async watchSubagents(input, signal) {
       const live = AbortSignal.any([signal, controller.signal]);
       await raceAbort(live, seeded.promise);

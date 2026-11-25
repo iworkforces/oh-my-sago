@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
 import { RecordType, SessionStatusKind, SubagentStatus } from "../enums.js";
 import type { Subagent } from "../subagents.js";
@@ -44,20 +45,6 @@ type SubagentSources = {
   readonly holds: IdleHolds;
 };
 
-/** Includes the session itself: its deletion or move can also change its own subtree's rows. */
-export function addSubagentScopes(
-  scopes: Set<string>,
-  sessions: ReadonlyMap<string, SubagentSnapshot>,
-  sessionID: string,
-): void {
-  const seen = new Set<string>();
-  for (let id: string | undefined = sessionID; id !== undefined && !seen.has(id);) {
-    scopes.add(id);
-    seen.add(id);
-    id = sessions.get(id)?.session.parentID;
-  }
-}
-
 /**
  * Running work wins over a recorded wait, which only a session that went idle with its own work
  * still running keeps: a later execution's start does not clear it. A wait names the kinds of
@@ -88,44 +75,134 @@ function activityOf(
   }
 }
 
-/**
- * Reads active descendants, oldest first, sharing the location's child index within one refresh.
- * A parked child's turn is done until it resumes, though OpenCode still reports it busy.
- */
-export function subagentRows(sources: SubagentSources): (parentID: string) => Subagent[] {
-  let children: ReadonlyMap<string | undefined, readonly SubagentSnapshot[]> | undefined;
-  return (parentID) => {
-    if (!sources.sessions.has(parentID)) return [];
-    children ??= Map.groupBy(sources.sessions.values(), ({ session }) => session.parentID);
-    const pending = [parentID];
-    const seen = new Set(pending);
-    const active: (SubagentSnapshot & Activity)[] = [];
-    for (let ancestor = pending.pop(); ancestor !== undefined; ancestor = pending.pop()) {
-      for (const snapshot of children.get(ancestor) ?? []) {
-        const { session } = snapshot;
-        if (seen.has(session.id)) continue;
-        seen.add(session.id);
-        // A finished intermediate session can still have active subagents of its own.
-        pending.push(session.id);
-        if (session.time.archived !== undefined || sources.holds.parked(session.id)) continue;
-        const activity = activityOf(session, sources);
-        if (activity !== undefined) active.push({ ...snapshot, ...activity });
+type OrderedRow = { readonly created: number; readonly row: Subagent };
+
+function activeRow(
+  { session, model }: SubagentSnapshot,
+  sources: SubagentSources,
+): OrderedRow | undefined {
+  if (
+    session.parentID === undefined ||
+    session.time.archived !== undefined ||
+    sources.holds.parked(session.id)
+  )
+    return undefined;
+  const activity = activityOf(session, sources);
+  if (activity === undefined) return undefined;
+  return {
+    created: session.time.created,
+    row: {
+      id: session.id,
+      title:
+        session.title === undefined || session.title === ""
+          ? (session.agent ?? "Subagent")
+          : session.title,
+      ...activity,
+      ...(model === undefined ? {} : { model }),
+    },
+  };
+}
+
+function descendantRows<T>(
+  parentID: string,
+  children: (id: string) => Iterable<[string, T]> | undefined,
+  project: (child: T) => OrderedRow | undefined,
+): Subagent[] {
+  const pending = [parentID];
+  const seen = new Set(pending);
+  const active: OrderedRow[] = [];
+  for (let ancestor = pending.pop(); ancestor !== undefined; ancestor = pending.pop()) {
+    for (const [id, child] of children(ancestor) ?? []) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      pending.push(id); // Inactive intermediates still connect their descendants.
+      const entry = project(child);
+      if (entry !== undefined) active.push(entry);
+    }
+  }
+  return active
+    .sort(
+      (a, b) => a.created - b.created || Number(a.row.id > b.row.id) - Number(a.row.id < b.row.id),
+    )
+    .map(({ row }) => row);
+}
+
+type WatchNode = { readonly parentID: string | undefined; readonly active: OrderedRow | undefined };
+
+/** Only the ordered consumer publishes nodes. A new watch cannot see a half-applied batch. */
+export class SubagentProjection {
+  readonly #sources: SubagentSources;
+  readonly #nodes = new Map<string, WatchNode>();
+  readonly #children = new Map<string, Map<string, WatchNode>>();
+
+  constructor(sources: SubagentSources) {
+    this.#sources = sources;
+  }
+
+  has(id: string): boolean {
+    return this.#nodes.has(id);
+  }
+
+  rows(id: string): Subagent[] {
+    return descendantRows(
+      id,
+      (parent) => this.#children.get(parent),
+      (node) => node.active,
+    );
+  }
+
+  /** Unlike a cursor, a list reads live waits and holds, including changes made in idle hooks. */
+  list(parentID: string): Subagent[] {
+    const { sessions } = this.#sources;
+    if (!sessions.has(parentID)) return [];
+    const children = Map.groupBy(sessions, ([, { session }]) => session.parentID);
+    return descendantRows(
+      parentID,
+      (id) => children.get(id),
+      (child) => activeRow(child, this.#sources),
+    );
+  }
+
+  /** Seed and gap recovery reconcile membership too, including sessions no longer present. */
+  update(
+    ids: Iterable<string> = new Set([...this.#nodes.keys(), ...this.#sources.sessions.keys()]),
+  ): Set<string> {
+    const scopes = new Set<string>();
+    for (const id of ids) {
+      const previous = this.#nodes.get(id);
+      const snapshot = this.#sources.sessions.get(id);
+      const next =
+        snapshot === undefined
+          ? undefined
+          : { parentID: snapshot.session.parentID, active: activeRow(snapshot, this.#sources) };
+      if (isDeepStrictEqual(previous, next)) continue;
+
+      if (previous === undefined || next === undefined) scopes.add(id);
+      if (previous?.parentID !== undefined) {
+        scopes.add(previous.parentID);
+        if (previous.parentID !== next?.parentID) {
+          const siblings = this.#children.get(previous.parentID);
+          siblings?.delete(id);
+          if (siblings?.size === 0) this.#children.delete(previous.parentID);
+        }
+      }
+      if (next === undefined) this.#nodes.delete(id);
+      else {
+        this.#nodes.set(id, next);
+        if (next.parentID !== undefined) {
+          scopes.add(next.parentID);
+          const siblings = this.#children.get(next.parentID) ?? new Map<string, WatchNode>();
+          siblings.set(id, next);
+          this.#children.set(next.parentID, siblings);
+        }
       }
     }
-    return active
-      .toSorted(
-        (a, b) =>
-          a.session.time.created - b.session.time.created ||
-          Number(a.session.id > b.session.id) - Number(a.session.id < b.session.id),
-      )
-      .map(({ session, model, ...activity }) => ({
-        id: session.id,
-        title:
-          session.title === undefined || session.title === ""
-            ? (session.agent ?? "Subagent")
-            : session.title,
-        ...activity,
-        ...(model === undefined ? {} : { model }),
-      }));
-  };
+    // Both ends of every changed parent edge are represented by its old/new parents above.
+    // Following final links from those seeds covers simultaneous moves and terminates on cycles.
+    for (const id of scopes) {
+      const parent = this.#nodes.get(id)?.parentID;
+      if (parent !== undefined) scopes.add(parent);
+    }
+    return scopes;
+  }
 }

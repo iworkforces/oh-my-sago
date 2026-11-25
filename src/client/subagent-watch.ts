@@ -19,11 +19,11 @@ export class SubagentWatch {
   readonly #generation = randomUUID();
   readonly #scopes = new Map<string, Scope>();
   readonly #idlePresentScopes = new Set<string>();
-  readonly #readRows: () => ReadRows;
+  readonly #readRows: ReadRows;
   readonly #exists: (sessionID: string) => boolean;
   #revision = 0;
 
-  constructor(readRows: () => ReadRows, exists: (sessionID: string) => boolean) {
+  constructor(readRows: ReadRows, exists: (sessionID: string) => boolean) {
     this.#exists = exists;
     this.#readRows = readRows;
   }
@@ -37,7 +37,7 @@ export class SubagentWatch {
     if (scope === undefined) {
       const exists = this.#exists(sessionID);
       const snapshot = exists
-        ? this.#snapshot(this.#readRows()(sessionID))
+        ? this.#snapshot(this.#readRows(sessionID))
         : this.#missing(sessionID);
       // An absent ID has no history to retain. Store it only while a caller is actually waiting.
       if (!exists && cursor !== snapshot.cursor) return snapshot;
@@ -65,12 +65,11 @@ export class SubagentWatch {
 
   /** Publish only completed reconciliations, and when membership or a scope's ordered rows differ. */
   refresh(sessionIDs: Iterable<string> = this.#scopes.keys()): void {
-    let readRows: ReadRows | undefined;
     for (const sessionID of sessionIDs) {
       const scope = this.#scopes.get(sessionID);
       if (scope === undefined) continue;
       if (this.#exists(sessionID)) {
-        const rows = (readRows ??= this.#readRows())(sessionID);
+        const rows = this.#readRows(sessionID);
         if (scope.present && isDeepStrictEqual(rows, scope.snapshot.rows)) continue;
         scope.present = true;
         scope.snapshot = this.#snapshot(rows);
