@@ -7,6 +7,7 @@ import {
   unchangedMention,
   withMention,
 } from "../prompt-mentions.js";
+import type { ExpandedCommand } from "./command-expansion.js";
 
 type NativePrompt = Pick<
   Parameters<Plugin.Context["session"]["prompt"]>[0],
@@ -15,24 +16,31 @@ type NativePrompt = Pick<
 
 export function promptInput(
   prompt: CommandInvocation["prompt"],
-  expanded: { readonly text: string; readonly argumentsAt: number | undefined },
+  expanded: ExpandedCommand,
   text: string,
 ): NativePrompt {
-  const { argumentsAt } = expanded;
-  const argumentsSpan =
-    argumentsAt === undefined
+  const { argumentSpan } = expanded;
+  const projected =
+    argumentSpan === undefined
       ? undefined
-      : {
-          text: prompt.text,
-          start: argumentsAt,
-          end: argumentsAt + prompt.text.length,
-        };
-  const verbatim = unchangedMention(argumentsSpan, expanded.text, text);
+      : offsetMention(
+          {
+            text: prompt.text.slice(argumentSpan.start, argumentSpan.end),
+            start: argumentSpan.start,
+            end: argumentSpan.end,
+          },
+          argumentSpan.offset,
+        );
+  const verbatim = unchangedMention(projected, expanded.text, text);
   const rebase = (candidate: PromptMention | undefined) => {
     const mention = checkedMention(candidate, prompt.text);
-    return mention === undefined || verbatim === undefined
+    return mention === undefined ||
+      verbatim === undefined ||
+      argumentSpan === undefined ||
+      mention.start < argumentSpan.start ||
+      mention.end > argumentSpan.end
       ? undefined
-      : offsetMention(mention, verbatim.start);
+      : offsetMention(mention, argumentSpan.offset);
   };
   return {
     text,

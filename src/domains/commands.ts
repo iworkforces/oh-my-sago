@@ -4,6 +4,7 @@ import { Model, type Plugin } from "@opencode/plugin";
 import type { Registration } from "@opencode/plugin/promise/registration";
 import type { LegacyObserver } from "./tools.js";
 import { CompatibilityError, errorMessage } from "./value.js";
+import { expandCommand } from "./command-expansion.js";
 import { promptInput } from "./prompt.js";
 import { PartKind } from "../enums.js";
 import { LegacyHook } from "../hooks.js";
@@ -42,25 +43,7 @@ export async function registerCommands(
             model,
           });
           const argumentsText = event.prompt.text;
-          const argumentsList = argumentsText.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
-          let argumentsAt: number | undefined;
-          let argumentBlocks = 0;
-          let delta = 0;
-          const template = definition.template.replace(
-            /\$ARGUMENTS|\$(\d+)/g,
-            (match, position: string | undefined, offset: number) => {
-              const whole = match === "$ARGUMENTS";
-              if (whole) {
-                argumentsAt = offset + delta;
-                argumentBlocks++;
-              }
-              const replacement = whole
-                ? argumentsText
-                : (argumentsList[Number(position) - 1] ?? "");
-              delta += replacement.length - match.length;
-              return replacement;
-            },
-          );
+          const expanded = expandCommand(definition.template, argumentsText);
           const id = crypto.randomUUID();
           const output: Parameters<NonNullable<Hooks[typeof LegacyHook.CommandExecuteBefore]>>[1] =
             {
@@ -70,7 +53,7 @@ export async function registerCommands(
                   id,
                   messageID: id,
                   sessionID: event.sessionID,
-                  text: template,
+                  text: expanded.text,
                 },
               ],
             };
@@ -95,11 +78,7 @@ export async function registerCommands(
           await applySwitch(context, event.sessionID, switching);
           await context.session.prompt({
             sessionID: event.sessionID,
-            ...promptInput(
-              event.prompt,
-              { text: template, argumentsAt: argumentBlocks === 1 ? argumentsAt : undefined },
-              text,
-            ),
+            ...promptInput(event.prompt, expanded, text),
             delivery: event.delivery,
           });
         },

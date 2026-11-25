@@ -18,7 +18,13 @@ import {
   rewrittenID,
 } from "../mention-annotation-cases.js";
 import { expert, marker, sdkCases } from "../mention-cases.js";
-import { commandCases, commandConfig } from "../mention-command-cases.js";
+import {
+  commandBefore,
+  commandCases,
+  commandConfig,
+  commandTextConfig,
+  mentionSkillInfo,
+} from "../mention-command-cases.js";
 import {
   rejectMalformedAnnotations,
   verifyNoticeAnnotationAdmission,
@@ -74,12 +80,15 @@ export default Plugin.define({
     bridges.defer(bridge.close);
     const observations = mentionObservations(context, bridge, providerTexts);
     const directory = context.location.directory;
+    scope.defer(
+      (
+        await context.skill.transform((editor) => {
+          editor.add(mentionSkillInfo(directory));
+        })
+      ).dispose,
+    );
     const hooks: Hooks = {
-      async "command.execute.before"(input, output) {
-        const [text] = output.parts;
-        assert.ok(output.parts.length === 1 && text?.type === "text");
-        if (input.command === "bridge-mention") text.text += " [command hook]";
-      },
+      "command.execute.before": commandBefore,
       async "chat.message"(input, output) {
         observations.hook.set(input.sessionID, structuredClone(output.parts));
         const provenance = editProvenanceParts(output.parts, directory);
@@ -135,7 +144,7 @@ export default Plugin.define({
         context,
         hooks,
         {
-          command: commandConfig,
+          command: { ...commandConfig, ...commandTextConfig("bridge") },
           agent: { [expert]: { mode: AgentMode.Subagent, prompt: "Mention fixture subagent" } },
         },
         bridge.observer,

@@ -260,7 +260,9 @@ sends no desktop notification while a permission prompt waits; OmO still sees
 questions through its tool hooks.
 
 Commands support text templates, `$ARGUMENTS`, positional arguments, and
-agent/model selection. Legacy command subtasks and shell/file expansion fail
+agent/model selection. Quotes group positional arguments, the highest numbered
+placeholder takes the remaining arguments, and a template without placeholders
+appends nonblank input after a blank line. Legacy command subtasks and shell/file expansion fail
 explicitly. Native v2 features without a legacy equivalent, and legacy hooks
 without a v2 equivalent such as compaction autocontinue, are not claimed as
 compatible.
