@@ -2,7 +2,7 @@ import type { Config } from "@opencode-ai/sdk";
 import { Mcp, type Plugin } from "@opencode/plugin";
 import type { Registration } from "@opencode/plugin/promise/registration";
 import { z } from "zod";
-import { CompatibilityError, errorMessage } from "./value.js";
+import { CompatibilityError, errorMessage, plainInput } from "./value.js";
 import { abortedBy } from "../client/signal.js";
 import { McpEventType, McpServerType } from "../enums.js";
 
@@ -153,8 +153,9 @@ export async function watchMcpServers(
   const connected = new Set<string>();
   const shared = new Set<string>();
   const list = async (): Promise<ReadonlySet<string>> => {
-    // A server's tools register only after it connects, so a tool listed before its namespace's
-    // server shows as connected belongs to OpenCode or a plugin. Servers connect after setup.
+    // A server's tools register only after it connects, and take plain JSON Schema as input. A
+    // tool listed before its namespace's server shows as connected, or with another input, belongs
+    // to OpenCode or a plugin.
     const registered = await context.tool.list();
     const servers = (await context.mcp.list({ location })).data;
     for (const { name, status } of servers)
@@ -163,10 +164,11 @@ export async function watchMcpServers(
       [...Object.keys(config.mcp ?? {}), ...servers.map(({ name }) => name)].map(actionPrefix),
     );
     const others = [...tools];
-    for (const { id, options } of registered) {
+    for (const { id, options, input } of registered) {
       const namespace =
         options?.namespace === undefined ? undefined : actionPrefix(options.namespace);
-      if (namespace !== undefined && !connected.has(namespace)) shared.add(namespace);
+      if (namespace !== undefined && (!connected.has(namespace) || !plainInput(input)))
+        shared.add(namespace);
       if (namespace === undefined || !prefixes.has(namespace)) others.push(id);
     }
     return new Set(
