@@ -81,6 +81,14 @@ child that checks delegation and background child completion with the real OmO f
 scripted provider. Config parity runs against the same candidate. Neither workflow changes the
 ordinary pinned test suite or triggers a release.
 
+## Joint upstream canary
+
+The [joint compatibility workflow](../../.github/workflows/joint-compat.yml) exercises
+queued delegation and managed planning with both candidate packages. Its weekly run skips
+installation when both npm stable tags match the pins. To rerun a known pair, use
+`bash scripts/joint-compat.sh exact 2.4.1 5.1.83`. Each scenario reports the actual CLI
+executable and the OmO entry resolved from the plugin source inside that CLI.
+
 ## Timeouts and cleanup
 
 - `host.request` has a 60 s deadline, the CLI a 90 s deadline, and the scenario child a 100 s

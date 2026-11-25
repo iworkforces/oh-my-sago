@@ -203,6 +203,9 @@ Two separate compatibility checks vary one dependency at a time: the
 [host check](.github/workflows/host-compat.yml) runs a candidate OpenCode CLI
 with the locked plugin dependencies; the [OmO check](.github/workflows/omo-compat.yml)
 runs a candidate OmO against the pinned CLI and checks real delegation and completion.
+The [joint check](.github/workflows/joint-compat.yml) runs queued delegation and
+managed planning with the two published stable versions when either moves. To
+reproduce an exact pair locally, run `bash scripts/joint-compat.sh exact 2.4.1 5.1.83`.
 
 ## Compatibility boundaries
 
