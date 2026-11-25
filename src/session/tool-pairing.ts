@@ -1,0 +1,215 @@
+import type {
+  AssistantMessage,
+  ContentPart,
+  ToolCallPart,
+  ToolMessage,
+  ToolResultPart,
+} from "@opencode/ai";
+import type { SessionRequest } from "@opencode/plugin/promise/session";
+import { assertNever } from "../client/errors.js";
+import { ContentKind, MessageRole, ToolResultKind } from "../enums.js";
+import { answering } from "./message-restore.js";
+
+export type RequestMessage = SessionRequest["messages"][number];
+
+class ByCallID<T> {
+  readonly #queues = new Map<string, { readonly items: T[]; next: number }>();
+
+  add(id: string, value: T): void {
+    const queue = this.#queues.get(id);
+    if (queue === undefined) this.#queues.set(id, { items: [value], next: 0 });
+    else queue.items.push(value);
+  }
+
+  take(id: string): T | undefined {
+    const queue = this.#queues.get(id);
+    if (queue === undefined) return undefined;
+    const value = queue.items[queue.next++];
+    if (queue.next === queue.items.length) this.#queues.delete(id);
+    return value;
+  }
+}
+
+export function splitTurns(messages: readonly RequestMessage[]): RequestMessage[][] {
+  const turns: RequestMessage[][] = [];
+  let turn: RequestMessage[] = [];
+  for (const native of messages) {
+    if (native.role === MessageRole.Assistant) {
+      turns.push(turn);
+      turn = [];
+    }
+    turn.push(native);
+  }
+  turns.push(turn);
+  return turns;
+}
+
+type SourcePairs = {
+  readonly answers: ReadonlyMap<ToolCallPart, ToolResultPart>;
+  readonly owners: ReadonlyMap<ToolResultPart, ToolCallPart>;
+};
+
+/** Match on the intact history: each call has an inline slot and an overriding external slot. */
+export function pairResults(messages: readonly RequestMessage[]): SourcePairs {
+  const answers = new Map<ToolCallPart, ToolResultPart>();
+  const owners = new Map<ToolResultPart, ToolCallPart>();
+  for (const turn of splitTurns(messages)) {
+    const inline = new ByCallID<ToolCallPart>();
+    const external = new ByCallID<ToolCallPart>();
+    const provider = new ByCallID<ToolCallPart>();
+    for (const native of turn) {
+      for (const part of native.content) {
+        switch (part.type) {
+          case ContentKind.ToolCall:
+            if (part.providerExecuted === true) provider.add(part.id, part);
+            else {
+              inline.add(part.id, part);
+              external.add(part.id, part);
+            }
+            break;
+          case ContentKind.ToolResult: {
+            const call =
+              native.role === MessageRole.Tool
+                ? external.take(part.id)
+                : (part.providerExecuted === true ? provider : inline).take(part.id);
+            if (call === undefined) break;
+            owners.set(part, call);
+            if (!answers.has(call) || native.role === MessageRole.Tool) answers.set(call, part);
+            break;
+          }
+          case ContentKind.Text:
+          case ContentKind.Reasoning:
+          case ContentKind.Media:
+          case ContentKind.Compaction:
+          case ContentKind.Effort:
+            break;
+          default:
+            assertNever(part);
+        }
+      }
+    }
+  }
+  return { answers, owners };
+}
+
+export type RestoredPairing = {
+  readonly source: SourcePairs;
+  readonly origins: ReadonlyMap<ContentPart, ToolCallPart | ToolResultPart>;
+  readonly edits: ReadonlyMap<ToolResultPart, ToolResultPart>;
+};
+
+type ResultBatch = { readonly native: ToolMessage | undefined; readonly content: ToolResultPart[] };
+type AssistantBatch = {
+  readonly native: AssistantMessage;
+  readonly content: AssistantMessage["content"];
+};
+type AnsweredTurn = {
+  readonly assistant: AssistantBatch | undefined;
+  readonly batches: readonly ResultBatch[];
+  readonly rest: readonly RequestMessage[];
+};
+type Pending = {
+  readonly call: ToolCallPart;
+  readonly original: ToolCallPart | undefined;
+  inline?: ToolResultPart;
+  external?: { readonly native: ToolMessage; readonly part: ToolResultPart };
+};
+
+/** Resolve by native backing, keeping FIFO only for tool parts inserted by the hook. */
+export function answerTurn(
+  turn: readonly RequestMessage[],
+  pairing: RestoredPairing,
+): AnsweredTurn {
+  const { source, origins, edits } = pairing;
+  const pending: Pending[] = [];
+  const backed = new Map<ToolCallPart, Pending>();
+  const injectedInline = new ByCallID<Pending>();
+  const injectedExternal = new ByCallID<Pending>();
+  const placed: Pending[] = [];
+  const rest: RequestMessage[] = [];
+  let assistant: AssistantBatch | undefined;
+
+  const match = (result: ToolResultPart, injected: ByCallID<Pending>): Pending | undefined => {
+    const origin = origins.get(result);
+    switch (origin?.type) {
+      case ContentKind.ToolResult: {
+        const owner = source.owners.get(origin);
+        return owner === undefined ? undefined : backed.get(owner);
+      }
+      // Completing a backed call without a native answer produces a result from the call part.
+      case ContentKind.ToolCall:
+        return backed.get(origin);
+      case undefined:
+        return injected.take(result.id);
+      default:
+        return assertNever(origin);
+    }
+  };
+
+  for (const native of turn) {
+    switch (native.role) {
+      case MessageRole.Assistant: {
+        const content = native.content.filter((part) => {
+          if (part.type === ContentKind.ToolCall && part.providerExecuted !== true) {
+            const origin = origins.get(part);
+            const original = origin?.type === ContentKind.ToolCall ? origin : undefined;
+            const entry: Pending = { call: part, original };
+            pending.push(entry);
+            if (original !== undefined) backed.set(original, entry);
+            else {
+              injectedInline.add(part.id, entry);
+              injectedExternal.add(part.id, entry);
+            }
+          }
+          if (part.type !== ContentKind.ToolResult || part.providerExecuted === true) return true;
+          const entry = match(part, injectedInline);
+          if (entry !== undefined && entry.inline === undefined) entry.inline = part;
+          return false;
+        });
+        assistant = { native, content };
+        break;
+      }
+      case MessageRole.Tool:
+        for (const part of native.content) {
+          const entry = match(part, injectedExternal);
+          if (entry === undefined || entry.external !== undefined) continue;
+          entry.external = { native, part };
+          placed.push(entry);
+        }
+        break;
+      case MessageRole.User:
+      case MessageRole.System:
+        rest.push(native);
+        break;
+      default:
+        assertNever(native);
+    }
+  }
+
+  // Keep the existing placements for independent IDs. Within each ID, a recovered result must
+  // precede the next call's retained result, even if the hook dropped the earlier tool message.
+  const ordered = new ByCallID<Pending>();
+  for (const entry of pending) {
+    ordered.add(entry.call.id, entry);
+    if (entry.external === undefined) placed.push(entry);
+  }
+  const batches: ResultBatch[] = [];
+  for (const { call } of placed) {
+    const entry = ordered.take(call.id);
+    if (entry === undefined) continue;
+    const { external, inline, original } = entry;
+    const answer = original === undefined ? undefined : source.answers.get(original);
+    const part =
+      external?.part ??
+      inline ??
+      (answer === undefined ? undefined : (edits.get(answer) ?? answer));
+    const result: ToolResultPart = part ?? {
+      ...answering(entry.call),
+      result: { type: ToolResultKind.Error, value: "Tool result missing" },
+    };
+    const last = batches.at(-1);
+    if (external !== undefined && last?.native === external.native) last.content.push(result);
+    else batches.push({ native: external?.native, content: [result] });
+  }
+  return { assistant, batches, rest };
+}
