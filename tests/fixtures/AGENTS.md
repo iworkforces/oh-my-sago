@@ -22,6 +22,11 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   The [queue scenario](omsago-queue-scenario.ts) pairs the same server wrapper with
   [queue-provider-plugin](queue-provider-plugin/) to check that a queued task wakes its idle
   parent and updates native Todo before it finishes.
+- [Runtime skills](../skill-mcp.test.ts) run the [skill MCP scenario](skill-mcp-scenario.ts)
+  against a fixture-owned MCP server. The configured skill and a base skill must reach it;
+  an unlisted Markdown sibling must not.
+- [Formatter coverage](../formatter.test.ts) uses the [edit scenario](formatter-scenario.ts)
+  to distinguish a native formatter run from a no-op and an OmO hashline edit.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)
   directly with JSON on stdin. It does not use the CLI harness.
 
@@ -55,8 +60,10 @@ missing child install cannot fall back to an ancestor and reports each validated
 The packed server/API/TUI and mention fixtures run on every candidate. Only 2.4.1 is qualified
 for private normalized-image identity; other hosts must preserve legacy ID/MIME only when the
 stored bytes match. The cancellation probe checks caller abandonment before and during native
-work. It verifies the known ignored native signals on 2.4.1 and requires other candidates to
-interrupt the native calls themselves before treating their signal support as qualified.
+work. It checks that aborting during a prerequisite prevents the following permission write or
+prompt, without rolling back a permission write that already completed. It verifies the known
+ignored native signals on 2.4.1 and requires other candidates to interrupt the native calls
+themselves before treating their signal support as qualified.
 
 ## Upstream OmO canary
 
@@ -73,6 +80,14 @@ and rejects a resolution outside that exact install. The CLI receipt comes from 
 child that checks delegation and background child completion with the real OmO factory and
 scripted provider. Config parity runs against the same candidate. Neither workflow changes the
 ordinary pinned test suite or triggers a release.
+
+## Joint upstream canary
+
+The [joint compatibility workflow](../../.github/workflows/joint-compat.yml) exercises
+queued delegation and managed planning with both candidate packages. Its weekly run skips
+installation when both npm stable tags match the pins. To rerun a known pair, use
+`bash scripts/joint-compat.sh exact 2.4.1 5.1.83`. Each scenario reports the actual CLI
+executable and the OmO entry resolved from the plugin source inside that CLI.
 
 ## Timeouts and cleanup
 

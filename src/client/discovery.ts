@@ -1,9 +1,21 @@
+import { stat } from "node:fs/promises";
+import { extname, isAbsolute } from "node:path";
 import type { Plugin } from "@opencode/plugin";
-import type { AgentInfo, ModelInfo } from "@opencode/client";
+import type { AgentInfo, ModelInfo, SkillInfo } from "@opencode/client";
 import type { Agent, Config, Project, ProviderListResponse } from "@opencode-ai/sdk";
+import type { AppSkillsResponse } from "@opencode-ai/sdk/v2";
 import { ModelCapabilityFormat, NativeAction, PermissionEffect } from "../enums.js";
 import { unsupported } from "./errors.js";
 import { LegacyMethod, LegacyPath, LegacyQuery } from "./http.js";
+
+export function legacySkill(skill: SkillInfo): Required<AppSkillsResponse[number]> {
+  return {
+    name: skill.name,
+    description: skill.description ?? "",
+    location: skill.path,
+    content: skill.content,
+  };
+}
 
 export function currentProject(context: Plugin.Context): Project {
   return {
@@ -89,7 +101,11 @@ function providerModel(model: ModelInfo) {
   };
 }
 
-export async function discoveryRoute(context: Plugin.Context, request: Request): Promise<Response> {
+export async function discoveryRoute(
+  context: Plugin.Context,
+  request: Request,
+  started = false,
+): Promise<Response> {
   const url = new URL(request.url);
   const location = {
     directory: url.searchParams.get(LegacyQuery.Directory) ?? context.location.directory,
@@ -102,14 +118,7 @@ export async function discoveryRoute(context: Plugin.Context, request: Request):
     case LegacyPath.Agent:
       return Response.json((await context.agent.list({ location }, options)).data.map(legacyAgent));
     case LegacyPath.Skill:
-      return Response.json(
-        (await context.skill.list({ location }, options)).data.map((skill) => ({
-          name: skill.name,
-          description: skill.description ?? "",
-          location: skill.path,
-          content: skill.content,
-        })),
-      );
+      return Response.json((await context.skill.list({ location }, options)).data.map(legacySkill));
     case LegacyPath.Config: {
       const selected = (await context.model.default({ location }, options)).data;
       const agents = (await context.agent.list({ location }, options)).data;
@@ -129,42 +138,54 @@ export async function discoveryRoute(context: Plugin.Context, request: Request):
         ),
         ...(selected === null ? {} : { model: `${selected.providerID}/${selected.id}` }),
       };
-      return Response.json(config);
+      // Setup's config hook must not consume a partial inventory. The public list is local
+      // to this plugin context even when a legacy caller requests a different directory.
+      if (!started || location.directory !== context.location.directory)
+        return Response.json(config);
+      const skills = (await context.skill.list({ location }, options)).data;
+      const candidates = new Set(
+        skills
+          .map(({ path }) => path)
+          .filter((path) => isAbsolute(path) && extname(path).toLowerCase() === ".md"),
+      );
+      // OmO accepts individual Markdown files, but treats a directory (even foo.md) as a scan root.
+      const paths = (
+        await Promise.all(
+          Array.from(candidates, async (path) =>
+            (await stat(path).catch(() => undefined))?.isFile() === true ? [path] : [],
+          ),
+        )
+      ).flat();
+      return Response.json(paths.length === 0 ? config : { ...config, skills: { paths } });
     }
     case LegacyPath.Provider: {
       const providers = (await context.provider.list({ location }, options)).data;
       const models = (await context.model.list({ location }, options)).data;
       const selected = (await context.model.default({ location }, options)).data;
-      const result: ProviderListResponse = {
-        all: providers.map((provider) => ({
+      const modelsByProvider = Map.groupBy(models, (model) => model.providerID);
+      const connected: ProviderListResponse["connected"] = [];
+      const defaults: [string, string][] = [];
+      const all = providers.map((provider) => {
+        const providerModels = modelsByProvider.get(provider.id) ?? [];
+        const fallback = providerModels.find((model) => model.enabled);
+        if (provider.activation !== "disabled" && fallback !== undefined)
+          connected.push(provider.id);
+        const defaultID = selected?.providerID === provider.id ? selected.id : fallback?.id;
+        if (defaultID !== undefined) defaults.push([provider.id, defaultID]);
+        return {
           id: provider.id,
           name: provider.name,
           env: [],
           npm: provider.package,
           models: Object.fromEntries(
-            models
-              .filter((model) => model.providerID === provider.id)
-              .map((model) => [model.id, providerModel(model)]),
+            providerModels.map((model) => [model.id, providerModel(model)]),
           ),
-        })),
-        connected: providers
-          .filter(
-            (provider) =>
-              provider.activation !== "disabled" &&
-              models.some((model) => model.providerID === provider.id && model.enabled),
-          )
-          .map((provider) => provider.id),
-        default: Object.fromEntries(
-          providers.flatMap((provider) => {
-            const model =
-              selected?.providerID === provider.id
-                ? selected
-                : models.find(
-                    (candidate) => candidate.providerID === provider.id && candidate.enabled,
-                  );
-            return model === undefined ? [] : [[provider.id, model.id]];
-          }),
-        ),
+        };
+      });
+      const result: ProviderListResponse = {
+        all,
+        connected,
+        default: Object.fromEntries(defaults),
       };
       return Response.json(result);
     }

@@ -203,6 +203,9 @@ Two separate compatibility checks vary one dependency at a time: the
 [host check](.github/workflows/host-compat.yml) runs a candidate OpenCode CLI
 with the locked plugin dependencies; the [OmO check](.github/workflows/omo-compat.yml)
 runs a candidate OmO against the pinned CLI and checks real delegation and completion.
+The [joint check](.github/workflows/joint-compat.yml) runs queued delegation and
+managed planning with the two published stable versions when either moves. To
+reproduce an exact pair locally, run `bash scripts/joint-compat.sh exact 2.4.1 5.1.83`.
 
 ## Compatibility boundaries
 
@@ -220,12 +223,12 @@ omsago did not observe the write. The bridge checkpoints the list when it
 observes compaction. If a compaction hides the write and the bridge has no
 matching checkpoint, the lookup fails instead of reporting an empty list.
 
-OmO's configuration hook runs against a view that omsago builds from the native
-v2 runtime, not against your merged `opencode.json`. That view carries only
-agents, the selected model, and commands, so OmO never sees `mcp`,
-`permission`, `default_agent`, `formatter`, or `skills`. [OpenCode](https://github.com/anomalyco/opencode) still
-applies those fields natively, after OmO's, so your own settings take
-precedence:
+OmO's configuration hook receives agents, the selected model, and commands
+from the native runtime, not your merged `opencode.json`. After startup,
+`skill_mcp` can load a skill from its resolved local Markdown file. The bridge
+passes individual files, not parent directories or remote source URLs.
+OpenCode still applies your MCP, permission, default-agent, and formatter
+settings natively:
 
 - Your `default_agent` stays the default when it names a primary agent. OmO
   turns `build` and `plan` into hidden subagents, so naming either one leaves
@@ -236,10 +239,12 @@ precedence:
 - An MCP server you define keeps your definition when OmO's configuration has
   one with the same name. omsago logs a warning and does not use OmO's.
 
-OmO itself still does not see these fields. It does not use your formatters for
-its own edits, and does not read the skill sources you declare in
-configuration. Put the equivalent setting in OmO's own configuration when you
-want OmO itself to follow it.
+File edits use OpenCode's native `edit` tool and its configured formatter.
+If you enable OmO's `hashline_edit`, omsago warns and keeps the native editor:
+OpenCode 2.4.1 cannot supply the authorized file target that the replacement
+would need. Use the native `path`, `oldString`, and `newString` arguments;
+hashline operations are not supported. Formatter commands, environment values,
+and `file_edited` hooks are not copied into the legacy client.
 
 OmO's toasts carry no session, so omsago names the session whose OmO hook
 requested one, and the TUI shows a toast that names a session only while that
@@ -257,6 +262,12 @@ background-task toasts. When one [OpenCode](https://github.com/anomalyco/opencod
 directories at once, those features can use the client of the directory that
 started last. omsago cannot scope that state without changing OmO.
 
+Cancelling an SDK request and interrupting a session are different operations.
+An already-aborted SDK request does not start the route. Aborting a request
+in flight stops the caller waiting, but OpenCode 2.4.1 can still finish work
+it already accepted. If a prompt changes session permissions before an abort,
+that change stays in place; the bridge does not send the subsequent prompt.
+Use `session.abort` to request a session interruption.
 An interrupted turn reaches OmO as a `session.error` with an abort, not as a
 separate stop event. Live permission requests reach OmO's notification hook;
 the notification does not answer the request or change the native decision.
@@ -280,14 +291,17 @@ Legacy prompt `tools` maps are appended to the native session's permission
 list. Later maps do not remove omitted rules. [OpenCode](https://github.com/anomalyco/opencode) exposes one list and
 does not distinguish rules added by the bridge from native rules.
 
-OpenCode supplies the Effect and plugin runtimes when loading the plugin; do
-not bundle a second Effect runtime. The npm package requires Effect 4.1.5. A
-strict npm consumer pinned to OpenCode 2.4.1's Effect 4.1.0 cannot install it,
-even though the plugin loads in that CLI. The optional renderer peers for
-`omsago/tui` are `@opentui/core` and `@opentui/solid` 0.9.9 and `solid-js`
-1.9.20. Server-only consumers need not supply them. The [packed consumer
-check](.github/workflows/consumer-compat.yml) tests the declared pins; its
-manual host profile can be used to reproduce the strict-install boundary.
+OpenCode supplies the Effect and plugin runtimes; do not bundle a second
+Effect. The [packed consumer check](.github/workflows/consumer-compat.yml)
+uses strict npm peer resolution with two profiles:
+
+| Profile        | Effect | `@opentui/core` and `@opentui/solid` | `solid-js` |
+| -------------- | ------ | ------------------------------------ | ---------- |
+| OpenCode 2.4.1 | 4.1.0  | 0.9.4                                | 1.9.17     |
+| Development    | 4.1.5  | 0.9.9                                | 1.9.20     |
+
+Server-only consumers need Effect, not the renderer peers. For `omsago/tui`,
+use all three renderer peers from the same profile as the host.
 
 ## Development
 

@@ -56,6 +56,7 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
         context.session.context({ sessionID }, options),
         context.session.get({ sessionID }, options),
       ]);
+      options.signal.throwIfAborted();
       for (const { notice, id } of earlier) {
         const index = records.findIndex((record) => record.id === id);
         if (index < 0) waiting ??= id;
@@ -104,6 +105,7 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
         options,
       );
       await applySwitch(context, sessionID, switching, options);
+      options.signal.throwIfAborted();
       const controller = new AbortController();
       const signal = AbortSignal.any([request.signal, controller.signal]);
       const subscription = context.event.subscribe({
@@ -179,8 +181,10 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
       options,
     );
     await applySwitch(context, sessionID, switching, options);
+    options.signal.throwIfAborted();
     if (input.tools !== undefined) {
       const session = await context.session.get({ sessionID }, options);
+      options.signal.throwIfAborted();
       await context.session.update(
         {
           sessionID,
@@ -195,6 +199,7 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
         },
         options,
       );
+      options.signal.throwIfAborted();
     }
     const { text, files, agents, annotatedParts, annotations } = promptParts(
       input.parts,

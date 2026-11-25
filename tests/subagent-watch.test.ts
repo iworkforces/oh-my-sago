@@ -1,13 +1,107 @@
 import assert from "node:assert/strict";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { SubagentWatch } from "../src/client/subagent-watch.js";
+import { SubagentProjection } from "../src/client/subagents.js";
 import type { Subagent } from "../src/subagents.js";
+import { EventSource, eventSession } from "./fixtures/client-plugin/event-source.js";
+
+test("deep watched scopes ignore an unchanged row but publish a changed leaf and a moved inactive subtree", async () => {
+  const source = new EventSource();
+  const scopes = Array.from({ length: 32 }, (_, index) => String(index));
+  let descendantReads = 0;
+  let unrelatedReads = 0;
+  for (const [index, id] of scopes.entries()) {
+    const session = eventSession(id);
+    const parentID = scopes[index - 1];
+    source.sessions.push({
+      ...session,
+      ...(parentID === undefined ? {} : { parentID }),
+      get time() {
+        descendantReads++;
+        return session.time;
+      },
+    });
+  }
+  const leaf = {
+    ...eventSession("leaf"),
+    parentID: "31",
+    title: "working",
+    time: { created: 2, updated: 2, busy: 3 },
+  };
+  source.sessions.push(leaf, eventSession("other"));
+  for (let index = 0; index < 256; index++)
+    source.sessions.push({
+      ...eventSession(`unrelated-${index}`),
+      get parentID() {
+        unrelatedReads++;
+        return "other";
+      },
+    });
+  await source.run(async (events) => {
+    const signal = AbortSignal.timeout(5_000);
+    const watch = (sessionID: string) => events.watchSubagents({ sessionID }, signal);
+    const initial = await Promise.all(scopes.map(watch));
+    const row: Subagent = { id: leaf.id, status: "running", title: leaf.title };
+    for (const snapshot of initial) expect(snapshot.rows).toEqual([row]);
+    await watch("other");
+    let seq = 0;
+    const refresh = async (sessionID: string) => {
+      const mark = source.log.mark();
+      const id = String(++seq);
+      await source.send({
+        type: "session.metadata.updated",
+        id,
+        created: seq,
+        durable: { aggregateID: sessionID, seq, version: 1 },
+        data: { sessionID, metadata: { revision: id } },
+      });
+      // A permission wait is delivered only after the preceding watch batch commits.
+      await source.send({
+        type: "permission.asked",
+        id,
+        created: seq,
+        data: { sessionID: "other", id, action: "read", resources: [] },
+      });
+      await source.log.until((event) => event.type === "permission.asked", "publication", mark);
+    };
+
+    descendantReads = 0;
+    unrelatedReads = 0;
+    {
+      using projections = spyOn(SubagentProjection.prototype, "rows");
+      await refresh(leaf.id);
+      expect(projections).not.toHaveBeenCalled();
+    }
+    expect({ descendantReads, unrelatedReads }).toEqual({ descendantReads: 0, unrelatedReads: 0 });
+    expect(await Promise.all(scopes.map(watch))).toEqual(initial);
+
+    leaf.title = "renamed";
+    await refresh(leaf.id);
+    const renamed = { ...row, title: leaf.title };
+    // Leave the root unread across both publications: equal final rows must not reuse its cursor.
+    for (const snapshot of await Promise.all(scopes.slice(1).map(watch)))
+      expect(snapshot.rows).toEqual([renamed]);
+    leaf.title = row.title;
+    await refresh(leaf.id);
+    const restored = await watch("0");
+    expect(restored.rows).toEqual([row]);
+    expect(restored.cursor).not.toBe(initial[0]?.cursor);
+
+    const middle = 16;
+    const moved = await watch(String(middle));
+    source.sessions[middle] = { ...eventSession(String(middle)), parentID: "other" };
+    await refresh(String(middle));
+    expect((await watch("0")).rows).toEqual([]);
+    expect((await watch("other")).rows).toEqual([row]);
+    expect(await watch(String(middle))).toEqual(moved);
+  });
+});
 
 test("absent watch cursors wait for creation without retaining a projection for each unknown ID", async () => {
   const ids = new Set<string>();
   const visited: string[] = [];
   const watches = new SubagentWatch(
-    () => (id) => {
+    (id) => {
       visited.push(id);
       return [];
     },
@@ -45,7 +139,7 @@ test("full refresh after 1,000 navigations visits only the most recently used id
   const visited: string[] = [];
   let rows: Subagent[] = [];
   const watches = new SubagentWatch(
-    () => (id) => {
+    (id) => {
       visited.push(id);
       return rows;
     },
@@ -88,7 +182,7 @@ test("live scopes have their own capacity and become bounded when their waits re
   let rows: Subagent[] = [];
   let projections = 0;
   const watches = new SubagentWatch(
-    () => () => {
+    () => {
       projections++;
       return rows;
     },
@@ -120,7 +214,7 @@ test("deletion answers both readers without dropping a new waiter for the same I
   const { signal } = new AbortController();
   let present = false;
   const watches = new SubagentWatch(
-    () => () => [],
+    () => [],
     () => present,
   );
   const absent = await watches.read({ sessionID }, signal);

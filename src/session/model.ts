@@ -93,9 +93,12 @@ export async function applySwitch(
   resolved: ResolvedSwitch,
   options?: Options,
 ): Promise<void> {
-  if (resolved.agent !== undefined)
+  if (resolved.agent !== undefined) {
+    options?.signal.throwIfAborted();
     await context.session.switchAgent({ sessionID, agent: resolved.agent }, options);
+  }
   if (resolved.model === undefined) return;
+  options?.signal.throwIfAborted();
   try {
     await context.session.switchModel({ sessionID, model: resolved.model }, options);
   } catch (cause) {
