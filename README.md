@@ -228,8 +228,8 @@ from the native runtime, not your merged `opencode.json`. After startup,
 `skill_mcp` can load a skill from its resolved local Markdown file. The bridge
 passes individual files, not parent directories or remote source URLs. OmO's
 `skill` tool and `load_skills` also load OpenCode's own skills that have no
-file, such as `OpenCode`; OmO reports the working directory as their base
-directory.
+file, such as `OpenCode`; the `skill` tool reports OpenCode's `skill://<id>` as
+their base directory.
 OpenCode still applies your MCP, permission, default-agent, and formatter
 settings natively:
 
@@ -239,6 +239,17 @@ settings natively:
 - Your permission rules come after OmO's per-agent rules, so a deny of yours,
   for example for `webfetch` or an `external_directory` path, overrides
   OmO's allow.
+- Your `skill` rules name OpenCode's skills by ID, also when OmO's `skill` tool
+  loads them by name. OmO's own skills are checked by name, and one named like
+  an OpenCode skill's ID as `omo:<name>`: OmO's `browser` is checked as
+  `omo:browser`, so OpenCode's rule for its in-app browser skill does not block
+  it. An OmO skill with exactly the name of an OpenCode skill is checked as that
+  skill's ID. `task`'s `load_skills` injects skills without these checks.
+- A call through `skill_mcp` is checked as action `skill_mcp` on
+  `<server>_<tool>` (or the resource or prompt it reads), spelled as OpenCode
+  spells MCP tool actions. A rule such as
+  `{ "action": "skill_mcp", "resource": "sqlite_*", "effect": "deny" }` stops
+  the calls to one skill's server.
 - An MCP server you define keeps your definition when OmO's configuration has
   one with the same name. omsago logs a warning and does not use OmO's.
 - OmO's `explore` replaces OpenCode's read-only explore agent but can still
@@ -246,8 +257,7 @@ settings natively:
   later. It still cannot edit or delegate, and it keeps OmO's selection of LSP
   tools and its `grep_app` denial. A server named after the tools of
   OpenCode or a plugin, such as `automation` or `session`, stays unavailable
-  to it. The MCP servers a skill declares run through `skill_mcp` outside
-  OpenCode's permission checks.
+  to it.
 
 File edits use OpenCode's native `edit` tool and its configured formatter.
 If you enable OmO's `hashline_edit`, omsago warns and keeps the native editor:
