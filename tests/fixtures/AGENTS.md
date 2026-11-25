@@ -24,7 +24,15 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   parent and updates native Todo before it finishes.
 - [Runtime skills](../skill-mcp.test.ts) run the [skill MCP scenario](skill-mcp-scenario.ts)
   against a fixture-owned MCP server. The configured skill and a base skill must reach it;
-  an unlisted Markdown sibling must not.
+  an unlisted Markdown sibling must not, and a user rule must refuse another skill's server.
+  OmO's `git-master` and `browser` must load from OmO's package despite OpenCode's own
+  `browser` rule, and a rule for `report` must refuse the `Report` skill. A delegated
+  explore subagent must load the host's file-less `OpenCode` skill, with base
+  `skill://opencode`, and OmO's `browser` through the `skill` tool, get `OpenCode`, OmO's
+  `git-master`, and a fixture skill through `load_skills`, reach the server through
+  `skill_mcp` and as a host MCP in Code Mode, and stay denied `edit`, `lsp_rename`, OmO's
+  `session_list`, and OpenCode's `automation_create`, whose prefixes two more servers share,
+  also after a location reload.
 - [Formatter coverage](../formatter.test.ts) uses the [edit scenario](formatter-scenario.ts)
   to distinguish a native formatter run from a no-op and an OmO hashline edit.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)

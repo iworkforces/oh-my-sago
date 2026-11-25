@@ -21,6 +21,13 @@ to native OpenCode v2 registrations.
   denials, global permissions, agent tool toggles, then explicit agent permissions. Don't apply
   the global rules separately to untouched native agents. Deny invalid global rules at the
   affected action and resource instead of skipping them.
+  A legacy definition with its own prompt replaces a native agent of the same name. If a `*`
+  denial confines that agent, as for OmO's explore, insert allows for `skill`, `skill_mcp`,
+  `execute`, and each MCP server's `<server>_*` right after the denial. Skip any that a later
+  rule allows a selection of, so OmO's LSP selection stands. `watchMcpServers` in
+  [mcp.ts](mcp.ts) leaves out a server whose prefix another tool's name shares, or whose
+  namespace held tools before it connected or holds one whose input is not plain JSON Schema,
+  and reloads agents when the prefixes change, since host servers can appear after setup.
 - [permissions.ts](permissions.ts) maps legacy actions and rule shapes to native ones.
   Keep invalid agent-level rules as errors so `agents.ts` can remove the invalid agent.
 - [commands.ts](commands.ts) validates agent and model switches via [model.ts](../session/model.ts)
@@ -38,7 +45,10 @@ to native OpenCode v2 registrations.
 ## Tools and values
 
 - [tools.ts](tools.ts) prepares schemas and adapts tool hooks. Don't rewrap unchanged native
-  tools or replace a completed result when the legacy after-hook fails.
+  tools or replace a completed result when the legacy after-hook fails. Check OmO's `skill`
+  requests by OpenCode skill ID, and OmO's own skill named like one as `omo:<name>`. Check a
+  `skill_mcp` call as `skill_mcp` on `<server>_<operation>` before OmO runs it. Report
+  `skill://<id>` as the base directory of an OpenCode skill without a file.
 - [value.ts](value.ts) owns tool aliases and the `path` / `filePath` round trip for
   read, write, and edit. `degradedMetadata` warns and drops incompatible top-level keys
   while keeping compatible keys.

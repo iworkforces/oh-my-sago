@@ -2,7 +2,15 @@ import type { AgentConfig, Config } from "@opencode-ai/sdk";
 import { Agent, Model, type Plugin } from "@opencode/plugin";
 import type { Registration } from "@opencode/plugin/promise/registration";
 import { z } from "zod";
-import { AgentMode, DefaultModelVariant, PermissionEffect, permissionEffects } from "../enums.js";
+import {
+  AgentMode,
+  DefaultModelVariant,
+  LegacyTool,
+  NativeAction,
+  PermissionEffect,
+  permissionEffects,
+} from "../enums.js";
+import { watchMcpServers } from "./mcp.js";
 import { type NativePermission, nativeAction, nativePermissions } from "./permissions.js";
 import { errorMessage, jsonRecord } from "./value.js";
 import {
@@ -93,6 +101,27 @@ function toolDenials(value: Config["tools"]): NativePermission[] {
   );
 }
 
+/**
+ * Allows skills, Code Mode, and the MCP servers with action `prefixes`, except where one of the
+ * later `rules` allows a selection: OmO's explore keeps only its four LSP tools. A later denial
+ * needs no exception, since it still wins.
+ */
+function skillAndMcpAccess(
+  prefixes: Iterable<string>,
+  rules: readonly NativePermission[],
+): NativePermission[] {
+  const selected = (matches: (action: string) => boolean) =>
+    rules.some((rule) => rule.effect === PermissionEffect.Allow && matches(rule.action));
+  return [
+    ...[NativeAction.Skill, LegacyTool.SkillMcp, NativeAction.Execute].filter(
+      (action) => !selected((rule) => rule === action),
+    ),
+    ...Array.from(prefixes)
+      .filter((prefix) => !selected((rule) => rule.startsWith(prefix)))
+      .map((prefix) => `${prefix}*`),
+  ].map((action) => ({ action, resource: "*", effect: PermissionEffect.Allow }));
+}
+
 function prepareAgent(
   name: string,
   definition: AgentConfig,
@@ -125,6 +154,7 @@ function prepareAgent(
 export async function registerAgents(
   context: Plugin.Context,
   config: Config,
+  tools: readonly string[],
 ): Promise<Registration> {
   const selection = z.object({ default_agent: z.string().optional() }).safeParse(config);
   const requested = selection.success ? selection.data.default_agent : undefined;
@@ -163,6 +193,8 @@ export async function registerAgents(
   let fathosEnabled = false;
   let collaborators: FathosCollaborators | undefined;
   await using scope = new AsyncDisposableStack();
+  const servers = await watchMcpServers(context, config, tools, () => context.agent.reload());
+  scope.defer(servers.dispose);
   const agents = await context.agent.transform((editor) => {
     for (const name of removals) editor.remove(name);
     for (const { name, settings, model, permissions } of overrides) {
@@ -184,6 +216,22 @@ export async function registerAgents(
             ))
         )
           agent.model = { ...selectedModel, variant };
+        // A legacy agent with its own prompt, like OmO's explore, replaces the native agent of the
+        // same name. The native agent's allowlist would keep it from skills and MCP servers, so
+        // allow them right after that `*` denial; every later rule still applies.
+        const denial = agent.permissions.findLastIndex(
+          (rule) =>
+            rule.action === "*" && rule.resource === "*" && rule.effect === PermissionEffect.Deny,
+        );
+        if (settings.prompt !== undefined && settings.prompt !== agent.system && denial !== -1)
+          agent.permissions.splice(
+            denial + 1,
+            0,
+            ...skillAndMcpAccess(servers.prefixes(), [
+              ...agent.permissions.slice(denial + 1),
+              ...permissions,
+            ]),
+          );
         if (settings.prompt !== undefined) agent.system = settings.prompt;
         if (settings.description !== undefined) agent.description = settings.description;
         if (settings.mode !== undefined) agent.mode = settings.mode;
@@ -213,6 +261,8 @@ export async function registerAgents(
     editor.default(defaultAgent);
   });
   scope.defer(agents.dispose);
+  // Stop watching before the transform goes, so servers closing at shutdown reload nothing.
+  scope.defer(servers.dispose);
   scope.defer(
     await registerFathosHooks(context, config.agent, () => ({
       enabled: fathosEnabled,

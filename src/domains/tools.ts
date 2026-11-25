@@ -1,4 +1,6 @@
-import type { Hooks } from "@opencode-ai/plugin";
+import { isAbsolute, posix } from "node:path";
+import type { Hooks, ToolContext } from "@opencode-ai/plugin";
+import type { SkillInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
 import type { Info } from "@opencode/plugin/promise/tool";
 import { z } from "zod";
@@ -13,14 +15,23 @@ import {
   metadata,
   nativeArguments,
 } from "./value.js";
+import { mcpAction } from "./mcp.js";
 import { nativeAction } from "./permissions.js";
-import { LegacyTool, NativeTool, ToolContentKind } from "../enums.js";
+import { LegacyTool, NativeAction, NativeTool, ToolContentKind } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
 import { LegacyHook, NativeToolHook } from "../hooks.js";
 import { nativeTodoListKey } from "../native-todo.js";
 
 type ToolArgs = NonNullable<Hooks["tool"]>[string]["args"];
+type AskInput = Parameters<ToolContext["ask"]>[0];
 const titleKey = "title";
+const skillMcpCall = z.object({
+  mcp_name: z.string(),
+  tool_name: z.string().optional(),
+  resource_name: z.string().optional(),
+  prompt_name: z.string().optional(),
+});
+const loadedSkill = /^## Skill: (.*)\n\n\*\*Base directory\*\*: (.*)\n/;
 /** Sees what legacy tools and commands do in a session. */
 export interface LegacyObserver {
   /** Metadata a legacy tool publishes while it runs. */
@@ -50,6 +61,44 @@ function describedInput(args: ToolArgs) {
     }),
   );
   return z.toJSONSchema(z.object(descriptionArgs), { io: "input" });
+}
+
+async function hostSkills(context: Plugin.Context): Promise<readonly SkillInfo[]> {
+  return (await context.skill.list({ location: { directory: context.location.directory } })).data;
+}
+
+/**
+ * OpenCode's rules name a skill by its ID, while OmO asks for the name of the skill it loads. OmO's
+ * own skill named like the ID of one of OpenCode's, such as OmO's `browser`, is checked as
+ * `omo:<name>`, so rules for OpenCode's skill leave it alone.
+ */
+function skillResource(skills: readonly SkillInfo[], name: string): string {
+  const skill = skills.find((item) => item.name === name);
+  if (skill !== undefined) return skill.id;
+  return skills.some(({ id }) => id === name) ? `omo:${name}` : name;
+}
+
+/**
+ * OmO gives a skill without a file its working directory as base directory. OpenCode keeps the
+ * files of such a skill, `skill://<id>/SKILL.md`, under `skill://<id>`.
+ */
+async function withSkillBase(context: Plugin.Context, output: string): Promise<string> {
+  const loaded = loadedSkill.exec(output);
+  if (loaded === null || loaded[2] !== process.cwd()) return output;
+  const [header, name] = loaded;
+  let skills: readonly SkillInfo[];
+  try {
+    skills = await hostSkills(context);
+  } catch (error) {
+    console.warn("omsago: Keeping the base directory OmO reported for a skill", {
+      skill: name,
+      reason: errorMessage(error),
+    });
+    return output;
+  }
+  const skill = skills.find((item) => item.name === name && !isAbsolute(item.path));
+  if (skill === undefined) return output;
+  return `## Skill: ${name}\n\n**Base directory**: ${posix.dirname(skill.path)}\n${output.slice(header.length)}`;
 }
 
 export async function prepareTools(
@@ -83,7 +132,37 @@ export async function prepareTools(
         let nextProgress = 0;
         let progressFailure: { readonly order: number; readonly reason: unknown } | undefined;
         const args = schema.parse(input);
-        const result = await forSession(call.sessionID, () =>
+        const ask = async (request: AskInput) => {
+          const action = nativeAction(request.permission);
+          const skills = action === NativeAction.Skill ? await hostSkills(context) : undefined;
+          const resources = (patterns: readonly string[]) =>
+            skills === undefined ? patterns : patterns.map((item) => skillResource(skills, item));
+          await context.permission.assert({
+            sessionID: call.sessionID,
+            agent: call.agent,
+            action,
+            resources: resources(request.patterns),
+            save: resources(request.always),
+            metadata: degradedMetadata(request.metadata, `${name} permission request`),
+            source: { type: "tool", messageID: call.messageID, id: call.id },
+          });
+        };
+        if (name === LegacyTool.SkillMcp) {
+          // OmO's own MCP clients run the call, past OpenCode's checks. OmO skips an empty
+          // operation and itself rejects a call that names none or several.
+          const { mcp_name, tool_name, resource_name, prompt_name } = skillMcpCall.parse(args);
+          const resources = [tool_name, resource_name, prompt_name].flatMap((item) =>
+            item === undefined || item === "" ? [] : [mcpAction(mcp_name, item)],
+          );
+          if (resources.length > 0)
+            await ask({
+              permission: LegacyTool.SkillMcp,
+              patterns: resources,
+              always: resources,
+              metadata: args,
+            });
+        }
+        const returned = await forSession(call.sessionID, () =>
           definition.execute(args, {
             sessionID: call.sessionID,
             messageID: call.messageID,
@@ -114,19 +193,13 @@ export async function prepareTools(
                 },
               );
             },
-            async ask(request) {
-              await context.permission.assert({
-                sessionID: call.sessionID,
-                agent: call.agent,
-                action: nativeAction(request.permission),
-                resources: request.patterns,
-                save: request.always,
-                metadata: degradedMetadata(request.metadata, `${name} permission request`),
-                source: { type: "tool", messageID: call.messageID, id: call.id },
-              });
-            },
+            ask,
           }),
         );
+        const result =
+          name === LegacyTool.Skill && typeof returned === "string"
+            ? await withSkillBase(context, returned)
+            : returned;
         if (progressFailure === undefined) {
           await Promise.all(progress.keys());
         } else {

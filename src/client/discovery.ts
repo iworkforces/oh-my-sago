@@ -8,11 +8,18 @@ import { ModelCapabilityFormat, NativeAction, PermissionEffect } from "../enums.
 import { unsupported } from "./errors.js";
 import { LegacyMethod, LegacyPath, LegacyQuery } from "./http.js";
 
+/**
+ * The location OmO gives a skill it loads from inline content alone. A host skill without a file,
+ * such as OpenCode's own `skill://opencode/SKILL.md`, needs it: OmO resolves any other location
+ * against the working directory and fails to read it.
+ */
+const inlineSkillLocation = "<built-in>";
+
 export function legacySkill(skill: SkillInfo): Required<AppSkillsResponse[number]> {
   return {
     name: skill.name,
     description: skill.description ?? "",
-    location: skill.path,
+    location: isAbsolute(skill.path) ? skill.path : inlineSkillLocation,
     content: skill.content,
   };
 }

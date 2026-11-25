@@ -318,6 +318,8 @@ export const NativeAction = {
   Edit: "edit",
   Shell: "shell",
   Subagent: "subagent",
+  Skill: "skill",
+  Execute: "execute",
   GenerateImage: "generate_image",
   GenerateVideo: "generate_video",
 } as const;
@@ -402,6 +404,13 @@ export const SessionEventType: {
   CompactionFailed: "session.compaction.failed",
 } as const satisfies Record<string, Exclude<OpenCodeEvent["type"], "server.connected">>;
 export type SessionEventType = (typeof SessionEventType)[keyof typeof SessionEventType];
+
+export const McpEventType: {
+  readonly StatusChanged: "mcp.status.changed";
+} = {
+  StatusChanged: "mcp.status.changed",
+} as const satisfies Record<string, Exclude<OpenCodeEvent["type"], "server.connected">>;
+export type McpEventType = (typeof McpEventType)[keyof typeof McpEventType];
 
 export const SessionRequestKind: {
   readonly Primary: "primary";
@@ -498,6 +507,7 @@ export const LegacyTool = {
   Task: "task",
   Bash: "bash",
   Skill: "skill",
+  SkillMcp: "skill_mcp",
   LookAt: "look_at",
 } as const;
 export type LegacyTool = (typeof LegacyTool)[keyof typeof LegacyTool];

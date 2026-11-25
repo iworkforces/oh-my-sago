@@ -52,6 +52,14 @@ export function degradedMetadata(value: object | undefined, source: string): Jso
   }
 }
 
+/** Whether a tool takes plain JSON Schema as input, as every MCP server's tool does. */
+export function plainInput(value: Info["input"]): boolean {
+  return (
+    !Schema.isSchema(value) &&
+    !((typeof value === "object" || typeof value === "function") && "~standard" in value)
+  );
+}
+
 export function inputSchema(value: Info["input"]): JsonRecord {
   if (value instanceof z.ZodType) return jsonRecord.parse(z.toJSONSchema(value));
   if (Schema.isSchema(value)) {
