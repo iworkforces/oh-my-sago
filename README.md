@@ -280,14 +280,17 @@ Legacy prompt `tools` maps are appended to the native session's permission
 list. Later maps do not remove omitted rules. [OpenCode](https://github.com/anomalyco/opencode) exposes one list and
 does not distinguish rules added by the bridge from native rules.
 
-OpenCode supplies the Effect and plugin runtimes when loading the plugin; do
-not bundle a second Effect runtime. The npm package requires Effect 4.1.5. A
-strict npm consumer pinned to OpenCode 2.4.1's Effect 4.1.0 cannot install it,
-even though the plugin loads in that CLI. The optional renderer peers for
-`omsago/tui` are `@opentui/core` and `@opentui/solid` 0.9.9 and `solid-js`
-1.9.20. Server-only consumers need not supply them. The [packed consumer
-check](.github/workflows/consumer-compat.yml) tests the declared pins; its
-manual host profile can be used to reproduce the strict-install boundary.
+OpenCode supplies the Effect and plugin runtimes; do not bundle a second
+Effect. The [packed consumer check](.github/workflows/consumer-compat.yml)
+uses strict npm peer resolution with two profiles:
+
+| Profile        | Effect | `@opentui/core` and `@opentui/solid` | `solid-js` |
+| -------------- | ------ | ------------------------------------ | ---------- |
+| OpenCode 2.4.1 | 4.1.0  | 0.9.4                                | 1.9.17     |
+| Development    | 4.1.5  | 0.9.9                                | 1.9.20     |
+
+Server-only consumers need Effect, not the renderer peers. For `omsago/tui`,
+use all three renderer peers from the same profile as the host.
 
 ## Development
 
