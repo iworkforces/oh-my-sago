@@ -241,9 +241,25 @@ export function latestUserInfo(
   session: SessionInfo,
   records: readonly SessionMessageInfo[],
 ): UserMessage | undefined {
-  let latest: Extract<ProjectedMessage, { readonly kind: typeof RecordType.User }> | undefined;
-  for (const entry of projectedMessages(session, records)) {
-    if (entry.kind === RecordType.User) latest = entry;
+  let index = records.length;
+  while (index > 0) {
+    const record = records[--index];
+    if (record === undefined || !isUserRecord(record)) continue;
+
+    // Only the closest switch of each kind before this user contributes to its metadata.
+    let agent: string | undefined;
+    let model: SessionInfo["model"];
+    while (index > 0 && (agent === undefined || model === undefined)) {
+      const previous = records[--index];
+      if (previous?.type === RecordType.AgentSwitched) agent ??= previous.agent;
+      else if (previous?.type === RecordType.ModelSwitched) model ??= previous.model;
+    }
+    return userInfo(session, {
+      kind: RecordType.User,
+      record,
+      agent: agent ?? session.agent ?? "",
+      model: model ?? session.model,
+    });
   }
-  return latest === undefined ? undefined : userInfo(session, latest);
+  return undefined;
 }

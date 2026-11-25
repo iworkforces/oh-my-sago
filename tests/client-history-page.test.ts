@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
-import { legacyMessagePage, legacyMessages, parseMessageCursor } from "../src/client/messages.js";
+import {
+  latestUserInfo,
+  legacyMessagePage,
+  legacyMessages,
+  parseMessageCursor,
+} from "../src/client/messages.js";
 import { RecordType, SessionOutcome } from "../src/enums.js";
 import { historyRecords } from "./fixtures/client-plugin/history-records.js";
 
@@ -14,6 +19,106 @@ const session: SessionInfo = {
   cost: 0,
   tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
 };
+
+test("latest user metadata visits only a short tail when preceding switches are nearby", () => {
+  const { user, reply } = historyRecords();
+  let visits = 0;
+  let payloads = 0;
+  const records = Array.from(
+    { length: 2048 },
+    (_, i): SessionMessageInfo =>
+      new Proxy(
+        { ...(i % 5 === 3 ? user : reply), id: String(i) },
+        {
+          get(target, key, receiver): unknown {
+            if (key === "text" || key === "content" || key === "files") payloads++;
+            return Reflect.get(target, key, receiver);
+          },
+        },
+      ),
+  );
+  records[2041] = {
+    type: RecordType.AgentSwitched,
+    id: "agent",
+    time: { created: 2 },
+    agent: "recent-agent",
+  };
+  records[2042] = {
+    type: RecordType.ModelSwitched,
+    id: "model",
+    time: { created: 3 },
+    model: { providerID: "recent-provider", id: "recent-model" },
+  };
+  const observed = new Proxy(records, {
+    get(target, key, receiver): unknown {
+      if (typeof key === "string" && /^[0-9]+$/.test(key)) visits++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+
+  for (let i = 0; i < 5; i++) {
+    expect(latestUserInfo(session, observed)).toEqual({
+      id: "2043",
+      sessionID: "session",
+      role: "user",
+      time: { created: 11 },
+      agent: "recent-agent",
+      model: { providerID: "recent-provider", modelID: "recent-model" },
+    });
+  }
+  expect(payloads).toBe(0);
+  expect(visits).toBeLessThan(50);
+});
+
+test("latest user metadata inherits the closest preceding switches or session defaults", () => {
+  const { user, reply } = historyRecords();
+  const agent = {
+    type: RecordType.AgentSwitched,
+    id: "agent",
+    time: { created: 12 },
+    agent: "",
+  } as const;
+  const model = {
+    type: RecordType.ModelSwitched,
+    id: "model",
+    time: { created: 13 },
+    model: { providerID: "before", id: "before" },
+  } as const;
+  const later = [
+    { ...agent, id: "later-agent", agent: "later", time: { created: 1 } },
+    { ...model, id: "later-model", model: { providerID: "later", id: "later" } },
+  ];
+  for (const { prefix, expectedAgent, expectedModel } of [
+    { prefix: [...later, agent, model], expectedAgent: "", expectedModel: ["before", "before"] },
+    { prefix: [agent], expectedAgent: "", expectedModel: ["initial", "fallback"] },
+    { prefix: [model], expectedAgent: "initial", expectedModel: ["before", "before"] },
+    { prefix: [], expectedAgent: "initial", expectedModel: ["initial", "fallback"] },
+  ]) {
+    expect(latestUserInfo(session, [...prefix, user, ...later, reply])).toMatchObject({
+      agent: expectedAgent,
+      model: { providerID: expectedModel[0], modelID: expectedModel[1] },
+    });
+  }
+  expect(latestUserInfo(session, [...later, reply])).toBeUndefined();
+});
+
+test("latest user metadata skips missing rows in the native snapshot", () => {
+  const { user, reply } = historyRecords();
+  const { agent: _agent, model: _model, ...withoutDefaults } = session;
+  const records: SessionMessageInfo[] = [];
+  records[1] = user;
+  records[3] = reply;
+  records.length = 5;
+
+  expect(latestUserInfo(withoutDefaults, records)).toEqual({
+    id: "latest-user",
+    sessionID: "session",
+    role: "user",
+    time: { created: 11 },
+    agent: "",
+    model: { providerID: "", modelID: "" },
+  });
+});
 
 test("small pages skip unrelated turns when the needed parent is nearby", () => {
   const { user, reply } = historyRecords();
