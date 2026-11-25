@@ -37,38 +37,43 @@ function run(command: readonly string[], cwd: string): void {
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const workspace = z.string().min(1).parse(process.argv[2]);
 const root = dirname(workspace);
-const stage = join(root, "pack");
-await mkdir(join(stage, "scripts"), { recursive: true });
-for (const path of ["package.json", "README.md", "LICENSE", "scripts/postinstall.mjs"]) {
-  await copyFile(join(repository, path), join(stage, path));
-}
-await cp(join(repository, "skills"), join(stage, "skills"), { recursive: true });
-run([process.execPath, "run", "build", "--outDir", join(stage, "dist")], repository);
-const archive = join(stage, "omsago.tgz");
-run([process.execPath, "pm", "pack", "--ignore-scripts", "--filename", "omsago.tgz"], stage);
-
-// Install the unmodified tarball and satisfy its dependencies from the frozen test install.
 const modules = join(root, "install", "node_modules");
-const plugin = join(modules, "omsago");
-await mkdir(plugin, { recursive: true });
-run(["tar", "-xf", archive, "--strip-components", "1", "-C", plugin], root);
+const consumerPlugin = process.argv[3];
+const plugin = consumerPlugin ?? join(modules, "omsago");
+// The network canary passes its real npm install; ordinary tests stage the tarball offline.
+if (consumerPlugin === undefined) {
+  const stage = join(root, "pack");
+  await mkdir(join(stage, "scripts"), { recursive: true });
+  for (const path of ["package.json", "README.md", "LICENSE", "scripts/postinstall.mjs"]) {
+    await copyFile(join(repository, path), join(stage, path));
+  }
+  await cp(join(repository, "skills"), join(stage, "skills"), { recursive: true });
+  run([process.execPath, "run", "build", "--outDir", join(stage, "dist")], repository);
+  const archive = join(stage, "omsago.tgz");
+  run([process.execPath, "pm", "pack", "--ignore-scripts", "--filename", "omsago.tgz"], stage);
+
+  // Install the unmodified tarball and satisfy its dependencies from the frozen test install.
+  await mkdir(plugin, { recursive: true });
+  run(["tar", "-xf", archive, "--strip-components", "1", "-C", plugin], root);
+  const manifest = z
+    .object({
+      dependencies: z.record(z.string(), z.string()),
+      peerDependencies: z.record(z.string(), z.string()),
+    })
+    .parse(await Bun.file(join(plugin, "package.json")).json());
+  for (const name of Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies })) {
+    const link = join(modules, name);
+    await mkdir(dirname(link), { recursive: true });
+    await symlink(join(repository, "node_modules", name), link, "junction");
+  }
+}
+
 const installedSkills = join(await realpath(plugin), "skills");
 for (const skillId of mediaSkillIds) {
   assert.ok(
     await Bun.file(join(installedSkills, skillId, "SKILL.md")).exists(),
     `Tarball is missing skills/${skillId}/SKILL.md`,
   );
-}
-const manifest = z
-  .object({
-    dependencies: z.record(z.string(), z.string()),
-    peerDependencies: z.record(z.string(), z.string()),
-  })
-  .parse(await Bun.file(join(plugin, "package.json")).json());
-for (const name of Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies })) {
-  const link = join(modules, name);
-  await mkdir(dirname(link), { recursive: true });
-  await symlink(join(repository, "node_modules", name), link, "junction");
 }
 
 await mkdir(join(workspace, ".omo"));
