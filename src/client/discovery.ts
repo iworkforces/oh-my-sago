@@ -135,36 +135,30 @@ export async function discoveryRoute(context: Plugin.Context, request: Request):
       const providers = (await context.provider.list({ location }, options)).data;
       const models = (await context.model.list({ location }, options)).data;
       const selected = (await context.model.default({ location }, options)).data;
-      const result: ProviderListResponse = {
-        all: providers.map((provider) => ({
+      const modelsByProvider = Map.groupBy(models, (model) => model.providerID);
+      const connected: ProviderListResponse["connected"] = [];
+      const defaults: [string, string][] = [];
+      const all = providers.map((provider) => {
+        const providerModels = modelsByProvider.get(provider.id) ?? [];
+        const fallback = providerModels.find((model) => model.enabled);
+        if (provider.activation !== "disabled" && fallback !== undefined)
+          connected.push(provider.id);
+        const defaultID = selected?.providerID === provider.id ? selected.id : fallback?.id;
+        if (defaultID !== undefined) defaults.push([provider.id, defaultID]);
+        return {
           id: provider.id,
           name: provider.name,
           env: [],
           npm: provider.package,
           models: Object.fromEntries(
-            models
-              .filter((model) => model.providerID === provider.id)
-              .map((model) => [model.id, providerModel(model)]),
+            providerModels.map((model) => [model.id, providerModel(model)]),
           ),
-        })),
-        connected: providers
-          .filter(
-            (provider) =>
-              provider.activation !== "disabled" &&
-              models.some((model) => model.providerID === provider.id && model.enabled),
-          )
-          .map((provider) => provider.id),
-        default: Object.fromEntries(
-          providers.flatMap((provider) => {
-            const model =
-              selected?.providerID === provider.id
-                ? selected
-                : models.find(
-                    (candidate) => candidate.providerID === provider.id && candidate.enabled,
-                  );
-            return model === undefined ? [] : [[provider.id, model.id]];
-          }),
-        ),
+        };
+      });
+      const result: ProviderListResponse = {
+        all,
+        connected,
+        default: Object.fromEntries(defaults),
       };
       return Response.json(result);
     }
