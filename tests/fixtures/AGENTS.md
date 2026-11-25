@@ -22,6 +22,8 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   The [queue scenario](omsago-queue-scenario.ts) pairs the same server wrapper with
   [queue-provider-plugin](queue-provider-plugin/) to check that a queued task wakes its idle
   parent and updates native Todo before it finishes.
+- [Formatter coverage](../formatter.test.ts) uses the [edit scenario](formatter-scenario.ts)
+  to distinguish a native formatter run from a no-op and an OmO hashline edit.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)
   directly with JSON on stdin. It does not use the CLI harness.
 

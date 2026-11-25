@@ -3,6 +3,7 @@ import { type HookName, omoPlugin } from "oh-my-openagent";
 import { createClientBridge } from "./client/index.js";
 import { readOmoConfig } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
+import { LegacyTool } from "./enums.js";
 import { pluginID } from "./plugin-id.js";
 import { registerSessions } from "./session/index.js";
 import { subagentsRpc } from "./subagents.js";
@@ -38,7 +39,21 @@ const plugin: Plugin.Plugin = Plugin.define({
     });
     const config = await bridge.input.client.config.get({ throwOnError: true });
     config.data.command = { ...discovery.commands, ...config.data.command };
-    stack.defer(await registerDomains(context, hooks, config.data, bridge.observer));
+    const { [LegacyTool.Edit]: edit, ...tools } = hooks.tool ?? {};
+    // OmO's createHashlineEditTool uses filePath/edits and writes without host authorization.
+    const hashline = edit !== undefined && "filePath" in edit.args && "edits" in edit.args;
+    if (hashline)
+      console.warn(
+        "omsago: OmO hashline_edit is unsupported on OpenCode v2. Keeping the host's native edit tool when available; set hashline_edit to false to stop this warning.",
+      );
+    stack.defer(
+      await registerDomains(
+        context,
+        hashline ? { ...hooks, tool: tools } : hooks,
+        config.data,
+        bridge.observer,
+      ),
+    );
     stack.defer(await registerSessions(context, hooks, bridge.sessionState, bridge.observer));
     // OmO read its config as it set up, once it had moved older config files into place.
     const omo = readOmoConfig(context.location.directory, process.env);

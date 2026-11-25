@@ -236,10 +236,12 @@ precedence:
 - An MCP server you define keeps your definition when OmO's configuration has
   one with the same name. omsago logs a warning and does not use OmO's.
 
-OmO itself still does not see these fields. It does not use your formatters for
-its own edits, and does not read the skill sources you declare in
-configuration. Put the equivalent setting in OmO's own configuration when you
-want OmO itself to follow it.
+File edits use OpenCode's native `edit` tool and its configured formatter.
+If you enable OmO's `hashline_edit`, omsago warns and keeps the native editor:
+OpenCode 2.4.1 cannot supply the authorized file target that the replacement
+would need. Use the native `path`, `oldString`, and `newString` arguments;
+hashline operations are not supported. Formatter commands, environment values,
+and `file_edited` hooks are not copied into the legacy client.
 
 OmO's toasts carry no session, so omsago names the session whose OmO hook
 requested one, and the TUI shows a toast that names a session only while that
