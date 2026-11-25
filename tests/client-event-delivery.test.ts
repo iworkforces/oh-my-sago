@@ -1,0 +1,138 @@
+import { setImmediate } from "node:timers/promises";
+import { expect, test } from "bun:test";
+import type { SessionMessageAssistant, SessionTextDelta } from "@opencode/client";
+import { LegacyEventType, SessionEventType } from "../src/enums.js";
+import { EventSource, eventSession } from "./fixtures/client-plugin/event-source.js";
+import { idleOf } from "./fixtures/client-plugin/events.js";
+
+function assistant(text: string): SessionMessageAssistant {
+  return {
+    id: "assistant",
+    type: "assistant",
+    agent: "agent",
+    time: { created: 1 },
+    model: { id: "m", providerID: "p" },
+    content: [{ type: "text", text }],
+  };
+}
+
+function delta(sessionID: string, index: number): SessionTextDelta {
+  return {
+    id: String(index),
+    created: index,
+    type: SessionEventType.TextDelta,
+    data: { sessionID, assistantMessageID: "assistant", ordinal: 0, delta: "x" },
+  };
+}
+
+function finish(sessionID: string) {
+  return {
+    type: SessionEventType.ExecutionSucceeded,
+    id: "end",
+    created: 15,
+    durable: { aggregateID: sessionID, seq: 15, version: 1 },
+    data: { sessionID },
+  } as const;
+}
+
+test("distinct-tick passive fragments share reads and flush their final text before another session settles", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("stream"), eventSession("barrier"));
+  let text = "";
+  source.read = async (id) => (id === "stream" ? [assistant(text)] : []);
+  await source.run(
+    async () => {
+      for (let i = 0; i < 12; i++) {
+        text += "x";
+        await source.send(delta("stream", i));
+        await setImmediate();
+      }
+      await source.send(finish("barrier"));
+      await source.log.until(idleOf("barrier"), "cross-session barrier");
+      const updates = source.log.since(0).flatMap((event) => {
+        if (event.type === LegacyEventType.SessionIdle) return ["idle"];
+        if (
+          event.type === LegacyEventType.MessagePartUpdated &&
+          event.properties.part.type === "text"
+        )
+          return [event.properties.part.text];
+        return [];
+      });
+      expect(updates.slice(-2)).toEqual([text, "idle"]);
+      expect(source.gets.filter((id) => id === "stream")).toHaveLength(1);
+      expect(source.contexts.filter((id) => id === "stream")).toHaveLength(1);
+    },
+    { passiveMs: 60_000 },
+  );
+});
+
+test("a lone passive flushes without a barrier and stopping cancels a pending window", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("stream"));
+  source.read = async () => [assistant("one")];
+  await source.run(async (events) => {
+    await source.send(delta("stream", 0));
+    await source.log.until(
+      (event) => event.type === LegacyEventType.MessagePartUpdated,
+      "passive deadline",
+    );
+    await source.send(delta("stream", 1));
+    await events.stop();
+    expect(source.contexts).toEqual(["stream"]);
+  });
+});
+
+test("a continuously ready stream cannot starve the first passive deadline", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("stream"));
+  await source.run(async () => {
+    // No timer turns and no barrier: the producer remains ready until the first read starts.
+    const deadline = performance.now() + 1_000;
+    for (let i = 0; source.contexts.length === 0 && performance.now() < deadline; i++)
+      await source.send(delta("stream", i));
+    expect(source.contexts).toEqual(["stream"]);
+  });
+});
+
+test.each(["move", "delete", "disconnect"] as const)(
+  "a %s flushes the pending passive prefix",
+  async (barrier) => {
+    const source = new EventSource();
+    const session = eventSession("stream");
+    source.sessions.push(session);
+    source.read = async () => [assistant("last text")];
+    await source.run(
+      async () => {
+        await source.send(delta(session.id, 0));
+        const common = { id: "barrier", created: 3, data: { sessionID: session.id } };
+        const durable = { aggregateID: session.id, seq: 1 };
+        if (barrier === "disconnect") source.end();
+        else if (barrier === "move")
+          await source.send({
+            ...common,
+            type: SessionEventType.Moved,
+            durable: { ...durable, version: 1 },
+            data: { ...common.data, projectID: session.projectID, location: session.location },
+          });
+        else
+          await source.send({
+            ...common,
+            type: SessionEventType.Deleted,
+            durable: { ...durable, version: 2 },
+          });
+        const last =
+          barrier === "delete"
+            ? LegacyEventType.SessionDeleted
+            : barrier === "move"
+              ? LegacyEventType.SessionUpdated
+              : LegacyEventType.MessagePartUpdated;
+        await source.log.until((event) => event.type === last, barrier);
+        const order = source.log.since(0).map((event) => event.type);
+        const part = order.indexOf(LegacyEventType.MessagePartUpdated);
+        expect(part).toBeGreaterThanOrEqual(0);
+        expect(part).toBeLessThanOrEqual(order.indexOf(last));
+      },
+      { passiveMs: 60_000 },
+    );
+  },
+);

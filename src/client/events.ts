@@ -1,7 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Plugin, Rpc } from "@opencode/plugin";
-import type { OpenCodeEvent, SessionInfo, SessionMessageInfo } from "@opencode/client";
-import type { SelectedEvent } from "@opencode/client/promise/api";
+import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
 import type { Event, EventTodoUpdated } from "@opencode-ai/sdk";
 import type { Todo } from "@opencode-ai/sdk/v2";
 import { z } from "zod";
@@ -17,6 +16,18 @@ import {
 import { NativeSessionHook } from "../hooks.js";
 import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
 import { BridgeError, assertNever } from "./errors.js";
+import {
+  EventQueue,
+  passiveTarget,
+  retryTransitions,
+  seed,
+  settles,
+  types,
+  type CatchUpRetry,
+  type Connection,
+  type NativeEvent,
+  type Queued,
+} from "./event-queue.js";
 import { legacyError, legacyMessageEntries } from "./messages.js";
 import { QueuedStarts } from "./queued-starts.js";
 import {
@@ -42,71 +53,6 @@ import {
 import { forSession } from "./toast-session.js";
 import { checkpointTodos, currentTodoUpdate, todoCheckpointKey } from "./todos.js";
 
-const types = [
-  SessionEventType.Created,
-  SessionEventType.Deleted,
-  SessionEventType.Renamed,
-  SessionEventType.Moved,
-  SessionEventType.AgentSelected,
-  SessionEventType.ModelSelected,
-  SessionEventType.MetadataUpdated,
-  SessionEventType.Permissions,
-  SessionEventType.Archived,
-  SessionEventType.Unarchived,
-  SessionEventType.ExecutionStarted,
-  SessionEventType.ExecutionSucceeded,
-  SessionEventType.ExecutionFailed,
-  SessionEventType.ExecutionInterrupted,
-  SessionEventType.InboxDelivered,
-  SessionEventType.Synthetic,
-  SessionEventType.StepStarted,
-  SessionEventType.StepEnded,
-  SessionEventType.StepFailed,
-  SessionEventType.TextDelta,
-  SessionEventType.TextEnded,
-  SessionEventType.ReasoningDelta,
-  SessionEventType.ReasoningEnded,
-  SessionEventType.ToolCalled,
-  SessionEventType.ToolProgress,
-  SessionEventType.ToolSuccess,
-  SessionEventType.ToolFailed,
-  SessionEventType.RetryScheduled,
-  SessionEventType.CompactionStarted,
-  SessionEventType.CompactionEnded,
-  SessionEventType.CompactionFailed,
-] as const;
-
-type NativeEvent = SelectedEvent<OpenCodeEvent, (typeof types)[number]>;
-
-const settles: ReadonlySet<NativeEvent["type"]> = new Set([
-  SessionEventType.ExecutionSucceeded,
-  SessionEventType.ExecutionFailed,
-  SessionEventType.ExecutionInterrupted,
-]);
-
-/** Queued live changes take precedence over retry state read during catch-up. */
-const retryTransitions: ReadonlySet<NativeEvent["type"]> = new Set([
-  ...settles,
-  SessionEventType.ExecutionStarted,
-  SessionEventType.StepStarted,
-  SessionEventType.RetryScheduled,
-  SessionEventType.Moved,
-  SessionEventType.Deleted,
-]);
-
-/** High-frequency events whose only effect is a fresh message diff; back-to-back ones collapse. */
-function passiveTarget(event: NativeEvent): string | undefined {
-  if (
-    event.type === SessionEventType.TextDelta ||
-    event.type === SessionEventType.ReasoningDelta ||
-    event.type === SessionEventType.ToolProgress
-  )
-    return event.data.assistantMessageID;
-  return undefined;
-}
-
-const nativeQueueLimit = 256;
-
 /** The part of OpenCode's `/goal` RPC the bridge reads. */
 const goalRpc = Rpc.define({
   id: "opencode.goal",
@@ -124,32 +70,14 @@ const unavailableRpc = z.object({ type: z.literal(RpcErrorKind.Unavailable) });
 /** Delay before resubscribing after the native stream fails or ends, doubled per failed attempt. */
 const reconnectDelay = { initialMs: 100, maxMs: 5_000 } as const;
 
-/** How long `start` waits for the seed snapshot and `stop` waits for an event handler in flight. */
+/** Bounds on passive delivery, startup seeding and handler shutdown. */
 export interface EventBounds {
+  readonly passiveMs: number;
   readonly startMs: number;
   readonly stopMs: number;
 }
 
-const defaultBounds: EventBounds = { startMs: 15_000, stopMs: 5_000 };
-
-interface Connection {
-  readonly controller: AbortController;
-  /** Whether a resync has caught up on the gap before this connection; only then does backoff reset. */
-  synced: boolean;
-}
-
-/** `seed` loads the initial snapshots silently; a resync announces what a gap before `connection` hid. */
-const seed = Symbol("seed");
-type Resync = { readonly connection: Connection };
-interface CatchUpRetry {
-  readonly delay: number;
-  readonly sessionID: string;
-  readonly controller: AbortController;
-  readonly timer: ReturnType<typeof setTimeout>;
-}
-/** A held child's idle, announced before its turn ends; see `IdleHolds`. */
-type Early = { readonly early: string };
-type Queued = NativeEvent | typeof seed | Resync | Early | { readonly catchUpRetry: CatchUpRetry };
+const defaultBounds: EventBounds = { startMs: 15_000, stopMs: 5_000, passiveMs: 16 };
 
 /**
  * v1 todos carry no `id`; OmO keys them by content and priority. The legacy SDK defines no
@@ -188,7 +116,7 @@ export function clientEvents(
   state: ClientSessionState,
   bounds: Partial<EventBounds> = {},
 ): ClientEvents {
-  const { startMs, stopMs } = { ...defaultBounds, ...bounds };
+  const { startMs, stopMs, passiveMs } = { ...defaultBounds, ...bounds };
   const controller = new AbortController();
   const sessions = new Map<string, SubagentSnapshot>();
   const readSubagents = () => subagentRows({ sessions, retries, waits, holds });
@@ -356,10 +284,8 @@ export function clientEvents(
         await raceAbort(signal, context.storage.remove(todoCheckpointKey(sessionID)));
       };
 
-      const queue: Queued[] = [];
+      const queue = new EventQueue(passiveMs);
       const queuedRetryTransitions = new Map<string, NativeEvent>();
-      let wake: (() => void) | undefined;
-      let drained: (() => void) | undefined;
       let current: Connection | undefined;
       let failures = 0;
       const enqueue = (item: Queued): void => {
@@ -373,19 +299,7 @@ export function clientEvents(
           )
             cancelCatchUp(item.data.sessionID);
         }
-        const last = queue.at(-1);
-        if (
-          typeof item === "object" &&
-          "type" in item &&
-          passiveTarget(item) !== undefined &&
-          typeof last === "object" &&
-          "type" in last &&
-          passiveTarget(last) === passiveTarget(item) &&
-          last.data.sessionID === item.data.sessionID
-        )
-          queue[queue.length - 1] = item;
-        else queue.push(item);
-        wake?.();
+        queue.push(item);
       };
       const cancelCatchUps = (): void => {
         for (const sessionID of catchUpRetries.keys()) cancelCatchUp(sessionID);
@@ -394,8 +308,7 @@ export function clientEvents(
         "abort",
         () => {
           cancelCatchUps();
-          wake?.();
-          drained?.();
+          queue.stop();
         },
         { once: true },
       );
@@ -852,11 +765,9 @@ export function clientEvents(
               if (live.aborted) break;
               if (connection.synced) failures = 0;
               enqueue(next.value);
-              if (queue.length >= nativeQueueLimit) {
-                await new Promise<void>((resolve) => {
-                  drained = resolve;
-                });
-                drained = undefined;
+              const capacity = queue.waitForCapacity();
+              if (capacity !== undefined) {
+                await capacity;
                 if (live.aborted) break;
               }
             }
@@ -867,6 +778,7 @@ export function clientEvents(
             console.error("Client bridge event subscription failed; resubscribing", error);
           } finally {
             current = undefined;
+            queue.flush();
             cancelCatchUps();
             try {
               await iterator?.return?.();
@@ -888,16 +800,9 @@ export function clientEvents(
       const work = async (): Promise<void> => {
         try {
           while (!signal.aborted) {
-            if (queue.length === 0) {
-              await new Promise<void>((resolve) => {
-                wake = resolve;
-              });
-              wake = undefined;
-              continue;
-            }
+            const batch = await queue.take();
+            signal.throwIfAborted();
             const events: NativeEvent[] = [];
-            const batch = queue.splice(0);
-            drained?.();
             for (const item of batch) {
               if (item === seed) {
                 try {
