@@ -5,9 +5,9 @@ import { LegacyEventType, SessionEventType } from "../src/enums.js";
 import { EventSource, eventSession } from "./fixtures/client-plugin/event-source.js";
 import { idleOf } from "./fixtures/client-plugin/events.js";
 
-function assistant(text: string): SessionMessageAssistant {
+function assistant(text: string, id = "assistant"): SessionMessageAssistant {
   return {
-    id: "assistant",
+    id,
     type: "assistant",
     agent: "agent",
     time: { created: 1 },
@@ -16,12 +16,16 @@ function assistant(text: string): SessionMessageAssistant {
   };
 }
 
-function delta(sessionID: string, index: number): SessionTextDelta {
+function delta(
+  sessionID: string,
+  index: number,
+  assistantMessageID = "assistant",
+): SessionTextDelta {
   return {
     id: String(index),
     created: index,
     type: SessionEventType.TextDelta,
-    data: { sessionID, assistantMessageID: "assistant", ordinal: 0, delta: "x" },
+    data: { sessionID, assistantMessageID, ordinal: 0, delta: "x" },
   };
 }
 
@@ -61,6 +65,59 @@ test("distinct-tick passive fragments share reads and flush their final text bef
       expect(updates.slice(-2)).toEqual([text, "idle"]);
       expect(source.gets.filter((id) => id === "stream")).toHaveLength(1);
       expect(source.contexts.filter((id) => id === "stream")).toHaveLength(1);
+    },
+    { passiveMs: 60_000 },
+  );
+});
+
+test("interleaved passive fragments read each session once and diff every target before idle", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("left"), eventSession("right"), eventSession("barrier"));
+  const left = { first: "a", second: "b" };
+  let right = "c";
+  source.read = async (id) =>
+    id === "left"
+      ? [assistant(left.first, "first"), assistant(left.second, "second")]
+      : id === "right"
+        ? [assistant(right, "first")]
+        : [];
+  await source.run(
+    async () => {
+      for (const id of ["left", "right"]) {
+        await source.send(finish(id));
+        await source.log.until(idleOf(id), `initial ${id} idle`);
+      }
+      const mark = source.log.mark();
+      const gets = source.gets.length;
+      const contexts = source.contexts.length;
+      for (let i = 0; i < 24; i++) {
+        const id = i % 2 === 0 ? "left" : "right";
+        const target = i % 4 === 2 ? "second" : "first";
+        if (id === "left") left[target] += "x";
+        else right += "x";
+        await source.send(delta(id, i, target));
+        await setImmediate();
+      }
+      await source.send(finish("barrier"));
+      await source.log.until(idleOf("barrier"), "cross-session barrier", mark);
+
+      const readSessions = ["barrier", "left", "right"];
+      expect({
+        gets: source.gets.slice(gets).toSorted(),
+        contexts: source.contexts.slice(contexts).toSorted(),
+      }).toEqual({ gets: readSessions, contexts: readSessions });
+      const updates = source.log.since(mark).flatMap((event) => {
+        if (event.type === LegacyEventType.SessionIdle) return ["idle"];
+        if (event.type !== LegacyEventType.MessagePartUpdated) return [];
+        const { part } = event.properties;
+        return part.type === "text" ? [`${part.sessionID}/${part.messageID}: ${part.text}`] : [];
+      });
+      expect(updates.at(-1)).toBe("idle");
+      expect(updates.slice(0, -1).toSorted()).toEqual([
+        `left/first: ${left.first}`,
+        `left/second: ${left.second}`,
+        `right/first: ${right}`,
+      ]);
     },
     { passiveMs: 60_000 },
   );

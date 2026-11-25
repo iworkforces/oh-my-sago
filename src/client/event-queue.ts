@@ -99,9 +99,9 @@ export class EventQueue {
       last !== undefined &&
       passive(last) &&
       last.data.sessionID === item.data.sessionID;
-    // Drain a waiting prefix first: a later session's idle, move or delete must not overtake its diff.
+    // Passive fragments share a window across sessions, but lifecycle events must not overtake it.
     // A continuously ready iterator can keep yielding microtasks before a due timer gets a turn.
-    if (this.#timer !== undefined && (!sameSession || performance.now() >= this.#deadline))
+    if (this.#timer !== undefined && (!fragment || performance.now() >= this.#deadline))
       this.flush();
     if (
       sameSession &&
