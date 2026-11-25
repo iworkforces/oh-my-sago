@@ -199,10 +199,13 @@ export function answerTurn(
     if (entry === undefined) continue;
     const { external, inline, original } = entry;
     const answer = original === undefined ? undefined : source.answers.get(original);
+    const edit = answer === undefined ? undefined : edits.get(answer);
+    // An inline part backed by the projected answer already carries the winning edit.
     const part =
       external?.part ??
-      inline ??
-      (answer === undefined ? undefined : (edits.get(answer) ?? answer));
+      (inline !== undefined && origins.get(inline) === answer
+        ? inline
+        : (edit ?? inline ?? answer));
     const result: ToolResultPart = part ?? {
       ...answering(entry.call),
       result: { type: ToolResultKind.Error, value: "Tool result missing" },
