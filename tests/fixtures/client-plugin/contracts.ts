@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isAbsolute } from "node:path";
 import type { Plugin } from "@opencode/plugin";
 import type { SessionInfo } from "@opencode/client";
 import { z } from "zod";
@@ -49,7 +50,8 @@ export async function verifyClient(fixture: {
       (await fixture.context.skill.list()).data.map((skill) => ({
         name: skill.name,
         description: skill.description ?? "",
-        location: skill.path,
+        // OmO loads a skill without a file, like `skill://opencode/SKILL.md`, from its content.
+        location: isAbsolute(skill.path) ? skill.path : "<built-in>",
         content: skill.content,
       })),
     );
