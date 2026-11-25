@@ -281,7 +281,9 @@ not bundle a second Effect runtime. The npm package requires Effect 4.1.5. A
 strict npm consumer pinned to OpenCode 2.4.1's Effect 4.1.0 cannot install it,
 even though the plugin loads in that CLI. The optional renderer peers for
 `omsago/tui` are `@opentui/core` and `@opentui/solid` 0.9.9 and `solid-js`
-1.9.20. Server-only consumers need not supply them.
+1.9.20. Server-only consumers need not supply them. The [packed consumer
+check](.github/workflows/consumer-compat.yml) tests the declared pins; its
+manual host profile can be used to reproduce the strict-install boundary.
 
 ## Development
 
