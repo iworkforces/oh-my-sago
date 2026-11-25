@@ -332,7 +332,7 @@ export function createClientBridge(
       await raceAbort(request.signal, pause(Math.min(successorPollMs, remaining)));
     }
   };
-  // The caller stops waiting while the route runs on; only POST /session/:id/abort interrupts.
+  // The bridge does not turn caller abandonment into a session interrupt.
   const forward: Route = (request) =>
     closed ? handOff(request) : raceAbort(request.signal, route(request));
   const unregister = register(routesKey, directory, forward);

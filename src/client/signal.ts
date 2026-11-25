@@ -11,10 +11,9 @@ export function abortedBy(signal: AbortSignal, error: unknown): boolean {
 type Outcome<T> = { readonly value: T } | { readonly error: unknown };
 
 /**
- * Settles like `work` unless `signal` aborts first, then rejects with the abort reason. The native
- * `context.*` calls ignore their `signal` option, so the bridge stops waiting here instead. The
- * abandoned work keeps running, and a failure it reports later is logged instead of surfacing as an
- * unhandled rejection.
+ * Settles like `work` unless `signal` aborts first, then rejects with the abort reason. This stops
+ * waiting without interrupting native work. OpenCode 2.4.1's promise hook adapter ignores the
+ * native `signal` option. Genuine failures from abandoned work are logged, not left unhandled.
  */
 export async function raceAbort<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
   const outcome = work.then(
