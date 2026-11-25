@@ -1,4 +1,5 @@
 import type { Hooks, ToolContext } from "@opencode-ai/plugin";
+import type { SkillInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
 import type { Info } from "@opencode/plugin/promise/tool";
 import { z } from "zod";
@@ -15,7 +16,7 @@ import {
 } from "./value.js";
 import { mcpAction } from "./mcp.js";
 import { nativeAction } from "./permissions.js";
-import { LegacyTool, NativeTool, ToolContentKind } from "../enums.js";
+import { LegacyTool, NativeAction, NativeTool, ToolContentKind } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
 import { LegacyHook, NativeToolHook } from "../hooks.js";
 import { nativeTodoListKey } from "../native-todo.js";
@@ -60,6 +61,21 @@ function describedInput(args: ToolArgs) {
   return z.toJSONSchema(z.object(descriptionArgs), { io: "input" });
 }
 
+async function hostSkills(context: Plugin.Context): Promise<readonly SkillInfo[]> {
+  return (await context.skill.list({ location: { directory: context.location.directory } })).data;
+}
+
+/**
+ * OpenCode's rules name a skill by its ID, while OmO asks for the name of the skill it loads. OmO's
+ * own skill named like the ID of one of OpenCode's, such as OmO's `browser`, is checked as
+ * `omo:<name>`, so rules for OpenCode's skill leave it alone.
+ */
+function skillResource(skills: readonly SkillInfo[], name: string): string {
+  const skill = skills.find((item) => item.name === name);
+  if (skill !== undefined) return skill.id;
+  return skills.some(({ id }) => id === name) ? `omo:${name}` : name;
+}
+
 export async function prepareTools(
   context: Plugin.Context,
   hooks: Hooks,
@@ -92,12 +108,16 @@ export async function prepareTools(
         let progressFailure: { readonly order: number; readonly reason: unknown } | undefined;
         const args = schema.parse(input);
         const ask = async (request: AskInput) => {
+          const action = nativeAction(request.permission);
+          const skills = action === NativeAction.Skill ? await hostSkills(context) : undefined;
+          const resources = (patterns: readonly string[]) =>
+            skills === undefined ? patterns : patterns.map((item) => skillResource(skills, item));
           await context.permission.assert({
             sessionID: call.sessionID,
             agent: call.agent,
-            action: nativeAction(request.permission),
-            resources: request.patterns,
-            save: request.always,
+            action,
+            resources: resources(request.patterns),
+            save: resources(request.always),
             metadata: degradedMetadata(request.metadata, `${name} permission request`),
             source: { type: "tool", messageID: call.messageID, id: call.id },
           });
