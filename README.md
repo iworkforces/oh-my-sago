@@ -220,12 +220,12 @@ omsago did not observe the write. The bridge checkpoints the list when it
 observes compaction. If a compaction hides the write and the bridge has no
 matching checkpoint, the lookup fails instead of reporting an empty list.
 
-OmO's configuration hook runs against a view that omsago builds from the native
-v2 runtime, not against your merged `opencode.json`. That view carries only
-agents, the selected model, and commands, so OmO never sees `mcp`,
-`permission`, `default_agent`, `formatter`, or `skills`. [OpenCode](https://github.com/anomalyco/opencode) still
-applies those fields natively, after OmO's, so your own settings take
-precedence:
+OmO's configuration hook receives agents, the selected model, and commands
+from the native runtime, not your merged `opencode.json`. After startup,
+`skill_mcp` can load a skill from its resolved local Markdown file. The bridge
+passes individual files, not parent directories or remote source URLs.
+OpenCode still applies your MCP, permission, default-agent, and formatter
+settings natively:
 
 - Your `default_agent` stays the default when it names a primary agent. OmO
   turns `build` and `plan` into hidden subagents, so naming either one leaves

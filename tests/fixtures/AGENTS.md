@@ -22,6 +22,9 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   The [queue scenario](omsago-queue-scenario.ts) pairs the same server wrapper with
   [queue-provider-plugin](queue-provider-plugin/) to check that a queued task wakes its idle
   parent and updates native Todo before it finishes.
+- [Runtime skills](../skill-mcp.test.ts) run the [skill MCP scenario](skill-mcp-scenario.ts)
+  against a fixture-owned MCP server. The configured skill and a base skill must reach it;
+  an unlisted Markdown sibling must not.
 - [Formatter coverage](../formatter.test.ts) uses the [edit scenario](formatter-scenario.ts)
   to distinguish a native formatter run from a no-op and an OmO hashline edit.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Config } from "@opencode-ai/sdk";
+import type { SkillInfo } from "@opencode/client";
 import { Skill, type Plugin } from "@opencode/plugin";
 import type { Registration } from "@opencode/plugin/promise/registration";
 import { z } from "zod";
@@ -176,6 +177,7 @@ function skillFrom(file: SkillFile, entry: ReturnType<typeof parseMarkdown>) {
 type CommandDefinition = NonNullable<Config["command"]>[string];
 
 export interface UserDiscovery {
+  readonly skills: readonly SkillInfo[];
   readonly commands: Record<string, CommandDefinition>;
   readonly dispose: Registration["dispose"];
 }
@@ -204,7 +206,10 @@ export async function registerUserDiscovery(context: Plugin.Context): Promise<Us
   }
   const bundledSkillRoot = fileURLToPath(new URL("../skills/", import.meta.url));
   const bundledFiles = await Array.fromAsync(skillFiles(bundledSkillRoot));
-  const knownPaths = new Set<string>((await context.skill.list()).data.map(({ path }) => path));
+  const inventory = (
+    await context.skill.list({ location: { directory: context.location.directory } })
+  ).data;
+  const knownPaths = new Set<string>(inventory.map(({ path }) => path));
   const loaded = new Map<SkillFile, Skill.Info | SkillIdentity | undefined>();
   for (const file of [...homeFiles, ...bundledFiles]) {
     const entry = await markdown(file, knownPaths.has(file.canonical));
@@ -257,6 +262,7 @@ export async function registerUserDiscovery(context: Plugin.Context): Promise<Us
   });
   return {
     commands: Object.fromEntries([...commands].filter(([name]) => !existing.has(name))),
+    skills: inventory,
     dispose: registration.dispose,
   };
 }

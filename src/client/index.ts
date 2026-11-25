@@ -287,6 +287,7 @@ export function createClientBridge(
   const holds = new IdleHolds(options.idleHold);
   const sessions = sessionRoutes(context, sessionState, retries, waits, holds);
   const events = clientEvents(context, retries, waits, holds, sessionState);
+  let started = false;
   let closed = false;
   const showToast = async (request: Request): Promise<Response> => {
     // Read before awaiting: the attribution ends soon after the hook that requested the toast.
@@ -308,7 +309,7 @@ export function createClientBridge(
       if (path[0] === legacySessionSegment) return await sessions(request, path);
       if (request.method === LegacyMethod.Post && url.pathname === LegacyPath.ShowToast)
         return await showToast(request);
-      return await discoveryRoute(context, request);
+      return await discoveryRoute(context, request, started);
     } catch (error) {
       // OmO caches a resolved todo error response as an empty list, but not a rejection.
       if (
@@ -445,6 +446,7 @@ export function createClientBridge(
       if (!omo.notices) holds.stop();
       if (omo.taskTtlMs !== undefined) holds.expireLaunchesAfter(omo.taskTtlMs);
       await events.start(hooks, omo.notices);
+      started = true;
     },
     stop: async () => {
       await events.stop();

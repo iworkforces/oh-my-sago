@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin";
 import { type HookName, omoPlugin } from "oh-my-openagent";
+import { legacySkill } from "./client/discovery.js";
 import { createClientBridge } from "./client/index.js";
 import { readOmoConfig } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
@@ -22,7 +23,22 @@ const plugin: Plugin.Plugin = Plugin.define({
     stack.defer(bridge.close);
     const discovery = await registerUserDiscovery(context);
     stack.defer(discovery.dispose);
-    const hooks = await omoPlugin(bridge.input, context.options);
+    // OmO eagerly refreshes its description and memoizes runtime skills if all() returns a
+    // promise during construction. Give it the host snapshot synchronously until setup ends.
+    let setupSkills: ReturnType<typeof legacySkill>[] | undefined =
+      discovery.skills.map(legacySkill);
+    const all = () =>
+      setupSkills ??
+      bridge.input.client.app.skills({}, { throwOnError: true }).then(({ data }) => data);
+    const omoInput = {
+      ...bridge.input,
+      skills: {
+        all,
+        get: async (name: string) => (await all()).find((skill) => skill.name === name),
+        dirs: () => [],
+      },
+    };
+    const hooks = await omoPlugin(omoInput, context.options);
     if (hooks.dispose !== undefined) stack.defer(hooks.dispose);
     // OmO aborts its child sessions through the legacy client while it shuts down, so events stop
     // before its dispose and the transport closes only after it.
@@ -61,6 +77,7 @@ const plugin: Plugin.Plugin = Plugin.define({
       notices: !omo.disabledHooks.has(backgroundNotificationHook),
       taskTtlMs: omo.taskTtlMs,
     });
+    setupSkills = undefined;
     const owned = stack.move();
     return () => owned.disposeAsync();
   },
