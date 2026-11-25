@@ -136,3 +136,75 @@ test.each(["move", "delete", "disconnect"] as const)(
     );
   },
 );
+
+test("reconnect prefetch stays bounded behind a slow first read; apply is ordered and queued retries win", async () => {
+  const source = new EventSource();
+  const ids = Array.from({ length: 8 }, (_, i) => String(i));
+  source.sessions.push(...ids.map((id) => eventSession(id)), eventSession("unchanged"));
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let inflight = 0;
+  let peak = 0;
+  let fail = true;
+  const saved = { attempt: 1, at: 5, error: { type: "api", message: "stale" } };
+  await source.run(async () => {
+    source.sessions.splice(
+      0,
+      8,
+      ...ids.map((id) => ({ ...eventSession(id), time: { created: 0, updated: 1, busy: 1 } })),
+    );
+    source.read = async (id) => {
+      peak = Math.max(peak, ++inflight);
+      try {
+        if (id === "0") {
+          entered.resolve();
+          await release.promise;
+        }
+        await setImmediate();
+        if (id === "2" && fail) {
+          fail = false;
+          throw new Error("fixture: missed context");
+        }
+        return [{ ...assistant(id), ...(id === "1" ? { retry: saved } : {}) }];
+      } finally {
+        inflight--;
+      }
+    };
+    source.end();
+    await entered.promise;
+    try {
+      await setImmediate();
+      expect(peak).toBe(4);
+      expect(source.contexts).toEqual(ids.slice(0, peak));
+      expect(source.log.since(0)).toEqual([]);
+      await source.send({
+        type: SessionEventType.RetryScheduled,
+        id: "retry",
+        created: 2,
+        durable: { aggregateID: "1", seq: 2, version: 1 },
+        data: { ...saved, sessionID: "1", assistantMessageID: "assistant", attempt: 2 },
+      });
+    } finally {
+      release.resolve();
+    }
+    await source.log.until(
+      (event) =>
+        event.type === LegacyEventType.MessageUpdated && event.properties.info.sessionID === "2",
+      "per-ID retry",
+    );
+    const events = source.log.since(0);
+    expect(
+      events.flatMap((event) =>
+        event.type === LegacyEventType.MessageUpdated ? [event.properties.info.sessionID] : [],
+      ),
+    ).toEqual(["0", "1", "3", "4", "5", "6", "7", "2"]);
+    expect(source.contexts).not.toContain("unchanged");
+    expect(
+      events.flatMap((event) =>
+        event.type === LegacyEventType.SessionStatus && event.properties.status.type === "retry"
+          ? [event.properties.status.attempt]
+          : [],
+      ),
+    ).toEqual([2]);
+  });
+});

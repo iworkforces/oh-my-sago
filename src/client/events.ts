@@ -16,6 +16,7 @@ import {
 import { NativeSessionHook } from "../hooks.js";
 import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
 import { BridgeError, assertNever } from "./errors.js";
+import { catchUpReads } from "./event-catch-up.js";
 import {
   EventQueue,
   passiveTarget,
@@ -555,28 +556,40 @@ export function clientEvents(
         for (const sessionID of groups.keys()) await diff(sessionID);
       };
 
-      /** Announces what changed in a session while no stream was delivering its events. */
-      const catchUp = async (session: SessionInfo, readSignal = signal): Promise<void> => {
+      const missedIdle = (session: SessionInfo): boolean =>
+        !isBusy(session) &&
+        session.time.idle !== undefined &&
+        session.time.idle !== settled.get(session.id) &&
+        !waits.has(session.id);
+      const readCatchUp = async (session: SessionInfo, readSignal = signal) => {
         readSignal.throwIfAborted();
         const known = sessions.get(session.id)?.session;
-        const busy = isBusy(session);
-        const idle = session.time.idle;
-        const finished =
-          !busy && idle !== undefined && idle !== settled.get(session.id) && !waits.has(session.id);
-        if (!busy && !queuedRetryTransitions.has(session.id)) retries.clear(session.id);
         const waitingChild = session.parentID !== undefined && waits.has(session.id);
         if (
-          !busy &&
+          !isBusy(session) &&
           !waitingChild &&
-          !finished &&
+          !missedIdle(session) &&
           JSON.stringify(known) === JSON.stringify(session)
         )
-          return;
-        const records = await raceAbort(
+          return undefined;
+        return await raceAbort(
           readSignal,
           context.session.context({ sessionID: session.id }, { signal: readSignal }),
         );
+      };
+      /** Only the ordered consumer applies state; queued live transitions may have arrived during the read. */
+      const catchUp = async (
+        session: SessionInfo,
+        records: readonly SessionMessageInfo[] | undefined,
+        readSignal = signal,
+      ): Promise<void> => {
         readSignal.throwIfAborted();
+        const busy = isBusy(session);
+        if (!busy && !queuedRetryTransitions.has(session.id)) retries.clear(session.id);
+        if (records === undefined) return;
+        const known = sessions.get(session.id)?.session;
+        const idle = session.time.idle;
+        const finished = idle !== undefined && missedIdle(session);
         const retryChanged =
           busy &&
           !queuedRetryTransitions.has(session.id) &&
@@ -659,7 +672,7 @@ export function clientEvents(
             context.session.get({ sessionID }, { signal: live }),
           );
           live.throwIfAborted();
-          if (owns(session)) await catchUp(session, live);
+          if (owns(session)) await catchUp(session, await readCatchUp(session, live), live);
           else disown(sessionID);
           cancelCatchUp(sessionID);
         } catch (error) {
@@ -725,9 +738,11 @@ export function clientEvents(
             await deleted(sessionID);
           }
         }
-        for (const session of fresh.values()) {
+        for await (const read of catchUpReads(fresh.values(), readCatchUp, signal)) {
+          const { session } = read;
           try {
-            await catchUp(session);
+            if ("error" in read) throw read.error;
+            await catchUp(session, read.records);
             cancelCatchUp(session.id);
           } catch (error) {
             if (stopped(error)) throw error;
