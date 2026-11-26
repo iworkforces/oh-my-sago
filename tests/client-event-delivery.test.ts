@@ -551,6 +551,97 @@ test("fragments after a batch the bridge cannot read wait for its next snapshot"
   }
 });
 
+test("a lone fragment flushes without a barrier and stopping cancels a pending window", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("stream"));
+  source.read = async () => [assistant("")];
+  await source.run(async () => {
+    await source.send(textStarted("stream"));
+    await source.log.until(partOf("assistant:0"), "the started text part");
+    await source.send(delta("stream", 0, "assistant", "a"));
+    await source.log.until(
+      (event) => event.type === LegacyEventType.MessagePartDelta,
+      "the fragment deadline",
+    );
+    expect(source.contexts).toEqual(["stream"]);
+  });
+  const pending = new EventSource();
+  pending.sessions.push(eventSession("stream"));
+  pending.read = async () => [assistant("")];
+  await pending.run(
+    async (events) => {
+      await pending.send(textStarted("stream"));
+      await pending.log.until(partOf("assistant:0"), "the started text part");
+      await pending.send(delta("stream", 0, "assistant", "b"));
+      await events.stop();
+      expect(deltas(pending.log.since(0))).toEqual([]);
+    },
+    { passiveMs: 60_000 },
+  );
+});
+
+test("a continuously ready stream cannot starve the first fragment deadline", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("stream"));
+  source.read = async () => [assistant("")];
+  await source.run(async () => {
+    await source.send(textStarted("stream"));
+    await source.log.until(partOf("assistant:0"), "the started text part");
+    const relayed = () => deltas(source.log.since(0)).length > 0;
+    // No timer turns and no barrier: the producer stays ready until the first fragment goes out.
+    const deadline = performance.now() + 1_000;
+    for (let i = 0; !relayed() && performance.now() < deadline; i++)
+      await source.send(delta("stream", i));
+    expect(relayed()).toBe(true);
+  });
+});
+
+test.each(["move", "delete", "disconnect"] as const)(
+  "a %s flushes the pending fragment prefix",
+  async (barrier) => {
+    const source = new EventSource();
+    const session = eventSession("stream");
+    source.sessions.push(session);
+    source.read = async () => [assistant("")];
+    await source.run(
+      async () => {
+        await source.send(textStarted(session.id));
+        await source.log.until(partOf("assistant:0"), "the started text part");
+        const mark = source.log.mark();
+        await source.send(delta(session.id, 0));
+        const common = { id: "barrier", created: 3, data: { sessionID: session.id } };
+        const stamp = { aggregateID: session.id, seq: 1 };
+        if (barrier === "disconnect") source.end();
+        else if (barrier === "move")
+          await source.send({
+            ...common,
+            type: SessionEventType.Moved,
+            durable: { ...stamp, version: 1 },
+            data: { ...common.data, projectID: session.projectID, location: session.location },
+          });
+        else
+          await source.send({
+            ...common,
+            type: SessionEventType.Deleted,
+            durable: { ...stamp, version: 2 },
+          });
+        const last =
+          barrier === "delete"
+            ? LegacyEventType.SessionDeleted
+            : barrier === "move"
+              ? LegacyEventType.SessionUpdated
+              : LegacyEventType.MessagePartDelta;
+        await source.log.until((event) => event.type === last, barrier, mark);
+        const types = source.log.since(mark).map((event) => event.type);
+        const fragment = types.indexOf(LegacyEventType.MessagePartDelta);
+        expect(fragment).toBeGreaterThanOrEqual(0);
+        expect(fragment).toBeLessThanOrEqual(types.indexOf(last));
+      },
+      { passiveMs: 60_000 },
+    );
+  },
+);
+
 test("the seed records settled history silently and baselines busy sessions", async () => {
   const source = new EventSource();
   const idle: SessionInfo = { ...eventSession("idle"), time: { created: 0, updated: 5, idle: 5 } };
