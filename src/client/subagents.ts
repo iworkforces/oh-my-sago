@@ -32,7 +32,14 @@ export function subagentSnapshot(
   );
   const resolved =
     latest?.type === RecordType.Assistant && latest.time.created >= busy ? latest.model : undefined;
-  return { session, model: resolved ?? session.model };
+  if (resolved !== undefined || session.model !== undefined || isBusy(session))
+    return { session, model: resolved ?? session.model };
+  // A move records its own idle without a step, so the execution that parked a moved session ran
+  // no model: the session keeps the one its last step ran on.
+  const lastStep = records.findLast(
+    (record, index) => index < end && record.type === RecordType.Assistant,
+  );
+  return { session, model: lastStep?.type === RecordType.Assistant ? lastStep.model : undefined };
 }
 
 type Activity = Pick<Subagent, "status" | "retry" | "work">;
