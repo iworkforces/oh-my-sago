@@ -794,7 +794,13 @@ export function clientEvents(
             // A seed retried after live delivery began must not hide what that delivery will diff.
             if (messages.has(session.id)) continue;
             if (records !== undefined) await emitMessages(session, records, false);
-            else seededUpTo.set(session.id, Math.max(session.time.updated, session.time.idle ?? 0));
+            else {
+              // A busy session's running step moves `time.updated` past its own records.
+              const cut = isBusy(session)
+                ? session.time.idle
+                : Math.max(session.time.updated, session.time.idle ?? 0);
+              if (cut !== undefined) seededUpTo.set(session.id, cut);
+            }
           }
           return;
         }

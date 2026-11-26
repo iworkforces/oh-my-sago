@@ -609,6 +609,50 @@ test("the seed records settled history silently and baselines busy sessions", as
   });
 });
 
+test("a busy session whose seed read fails still sends its running turn, but not its history", async () => {
+  const source = new EventSource();
+  source.sessions.push({
+    ...eventSession("busy"),
+    time: { created: 0, updated: 9, idle: 2, busy: 3 },
+  });
+  const old: SessionMessageAssistant = {
+    ...assistant("old", "old"),
+    time: { created: 1, completed: 2 },
+    error: { type: "api", message: "old failure" },
+  };
+  let text = "";
+  let seeding = true;
+  source.read = async () => {
+    if (seeding) {
+      seeding = false;
+      throw new Error("fixture seed read failure");
+    }
+    return [user("first", 1), old, user("asked", 3), { ...assistant(text), time: { created: 4 } }];
+  };
+  const warnings = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await source.run(async () => {
+      expect(source.contexts).toEqual(["busy"]);
+      text = "final";
+      await source.send(textEnded("busy", "final"));
+      await source.send(finish("busy"));
+      await source.log.until(idleOf("busy"), "the running turn's idle");
+      const sent = source.log.since(0).flatMap((event) => {
+        if (event.type === LegacyEventType.MessageUpdated) return [event.properties.info.id];
+        if (event.type !== LegacyEventType.MessagePartUpdated) return [];
+        const { part } = event.properties;
+        return part.type === "text" ? [`${part.id} ${part.text}`] : [];
+      });
+      expect(sent).toEqual(["asked", "asked:text asked", "assistant", "assistant:0 final"]);
+    });
+    expect(firstArguments(warnings)).toContain(
+      "Client bridge could not seed an active session's context",
+    );
+  } finally {
+    warnings.mockRestore();
+  }
+});
+
 test("seeds and resyncs list only this location and read at most four busy sessions at once", async () => {
   const source = new EventSource();
   const busy = (id: string, directory?: string): SessionInfo => ({
