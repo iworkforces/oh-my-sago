@@ -1,12 +1,14 @@
 import { setImmediate } from "node:timers/promises";
 import { expect, spyOn, test } from "bun:test";
 import type {
+  OpenCodeEvent,
   PermissionAsked,
   SessionInfo,
   SessionMessageAssistant,
   SessionMessageInfo,
   SessionMessageUser,
   SessionReasoningDelta,
+  SessionReasoningEnded,
   SessionReasoningStarted,
   SessionRenamed,
   SessionTextDelta,
@@ -53,47 +55,57 @@ function delta(
   index: number,
   assistantMessageID = "assistant",
   text = "x",
+  ordinal = 0,
 ): SessionTextDelta {
   return {
     id: String(index),
     created: index,
     type: SessionEventType.TextDelta,
-    data: { sessionID, assistantMessageID, ordinal: 0, delta: text },
+    data: { sessionID, assistantMessageID, ordinal, delta: text },
   };
 }
 
-function reasoningDelta(sessionID: string, text: string): SessionReasoningDelta {
+function reasoningDelta(sessionID: string, text: string, ordinal = 0): SessionReasoningDelta {
   return {
     ...base(),
     type: SessionEventType.ReasoningDelta,
-    data: { sessionID, assistantMessageID: "assistant", ordinal: 0, delta: text },
+    data: { sessionID, assistantMessageID: "assistant", ordinal, delta: text },
   };
 }
 
-function textStarted(sessionID: string): SessionTextStarted {
+function textStarted(sessionID: string, ordinal = 0): SessionTextStarted {
   return {
     ...base(),
     type: SessionEventType.TextStarted,
     durable: durable(sessionID),
-    data: { sessionID, assistantMessageID: "assistant", ordinal: 0 },
+    data: { sessionID, assistantMessageID: "assistant", ordinal },
   };
 }
 
-function reasoningStarted(sessionID: string): SessionReasoningStarted {
+function reasoningStarted(sessionID: string, ordinal = 0): SessionReasoningStarted {
   return {
     ...base(),
     type: SessionEventType.ReasoningStarted,
     durable: durable(sessionID),
-    data: { sessionID, assistantMessageID: "assistant", ordinal: 0 },
+    data: { sessionID, assistantMessageID: "assistant", ordinal },
   };
 }
 
-function textEnded(sessionID: string, text: string): SessionTextEnded {
+function textEnded(sessionID: string, text: string, ordinal = 0): SessionTextEnded {
   return {
     ...base(),
     type: SessionEventType.TextEnded,
     durable: durable(sessionID),
-    data: { sessionID, assistantMessageID: "assistant", ordinal: 0, text },
+    data: { sessionID, assistantMessageID: "assistant", ordinal, text },
+  };
+}
+
+function reasoningEnded(sessionID: string, text: string, ordinal = 0): SessionReasoningEnded {
+  return {
+    ...base(),
+    type: SessionEventType.ReasoningEnded,
+    durable: durable(sessionID),
+    data: { sessionID, assistantMessageID: "assistant", ordinal, text },
   };
 }
 
@@ -174,6 +186,27 @@ function firstArguments(spy: {
   readonly mock: { readonly calls: readonly unknown[][] };
 }): unknown[] {
   return spy.mock.calls.map((call) => call[0]);
+}
+
+/** Holds the worker on the `gate` session's read, so the events sent meanwhile form one batch. */
+async function batched(source: EventSource, events: readonly OpenCodeEvent[]): Promise<void> {
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const read = source.read;
+  source.read = async (id) => {
+    if (id !== "gate") return await read(id);
+    reading.resolve();
+    await release.promise;
+    return [];
+  };
+  try {
+    await source.send(renamed("gate"));
+    await reading.promise;
+    for (const event of events) await source.send(event);
+  } finally {
+    source.read = read;
+    release.resolve();
+  }
 }
 
 function reads(source: EventSource, sessionID: string) {
@@ -396,6 +429,126 @@ test("a reconnect drops fragment tracking from before the gap", async () => {
     await source.log.until(updatedOf("marker"), "a barrier after the gap", mark);
     expect(deltas(source.log.since(mark))).toEqual([]);
   });
+});
+
+test("consecutive parts of one kind in one batch get only their own fragments, never after their final value", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("stream"), eventSession("gate"));
+  source.read = async (id) =>
+    id === "stream"
+      ? [
+          assistant([
+            { type: "reasoning", text: "r0", time: { created: 2, completed: 3 } },
+            { type: "reasoning", text: "", time: { created: 3 } },
+            { type: "text", text: "AAA" },
+            { type: "text", text: "" },
+          ]),
+        ]
+      : [];
+  await source.run(async () => {
+    const mark = source.log.mark();
+    await batched(source, [
+      reasoningStarted("stream"),
+      reasoningDelta("stream", "r0"),
+      reasoningEnded("stream", "r0"),
+      reasoningStarted("stream", 1),
+      reasoningDelta("stream", "r1", 1),
+      textStarted("stream"),
+      delta("stream", 0, "assistant", "AAA"),
+      textEnded("stream", "AAA"),
+      textStarted("stream", 1),
+      delta("stream", 1, "assistant", "B", 1),
+    ]);
+    await source.send(renamed("stream"));
+    await source.log.until(updatedOf("stream"), "the barrier", mark);
+    const relayed = source.log.since(mark).flatMap((event) => {
+      if (event.type === LegacyEventType.MessagePartDelta)
+        return [`delta ${event.properties.partID} ${event.properties.delta}`];
+      if (event.type !== LegacyEventType.MessagePartUpdated) return [];
+      const { part } = event.properties;
+      return part.type === "text" || part.type === "reasoning"
+        ? [`part ${part.id} ${part.text}`]
+        : [];
+    });
+    expect(relayed).toEqual([
+      "part assistant:0 r0",
+      "part assistant:1 ",
+      "part assistant:2 AAA",
+      "part assistant:3 ",
+      "delta assistant:1 r1",
+      "delta assistant:3 B",
+    ]);
+  });
+});
+
+test("a fragment behind a snapshot that already ended its part goes nowhere", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("stream"));
+  // The read for the first start already shows that part ended and the next one open.
+  source.read = async () => [
+    assistant([
+      { type: "text", text: "AAA" },
+      { type: "text", text: "" },
+    ]),
+  ];
+  await source.run(
+    async () => {
+      await source.send(textStarted("stream"));
+      await source.log.until(partOf("assistant:1"), "the snapshot ahead of the stream");
+      const mark = source.log.mark();
+      await source.send(delta("stream", 0, "assistant", "AAA"));
+      await source.send(textEnded("stream", "AAA"));
+      await source.send(textStarted("stream", 1));
+      await source.send(delta("stream", 1, "assistant", "B", 1));
+      await source.send(renamed("stream"));
+      await source.log.until(updatedOf("stream"), "the barrier", mark);
+      expect(
+        deltas(source.log.since(mark)).map(({ partID, delta: value }) => [partID, value]),
+      ).toEqual([["assistant:1", "B"]]);
+    },
+    { passiveMs: 60_000 },
+  );
+});
+
+test("fragments after a batch the bridge cannot read wait for its next snapshot", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("stream"), eventSession("marker"));
+  let unreadable = false;
+  source.read = async (id) => {
+    if (id !== "stream") return [];
+    if (unreadable) throw new Error("fixture context failure");
+    return [assistant("")];
+  };
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await source.run(
+      async () => {
+        await source.send(textStarted("stream"));
+        await source.log.until(partOf("assistant:0"), "the started text part");
+        unreadable = true;
+        const mark = source.log.mark();
+        await source.send(renamed("stream"));
+        await source.send(delta("stream", 0, "assistant", "dropped"));
+        await source.send(renamed("marker"));
+        await source.log.until(updatedOf("marker"), "the barrier", mark);
+        expect(deltas(source.log.since(mark))).toEqual([]);
+
+        unreadable = false;
+        const recovered = source.log.mark();
+        await source.send(renamed("stream"));
+        await source.send(delta("stream", 1, "assistant", "kept"));
+        await source.send(renamed("marker"));
+        await source.log.until(updatedOf("marker"), "the barrier after recovery", recovered);
+        expect(deltas(source.log.since(recovered)).map(({ delta: value }) => value)).toEqual([
+          "kept",
+        ]);
+      },
+      { passiveMs: 60_000 },
+    );
+    expect(firstArguments(errors)).toContain("Client bridge skipped events it could not snapshot");
+  } finally {
+    errors.mockRestore();
+  }
 });
 
 test("the seed records settled history silently and baselines busy sessions", async () => {

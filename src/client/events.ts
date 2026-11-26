@@ -154,8 +154,11 @@ export function clientEvents(
   const seededUpTo = new Map<string, number>();
   /** Per session, where live fragments land: the open text and reasoning, and running tools. */
   const streams = new Map<string, Map<string, StreamedPart>>();
-  const streamKey = (type: StreamedPart["type"], messageID: string, callID?: string): string =>
-    callID === undefined ? `${type} ${messageID}` : `${type} ${messageID} ${callID}`;
+  const streamKey = (
+    type: StreamedPart["part"]["type"],
+    messageID: string,
+    callID?: string,
+  ): string => (callID === undefined ? `${type} ${messageID}` : `${type} ${messageID} ${callID}`);
   /** The latest `time.idle` per session that OmO has been told about, so a resync can spot missed turns. */
   const settled = new Map<string, number | undefined>();
   /** Idle times a resync announced; the stream's own settle event for that turn is then a duplicate. */
@@ -265,14 +268,14 @@ export function clientEvents(
         const stream = new Map<string, StreamedPart>();
         for (const message of legacyMessageEntries(session, records)) {
           const { info, parts } = message;
-          for (const part of streamedParts(message))
+          for (const open of streamedParts(message))
             stream.set(
               streamKey(
-                part.type,
-                part.messageID,
-                part.type === PartKind.Tool ? part.callID : undefined,
+                open.part.type,
+                open.part.messageID,
+                open.part.type === PartKind.Tool ? open.part.callID : undefined,
               ),
-              structuredClone(part),
+              structuredClone(open),
             );
           const old = previous?.get(info.id);
           const news = announce && (settledUpTo === undefined || info.time.created > settledUpTo);
@@ -300,7 +303,7 @@ export function clientEvents(
         const { sessionID, assistantMessageID: messageID } = event.data;
         const stream = streams.get(sessionID);
         if (event.type === SessionEventType.ToolProgress) {
-          const part = stream?.get(streamKey(PartKind.Tool, messageID, event.data.id));
+          const part = stream?.get(streamKey(PartKind.Tool, messageID, event.data.id))?.part;
           if (part?.type !== PartKind.Tool || part.state.status !== ToolStateStatus.Running) return;
           const live = { ...part.state, metadata: event.data.metadata };
           await emit(sessionID, {
@@ -312,11 +315,20 @@ export function clientEvents(
         // OmO counts a `text` field as assistant output, and a `reasoning` one as activity only.
         const field =
           event.type === SessionEventType.TextDelta ? PartKind.Text : PartKind.Reasoning;
-        const part = stream?.get(streamKey(field, messageID));
-        if (part === undefined) return;
+        // A snapshot read after this fragment may show its part ended and the next one open; the
+        // ordinals then differ, and the diff has already sent the ended part's final value.
+        const open = stream?.get(streamKey(field, messageID));
+        if (open === undefined || !("ordinal" in open) || open.ordinal !== event.data.ordinal)
+          return;
         await emit(sessionID, {
           type: LegacyEventType.MessagePartDelta,
-          properties: { sessionID, messageID, partID: part.id, field, delta: event.data.delta },
+          properties: {
+            sessionID,
+            messageID,
+            partID: open.part.id,
+            field,
+            delta: event.data.delta,
+          },
         });
       };
       const deleted = async (sessionID: string): Promise<void> => {
@@ -419,6 +431,8 @@ export function clientEvents(
                 types: group.map((event) => event.type),
                 error,
               });
+              // Parts these events opened or ended are unknown until the next snapshot.
+              streams.delete(sessionID);
               if (group.some((event) => settles.has(event.type))) retries.clear(sessionID);
               // Lifecycle events skipped here still need an authoritative catch-up.
               if (current !== undefined && group.some((event) => retryTransitions.has(event.type)))
@@ -462,12 +476,12 @@ export function clientEvents(
               await deleted(sessionID);
               continue;
             }
+            if (settles.has(event.type)) streams.delete(sessionID);
             const snapshot = snapshots.get(sessionID);
             if (snapshot === undefined) continue;
             const { session, records } = snapshot;
             if (event.type === SessionEventType.ExecutionStarted || settles.has(event.type))
               holds.running(sessionID, event.type === SessionEventType.ExecutionStarted);
-            if (settles.has(event.type)) streams.delete(sessionID);
             const settle = async (error?: LegacyEvent): Promise<void> => {
               retries.clear(sessionID);
               const early = holds.takeAnnounced(sessionID);

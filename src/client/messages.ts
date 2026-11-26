@@ -101,24 +101,34 @@ export function* legacyMessageEntries(
   for (const entry of projectedMessages(session, records)) yield messageEntry(session, entry);
 }
 
-export type StreamedPart = TextPart | ReasoningPart | ToolPart;
+/** A part live fragments extend; open text and reasoning carry the ordinal their fragments use. */
+export type StreamedPart =
+  | { readonly part: TextPart | ReasoningPart; readonly ordinal: number }
+  | { readonly part: ToolPart };
 
 /**
  * The parts of a running assistant that live stream fragments extend. The host ends text on the
  * last text entry and reasoning on the last unfinished one, so those are open while they hold no
  * text or no end time. Only a tool whose call is running reports progress.
+ *
+ * Each step numbers its text and its reasoning from 0, and their Started events append those
+ * parts in that order. A step gets a fresh record unless it retries before any output, so an open
+ * part's ordinal is its place among the record's parts of that kind.
  */
 export function* streamedParts({ info, parts }: LegacyMessage): Generator<StreamedPart, void> {
   if (info.role !== MessageRole.Assistant || info.time.completed !== undefined) return;
-  const text = parts.findLast((part) => part.type === PartKind.Text);
-  if (text?.type === PartKind.Text && text.text === "") yield text;
-  const reasoning = parts.findLast(
-    (part): part is ReasoningPart =>
-      part.type === PartKind.Reasoning && part.time.end === undefined,
+  const texts = parts.filter((part): part is TextPart => part.type === PartKind.Text);
+  const text = texts.at(-1);
+  if (text !== undefined && text.text === "") yield { part: text, ordinal: texts.length - 1 };
+  const reasonings = parts.filter(
+    (part): part is ReasoningPart => part.type === PartKind.Reasoning,
   );
-  if (reasoning !== undefined) yield reasoning;
+  const reasoning = reasonings.findLastIndex((part) => part.time.end === undefined);
+  const open = reasonings[reasoning];
+  if (open !== undefined) yield { part: open, ordinal: reasoning };
   for (const part of parts)
-    if (part.type === PartKind.Tool && part.state.status === ToolStateStatus.Running) yield part;
+    if (part.type === PartKind.Tool && part.state.status === ToolStateStatus.Running)
+      yield { part };
 }
 
 export function legacyMessages(

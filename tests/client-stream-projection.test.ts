@@ -28,16 +28,18 @@ function assistant(
 
 const streamed = (records: SessionMessageInfo[]) =>
   legacyMessages(session, records).flatMap((message) =>
-    Array.from(streamedParts(message), (part) => part.id),
+    Array.from(streamedParts(message), (open) =>
+      "ordinal" in open ? `${open.part.id} #${open.ordinal}` : open.part.id,
+    ),
   );
 
 test("a running assistant streams into its last empty text, last unfinished reasoning and running tools", () => {
   expect(
     streamed([
       assistant([
-        { type: "text", text: "failed attempt" },
-        { type: "reasoning", text: "", time: { created: 1 } },
+        { type: "text", text: "first" },
         { type: "reasoning", text: "done", time: { created: 2, completed: 3 } },
+        { type: "reasoning", text: "", time: { created: 3 } },
         {
           type: "tool",
           id: "running",
@@ -55,7 +57,7 @@ test("a running assistant streams into its last empty text, last unfinished reas
         { type: "text", text: "" },
       ]),
     ]),
-  ).toEqual(["a:5", "a:1", "a:tool:running"]);
+  ).toEqual(["a:5 #1", "a:2 #1", "a:tool:running"]);
 });
 
 test("ended text, finished assistants and user messages take no fragments", () => {
