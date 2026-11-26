@@ -958,6 +958,8 @@ export function clientEvents(
           return true;
         } catch (error) {
           if (stopped(error)) throw error;
+          // A stop that lands after the deadline fired must not leave a retry behind.
+          signal.throwIfAborted();
           console.error("Client bridge could not load sessions; retrying", error);
           loadRetry = setTimeout(
             () => {
