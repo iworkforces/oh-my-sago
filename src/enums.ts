@@ -357,8 +357,10 @@ export const SessionEventType: {
   readonly StepStarted: "session.step.started";
   readonly StepEnded: "session.step.ended";
   readonly StepFailed: "session.step.failed";
+  readonly TextStarted: "session.text.started";
   readonly TextDelta: "session.text.delta";
   readonly TextEnded: "session.text.ended";
+  readonly ReasoningStarted: "session.reasoning.started";
   readonly ReasoningDelta: "session.reasoning.delta";
   readonly ReasoningEnded: "session.reasoning.ended";
   readonly ToolCalled: "session.tool.called";
@@ -390,8 +392,10 @@ export const SessionEventType: {
   StepStarted: "session.step.started",
   StepEnded: "session.step.ended",
   StepFailed: "session.step.failed",
+  TextStarted: "session.text.started",
   TextDelta: "session.text.delta",
   TextEnded: "session.text.ended",
+  ReasoningStarted: "session.reasoning.started",
   ReasoningDelta: "session.reasoning.delta",
   ReasoningEnded: "session.reasoning.ended",
   ToolCalled: "session.tool.called",
@@ -453,8 +457,12 @@ export const LegacyFileSourceKind: {
 } as const satisfies Record<string, FilePartSource["type"]>;
 export type LegacyFileSourceKind = (typeof LegacyFileSourceKind)[keyof typeof LegacyFileSourceKind];
 
-/** Legacy event types OmO reads that no SDK `Event` union defines. */
-type OmoEventType = "session.compaction.started" | "session.compaction.failed" | "permission.asked";
+/** Legacy event types OmO reads that the v1 SDK's `Event` union does not define. */
+type OmoEventType =
+  | "session.compaction.started"
+  | "session.compaction.failed"
+  | "permission.asked"
+  | "message.part.delta";
 export const LegacyEventType: {
   readonly PermissionUpdated: "permission.updated";
   readonly PermissionAsked: "permission.asked";
@@ -469,6 +477,7 @@ export const LegacyEventType: {
   readonly SessionCompactionFailed: "session.compaction.failed";
   readonly MessageUpdated: "message.updated";
   readonly MessagePartUpdated: "message.part.updated";
+  readonly MessagePartDelta: "message.part.delta";
   readonly TodoUpdated: "todo.updated";
 } = {
   PermissionUpdated: "permission.updated",
@@ -484,6 +493,7 @@ export const LegacyEventType: {
   SessionCompactionFailed: "session.compaction.failed",
   MessageUpdated: "message.updated",
   MessagePartUpdated: "message.part.updated",
+  MessagePartDelta: "message.part.delta",
   TodoUpdated: "todo.updated",
 } as const satisfies Record<string, Event["type"] | OmoEventType>;
 export type LegacyEventType = (typeof LegacyEventType)[keyof typeof LegacyEventType];

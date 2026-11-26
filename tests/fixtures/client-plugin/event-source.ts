@@ -5,6 +5,7 @@ import type { Plugin } from "@opencode/plugin";
 import { clientEvents, type ClientEvents, type EventBounds } from "../../../src/client/events.js";
 import { BackgroundWaits, IdleHolds, SessionRetries } from "../../../src/client/sessions.js";
 import { ClientSessionState } from "../../../src/client/state.js";
+import { ErrorName } from "../../../src/enums.js";
 import { EventLog } from "./events.js";
 
 export function eventSession(id: string, directory = "/project"): SessionInfo {
@@ -21,12 +22,30 @@ export function eventSession(id: string, directory = "/project"): SessionInfo {
 /** Live only, including the native type filter. A reconnect starts a fresh, empty stream. */
 type Delivery = { readonly event: OpenCodeEvent; readonly pulled: () => void };
 
+function notFound(sessionID: string): Error {
+  return Object.assign(new Error(`fixture session ${sessionID} is gone`), {
+    name: ErrorName.SessionNotFound,
+  });
+}
+
 export class EventSource {
   readonly sessions: SessionInfo[] = [];
   readonly gets: string[] = [];
   readonly contexts: string[] = [];
+  readonly lists: (string | undefined)[] = [];
   readonly log = new EventLog();
+  subscriptions = 0;
   read: (sessionID: string) => Promise<SessionMessageInfo[]> = async () => [];
+  list: (directory: string | undefined) => Promise<SessionInfo[]> = async (directory) =>
+    this.sessions.filter(
+      (session) => directory === undefined || session.location.directory === directory,
+    );
+  lookup: (sessionID: string) => Promise<SessionInfo> = async (sessionID) => {
+    const found = this.sessions.find(({ id }) => id === sessionID);
+    if (found === undefined) throw notFound(sessionID);
+    return found;
+  };
+  remove: (key: string) => Promise<void> = async () => {};
   #stream: ReadableStreamDefaultController<Delivery> | undefined;
 
   /** Resolves when the consumer has enqueued the event and pulled again, or filtered it out. */
@@ -46,6 +65,7 @@ export class EventSource {
   async *subscribe<T extends OpenCodeEvent["type"]>(
     options?: SubscribeOptions<T>,
   ): AsyncGenerator<SelectedEvent<OpenCodeEvent, T>> {
+    this.subscriptions++;
     const stream = new ReadableStream<Delivery>({
       start: (ctrl) => {
         this.#stream = ctrl;
@@ -74,12 +94,13 @@ export class EventSource {
   ): Promise<void> {
     const session = {
       hook: async () => ({ dispose: async () => {} }),
-      list: async () => ({ data: this.sessions, cursor: {} }),
+      list: async ({ directory } = {}) => {
+        this.lists.push(directory);
+        return { data: await this.list(directory), cursor: {} };
+      },
       get: async ({ sessionID }) => {
         this.gets.push(sessionID);
-        const found = this.sessions.find(({ id }) => id === sessionID);
-        assert.ok(found, sessionID);
-        return found;
+        return await this.lookup(sessionID);
       },
       context: async ({ sessionID }) => {
         this.contexts.push(sessionID);
@@ -92,7 +113,11 @@ export class EventSource {
       event,
       location: { directory: "/project" },
       app: { version: "fixture" },
-      storage: { remove: async () => {} },
+      storage: {
+        remove: async (key: string) => {
+          await this.remove(key);
+        },
+      },
     };
     // As in the TUI fixture, supply only the host capabilities this entry point actually calls.
     await Reflect.apply(

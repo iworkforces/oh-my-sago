@@ -1,3 +1,4 @@
+import type { SessionInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
 import { SessionOperation } from "../enums.js";
 import { BridgeError, unsupported } from "./errors.js";
@@ -13,6 +14,7 @@ import {
   type BackgroundWaits,
   type IdleHolds,
   type SessionRetries,
+  SessionLookupUnavailable,
   legacySession,
   listSessions,
 } from "./sessions.js";
@@ -49,6 +51,11 @@ export function sessionRoutes(
       });
     }
   };
+  const listed = (request: Request): Promise<SessionInfo[]> =>
+    listSessions(context, {
+      directory: new URL(request.url).searchParams.get(LegacyQuery.Directory) ?? undefined,
+      signal: request.signal,
+    });
   return async (request: Request, path: readonly string[]): Promise<Response> => {
     const options = { signal: request.signal };
     const sessionID = path[1];
@@ -56,9 +63,7 @@ export function sessionRoutes(
     if (sessionID === undefined) {
       if (request.method === LegacyMethod.Get)
         return Response.json(
-          (await listSessions(context, request)).map((session) =>
-            legacySession(session, context.app.version),
-          ),
+          (await listed(request)).map((session) => legacySession(session, context.app.version)),
         );
       if (request.method === LegacyMethod.Post) {
         const input = await body(request, createBody);
@@ -88,7 +93,14 @@ export function sessionRoutes(
       }
     }
     if (sessionID === SessionOperation.Status && request.method === LegacyMethod.Get) {
-      const sessions = await listSessions(context, request);
+      let sessions: SessionInfo[];
+      try {
+        sessions = await listed(request);
+      } catch (error) {
+        if (request.signal.aborted) throw error;
+        // OmO reads a resolved error body as no statuses, and so its running tasks as gone.
+        throw new SessionLookupUnavailable(error);
+      }
       return Response.json(
         Object.fromEntries(
           sessions.map((session) => [

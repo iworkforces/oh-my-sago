@@ -15,7 +15,13 @@ import { LegacyMethod, LegacyPath, legacySessionSegment } from "./http.js";
 import { cancelledTasks, taskTitles } from "./notices.js";
 import { stoppedSince } from "./omo-files.js";
 import { body } from "./requests.js";
-import { BackgroundWaits, type IdleHoldBounds, IdleHolds, SessionRetries } from "./sessions.js";
+import {
+  BackgroundWaits,
+  type IdleHoldBounds,
+  IdleHolds,
+  SessionLookupUnavailable,
+  SessionRetries,
+} from "./sessions.js";
 import { sessionRoutes } from "./session-routes.js";
 import { raceAbort } from "./signal.js";
 import { ClientSessionState } from "./state.js";
@@ -311,10 +317,11 @@ export function createClientBridge(
         return await showToast(request);
       return await discoveryRoute(context, request, started);
     } catch (error) {
-      // OmO caches a resolved todo error response as an empty list, but not a rejection.
+      // OmO reads a resolved todo or status error response as an empty answer, but not a rejection.
       if (
         request.signal.aborted ||
         error instanceof TodoLookupUnavailable ||
+        error instanceof SessionLookupUnavailable ||
         !(error instanceof Error)
       )
         throw error;

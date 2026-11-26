@@ -19,6 +19,8 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 - Add only operations the bridge can translate in [session-routes.ts](./session-routes.ts).
   Keep accepted fields explicit in the strict body schemas in [requests.ts](./requests.ts).
   Malformed bodies return 400; unsupported operations return 501.
+- `GET /session/status` rejects when its listing fails, as the todo route does for an unknown
+  list: OmO reads a resolved error body as no statuses.
 - Keep retry, held idle, and background waits distinct in [sessions.ts](./sessions.ts).
   Retry status applies only while native execution is busy. A child held for OmO's notice
   can report idle before the native turn ends; a session waiting on its own background
@@ -29,10 +31,22 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 ## Events, prompts, and messages
 
 - In [events.ts](./events.ts), scope delivery by the session's location directory, including
-  moves. Open the live subscription before seeding or reconciling snapshots. For the current
-  busy execution, queued live retry transitions take precedence over snapshot recovery.
-  Seed snapshots silently; reconcile after stream gaps without repeating settled idles.
+  moves, and list only this location's sessions. Open the live subscription before seeding or
+  reconciling snapshots. For the current busy execution, queued live retry transitions take
+  precedence over snapshot recovery. Seed snapshots silently, reading only busy sessions, at most
+  four at once; reconcile after stream gaps without repeating settled idles.
   Preserve lifecycle order and emit message diffs before settling events.
+- A failed or slow seed doesn't fail startup. It retries from the queue, and until one succeeds a
+  resync runs as a silent seed. One session's failed read or lookup retries that session alone,
+  and a failed todo checkpoint removal is only logged; neither ends the resync or delivery.
+- The host never stores text, reasoning or tool-progress fragments, so a batch of only fragments
+  reads nothing. Relay text and reasoning as `message.part.delta` only to the part the latest
+  snapshot shows open under the fragment's own ordinal, and progress as the running tool part
+  with its metadata replaced. A snapshot can be ahead of the stream; never fall back to the last
+  open part. Keep that content out of the diff baselines, which hash durable parts only, and drop
+  fragment tracking at a resync, a settle, a deletion, a move away, or a batch it can't read.
+- A session's first diff after the seed skips records settled before the seed ran. For a busy
+  session whose seed read failed, that is its last idle, not `time.updated`.
 - In [prompts.ts](./prompts.ts), return an empty 204 for async prompts after admission
   handling. Synchronous prompts wait and return a projected assistant message tied to the
   admitted user message, not a native admission record.
