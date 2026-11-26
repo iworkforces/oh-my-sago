@@ -1,7 +1,13 @@
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
-import type { SessionMessagesResponse, UserMessage } from "@opencode-ai/sdk";
+import type {
+  ReasoningPart,
+  SessionMessagesResponse,
+  TextPart,
+  ToolPart,
+  UserMessage,
+} from "@opencode-ai/sdk";
 import { z } from "zod";
-import { RecordType, SessionOutcome } from "../enums.js";
+import { MessageRole, PartKind, RecordType, SessionOutcome, ToolStateStatus } from "../enums.js";
 import { assertNever, BridgeError } from "./errors.js";
 import {
   assistantEntry,
@@ -88,25 +94,31 @@ function* projectedMessages(
   if (pending !== undefined) yield pending;
 }
 
-/** Project a full snapshot, or just the known messages targeted by a passive event batch. */
 export function* legacyMessageEntries(
   session: SessionInfo,
   records: readonly SessionMessageInfo[],
-  ids?: ReadonlySet<string>,
 ): Generator<LegacyMessage, void> {
-  if (ids?.size === 1) {
-    const record = records.at(-1);
-    // A final native assistant has its own model and no following idle to annotate it.
-    // Its only prefix dependency is the nearest user-like record in THIS snapshot.
-    if (record?.type === RecordType.Assistant && ids.has(record.id)) {
-      const parentID = records.findLast(isUserRecord)?.id ?? "";
-      yield assistantEntry(session, { kind: RecordType.Assistant, record, parentID });
-      return;
-    }
-  }
-  for (const entry of projectedMessages(session, records)) {
-    if (ids === undefined || ids.has(entry.record.id)) yield messageEntry(session, entry);
-  }
+  for (const entry of projectedMessages(session, records)) yield messageEntry(session, entry);
+}
+
+export type StreamedPart = TextPart | ReasoningPart | ToolPart;
+
+/**
+ * The parts of a running assistant that live stream fragments extend. The host ends text on the
+ * last text entry and reasoning on the last unfinished one, so those are open while they hold no
+ * text or no end time. Only a tool whose call is running reports progress.
+ */
+export function* streamedParts({ info, parts }: LegacyMessage): Generator<StreamedPart, void> {
+  if (info.role !== MessageRole.Assistant || info.time.completed !== undefined) return;
+  const text = parts.findLast((part) => part.type === PartKind.Text);
+  if (text?.type === PartKind.Text && text.text === "") yield text;
+  const reasoning = parts.findLast(
+    (part): part is ReasoningPart =>
+      part.type === PartKind.Reasoning && part.time.end === undefined,
+  );
+  if (reasoning !== undefined) yield reasoning;
+  for (const part of parts)
+    if (part.type === PartKind.Tool && part.state.status === ToolStateStatus.Running) yield part;
 }
 
 export function legacyMessages(

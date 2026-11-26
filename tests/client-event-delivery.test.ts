@@ -1,31 +1,146 @@
 import { setImmediate } from "node:timers/promises";
-import { expect, test } from "bun:test";
-import type { PermissionAsked, SessionMessageAssistant, SessionTextDelta } from "@opencode/client";
+import { expect, spyOn, test } from "bun:test";
+import type {
+  PermissionAsked,
+  SessionInfo,
+  SessionMessageAssistant,
+  SessionMessageInfo,
+  SessionMessageUser,
+  SessionReasoningDelta,
+  SessionReasoningStarted,
+  SessionRenamed,
+  SessionTextDelta,
+  SessionTextEnded,
+  SessionTextStarted,
+  SessionToolCalled,
+  SessionToolProgress,
+  SessionToolSuccess,
+} from "@opencode/client";
+import { EventQueue, type NativeEvent } from "../src/client/event-queue.js";
+import type { LegacyEvent } from "../src/client/events.js";
 import { LegacyEventType, SessionEventType } from "../src/enums.js";
 import { EventSource, eventSession } from "./fixtures/client-plugin/event-source.js";
 import { idleOf } from "./fixtures/client-plugin/events.js";
 
-function assistant(text: string, id = "assistant"): SessionMessageAssistant {
+type Content = SessionMessageAssistant["content"][number];
+
+/** A running assistant; the seed's history boundary for an idle fixture session is 1. */
+function assistant(text: string | Content[], id = "assistant"): SessionMessageAssistant {
   return {
     id,
     type: "assistant",
     agent: "agent",
-    time: { created: 1 },
+    time: { created: 2 },
     model: { id: "m", providerID: "p" },
-    content: [{ type: "text", text }],
+    content: typeof text === "string" ? [{ type: "text", text }] : text,
   };
 }
+
+function user(id: string, created: number): SessionMessageUser {
+  return { id, type: "user", time: { created }, text: id };
+}
+
+let order = 0;
+const durable = (sessionID: string) => ({
+  aggregateID: sessionID,
+  seq: ++order,
+  version: 1 as const,
+});
+const base = () => ({ id: `event-${++order}`, created: order });
 
 function delta(
   sessionID: string,
   index: number,
   assistantMessageID = "assistant",
+  text = "x",
 ): SessionTextDelta {
   return {
     id: String(index),
     created: index,
     type: SessionEventType.TextDelta,
-    data: { sessionID, assistantMessageID, ordinal: 0, delta: "x" },
+    data: { sessionID, assistantMessageID, ordinal: 0, delta: text },
+  };
+}
+
+function reasoningDelta(sessionID: string, text: string): SessionReasoningDelta {
+  return {
+    ...base(),
+    type: SessionEventType.ReasoningDelta,
+    data: { sessionID, assistantMessageID: "assistant", ordinal: 0, delta: text },
+  };
+}
+
+function textStarted(sessionID: string): SessionTextStarted {
+  return {
+    ...base(),
+    type: SessionEventType.TextStarted,
+    durable: durable(sessionID),
+    data: { sessionID, assistantMessageID: "assistant", ordinal: 0 },
+  };
+}
+
+function reasoningStarted(sessionID: string): SessionReasoningStarted {
+  return {
+    ...base(),
+    type: SessionEventType.ReasoningStarted,
+    durable: durable(sessionID),
+    data: { sessionID, assistantMessageID: "assistant", ordinal: 0 },
+  };
+}
+
+function textEnded(sessionID: string, text: string): SessionTextEnded {
+  return {
+    ...base(),
+    type: SessionEventType.TextEnded,
+    durable: durable(sessionID),
+    data: { sessionID, assistantMessageID: "assistant", ordinal: 0, text },
+  };
+}
+
+function renamed(sessionID: string): SessionRenamed {
+  return {
+    ...base(),
+    type: SessionEventType.Renamed,
+    durable: durable(sessionID),
+    data: { sessionID, title: "renamed" },
+  };
+}
+
+function toolCalled(sessionID: string): SessionToolCalled {
+  return {
+    ...base(),
+    type: SessionEventType.ToolCalled,
+    durable: durable(sessionID),
+    data: {
+      sessionID,
+      assistantMessageID: "assistant",
+      id: "call",
+      input: { command: "ls" },
+      executed: true,
+    },
+  };
+}
+
+function progress(sessionID: string, step: number, id = "call"): SessionToolProgress {
+  return {
+    ...base(),
+    type: SessionEventType.ToolProgress,
+    data: { sessionID, assistantMessageID: "assistant", id, metadata: { step } },
+  };
+}
+
+function toolSuccess(sessionID: string): SessionToolSuccess {
+  return {
+    ...base(),
+    type: SessionEventType.ToolSuccess,
+    durable: { ...durable(sessionID), version: 2 },
+    data: {
+      sessionID,
+      assistantMessageID: "assistant",
+      id: "call",
+      content: [{ type: "text", text: "done" }],
+      executed: true,
+    },
   };
 }
 
@@ -39,160 +154,465 @@ function finish(sessionID: string) {
   } as const;
 }
 
-test("distinct-tick passive fragments share reads and flush their final text before another session settles", async () => {
+const partOf =
+  (id: string) =>
+  (event: LegacyEvent): boolean =>
+    event.type === LegacyEventType.MessagePartUpdated && event.properties.part.id === id;
+
+const updatedOf =
+  (sessionID: string) =>
+  (event: LegacyEvent): boolean =>
+    event.type === LegacyEventType.SessionUpdated && event.properties.info.id === sessionID;
+
+function deltas(events: readonly LegacyEvent[]) {
+  return events.flatMap((event) =>
+    event.type === LegacyEventType.MessagePartDelta ? [event.properties] : [],
+  );
+}
+
+function firstArguments(spy: {
+  readonly mock: { readonly calls: readonly unknown[][] };
+}): unknown[] {
+  return spy.mock.calls.map((call) => call[0]);
+}
+
+function reads(source: EventSource, sessionID: string) {
+  return {
+    gets: source.gets.filter((id) => id === sessionID).length,
+    contexts: source.contexts.filter((id) => id === sessionID).length,
+  };
+}
+
+test("text fragments stream from their payloads without reads, ahead of the final text and idle", async () => {
   const source = new EventSource();
-  source.sessions.push(eventSession("stream"), eventSession("barrier"));
+  source.sessions.push(eventSession("stream"));
   let text = "";
-  source.read = async (id) => (id === "stream" ? [assistant(text)] : []);
+  source.read = async () => [assistant(text)];
   await source.run(
     async () => {
+      await source.send(textStarted("stream"));
+      await source.log.until(partOf("assistant:0"), "the started text part");
+      const before = reads(source, "stream");
       for (let i = 0; i < 12; i++) {
-        text += "x";
         await source.send(delta("stream", i));
         await setImmediate();
       }
-      await source.send(finish("barrier"));
-      await source.log.until(idleOf("barrier"), "cross-session barrier");
-      const updates = source.log.since(0).flatMap((event) => {
-        if (event.type === LegacyEventType.SessionIdle) return ["idle"];
-        if (
-          event.type === LegacyEventType.MessagePartUpdated &&
-          event.properties.part.type === "text"
-        )
-          return [event.properties.part.text];
-        return [];
+      // A lifecycle read in mid-stream shows the durable, still empty text.
+      const mid = source.log.mark();
+      await source.send(renamed("stream"));
+      await source.log.until(updatedOf("stream"), "the mid-stream rename", mid);
+      expect(reads(source, "stream")).toEqual({
+        gets: before.gets + 1,
+        contexts: before.contexts + 1,
       });
-      expect(updates.slice(-2)).toEqual([text, "idle"]);
-      expect(source.gets.filter((id) => id === "stream")).toHaveLength(1);
-      expect(source.contexts.filter((id) => id === "stream")).toHaveLength(1);
+      expect(source.log.since(mid).filter(partOf("assistant:0"))).toEqual([]);
+      const streamed = deltas(source.log.since(0));
+      expect(streamed.map(({ delta: value }) => value).join("")).toBe("x".repeat(12));
+      expect(
+        new Set(streamed.map(({ messageID, partID, field }) => `${messageID} ${partID} ${field}`)),
+      ).toEqual(new Set(["assistant assistant:0 text"]));
+
+      text = "x".repeat(12);
+      await source.send(textEnded("stream", text));
+      await source.send(finish("stream"));
+      await source.log.until(idleOf("stream"), "idle after the stream");
+      const types = source.log
+        .since(0)
+        .map((event) =>
+          event.type === LegacyEventType.MessagePartUpdated && event.properties.part.type === "text"
+            ? `text:${event.properties.part.text}`
+            : event.type,
+        );
+      const final = types.indexOf(`text:${text}`);
+      expect(types.filter((type) => type === `text:${text}`)).toHaveLength(1);
+      expect(types.lastIndexOf(LegacyEventType.MessagePartDelta)).toBeLessThan(final);
+      expect(final).toBeLessThan(types.indexOf(LegacyEventType.SessionIdle));
     },
     { passiveMs: 60_000 },
   );
 });
 
-test("interleaved passive fragments read each session once and diff every target before idle", async () => {
+test("reasoning and text fragments keep their own parts and fields", async () => {
   const source = new EventSource();
-  source.sessions.push(eventSession("left"), eventSession("right"), eventSession("barrier"));
-  const left = { first: "a", second: "b" };
-  let right = "c";
-  source.read = async (id) =>
-    id === "left"
-      ? [assistant(left.first, "first"), assistant(left.second, "second")]
-      : id === "right"
-        ? [assistant(right, "first")]
-        : [];
+  source.sessions.push(eventSession("stream"));
+  source.read = async () => [
+    assistant([
+      { type: "reasoning", text: "", time: { created: 2 } },
+      { type: "text", text: "" },
+    ]),
+  ];
   await source.run(
     async () => {
-      for (const id of ["left", "right"]) {
-        await source.send(finish(id));
-        await source.log.until(idleOf(id), `initial ${id} idle`);
-      }
+      await source.send(reasoningStarted("stream"));
+      await source.send(textStarted("stream"));
+      await source.log.until(partOf("assistant:1"), "the started parts");
       const mark = source.log.mark();
-      const gets = source.gets.length;
-      const contexts = source.contexts.length;
-      for (let i = 0; i < 24; i++) {
-        const id = i % 2 === 0 ? "left" : "right";
-        const target = i % 4 === 2 ? "second" : "first";
-        if (id === "left") left[target] += "x";
-        else right += "x";
-        await source.send(delta(id, i, target));
-        await setImmediate();
-      }
-      await source.send(finish("barrier"));
-      await source.log.until(idleOf("barrier"), "cross-session barrier", mark);
-
-      const readSessions = ["barrier", "left", "right"];
-      expect({
-        gets: source.gets.slice(gets).toSorted(),
-        contexts: source.contexts.slice(contexts).toSorted(),
-      }).toEqual({ gets: readSessions, contexts: readSessions });
-      const updates = source.log.since(mark).flatMap((event) => {
-        if (event.type === LegacyEventType.SessionIdle) return ["idle"];
-        if (event.type !== LegacyEventType.MessagePartUpdated) return [];
-        const { part } = event.properties;
-        return part.type === "text" ? [`${part.sessionID}/${part.messageID}: ${part.text}`] : [];
-      });
-      expect(updates.at(-1)).toBe("idle");
-      expect(updates.slice(0, -1).toSorted()).toEqual([
-        `left/first: ${left.first}`,
-        `left/second: ${left.second}`,
-        `right/first: ${right}`,
+      await source.send(reasoningDelta("stream", "r1"));
+      await source.send(delta("stream", 1, "assistant", "t1"));
+      await source.send(reasoningDelta("stream", "r2"));
+      await source.send(renamed("stream"));
+      await source.log.until(updatedOf("stream"), "the barrier", mark);
+      expect(
+        deltas(source.log.since(mark)).map(({ partID, field, delta: value }) => [
+          partID,
+          field,
+          value,
+        ]),
+      ).toEqual([
+        ["assistant:0", "reasoning", "r1"],
+        ["assistant:1", "text", "t1"],
+        ["assistant:0", "reasoning", "r2"],
       ]);
     },
     { passiveMs: 60_000 },
   );
 });
 
-test("a lone passive flushes without a barrier and stopping cancels a pending window", async () => {
+test("the queue merges back-to-back fragments only within one part", async () => {
+  const queue = new EventQueue(60_000);
+  const second: SessionTextDelta = {
+    ...delta("stream", 4, "assistant", "d"),
+    data: { ...delta("stream", 4, "assistant", "d").data, ordinal: 1 },
+  };
+  const items: NativeEvent[] = [
+    delta("stream", 0, "assistant", "a"),
+    delta("stream", 1, "assistant", "b"),
+    reasoningDelta("stream", "r"),
+    delta("stream", 2, "assistant", "c"),
+    second,
+    delta("other", 5, "assistant", "e"),
+    progress("stream", 1),
+    progress("stream", 2),
+    progress("stream", 3, "other"),
+  ];
+  for (const item of items) queue.push(item);
+  queue.flush();
+  const batch = await queue.take();
+  queue.stop();
+  expect(
+    batch.map((item) => {
+      if (typeof item !== "object" || !("type" in item)) return "control";
+      if (item.type === SessionEventType.ToolProgress)
+        return `${item.type} ${item.data.id} ${JSON.stringify(item.data.metadata)}`;
+      if (item.type === SessionEventType.TextDelta || item.type === SessionEventType.ReasoningDelta)
+        return `${item.type} ${item.data.sessionID} ${item.data.ordinal} ${item.data.delta}`;
+      return item.type;
+    }),
+  ).toEqual([
+    "session.text.delta stream 0 ab",
+    "session.reasoning.delta stream 0 r",
+    "session.text.delta stream 0 c",
+    "session.text.delta stream 1 d",
+    "session.text.delta other 0 e",
+    'session.tool.progress call {"step":2}',
+    'session.tool.progress other {"step":3}',
+  ]);
+});
+
+test("tool progress replaces the running part's metadata without a read and stops at success", async () => {
   const source = new EventSource();
-  source.sessions.push(eventSession("stream"));
-  source.read = async () => [assistant("one")];
-  await source.run(async (events) => {
+  source.sessions.push(eventSession("tool"));
+  const tool = (state: Extract<Content, { type: "tool" }>["state"]): Content => ({
+    type: "tool",
+    id: "call",
+    name: "bash",
+    time: { created: 2, ran: 3 },
+    state,
+  });
+  let content = tool({ status: "running", input: { command: "ls" }, metadata: {} });
+  source.read = async () => [assistant([content])];
+  const running = (events: readonly LegacyEvent[]) =>
+    events.flatMap((event) =>
+      partOf("assistant:tool:call")(event) &&
+      event.type === LegacyEventType.MessagePartUpdated &&
+      event.properties.part.type === "tool" &&
+      event.properties.part.state.status === "running"
+        ? [event.properties.part.state]
+        : [],
+    );
+  await source.run(
+    async () => {
+      await source.send(toolCalled("tool"));
+      await source.log.until(partOf("assistant:tool:call"), "the running tool");
+      const before = reads(source, "tool");
+      const mark = source.log.mark();
+      await source.send(progress("tool", 1));
+      await setImmediate();
+      await source.send(progress("tool", 2));
+      await source.send(renamed("tool"));
+      await source.log.until(updatedOf("tool"), "the barrier", mark);
+      expect(reads(source, "tool")).toEqual({
+        gets: before.gets + 1,
+        contexts: before.contexts + 1,
+      });
+      const states = running(source.log.since(mark));
+      expect(states.at(-1)).toMatchObject({ input: { command: "ls" }, metadata: { step: 2 } });
+
+      content = tool({
+        status: "completed",
+        input: { command: "ls" },
+        content: [{ type: "text", text: "done" }],
+      });
+      const done = source.log.mark();
+      await source.send(toolSuccess("tool"));
+      await source.log.until(
+        (event) =>
+          partOf("assistant:tool:call")(event) &&
+          event.type === LegacyEventType.MessagePartUpdated &&
+          event.properties.part.type === "tool" &&
+          event.properties.part.state.status === "completed",
+        "the completed tool",
+        done,
+      );
+      await source.send(progress("tool", 3));
+      await source.send(renamed("tool"));
+      await source.log.until(updatedOf("tool"), "the barrier after success", done);
+      expect(running(source.log.since(done))).toEqual([]);
+    },
+    { passiveMs: 60_000 },
+  );
+});
+
+test("a reconnect drops fragment tracking from before the gap", async () => {
+  const source = new EventSource();
+  const marker = eventSession("marker");
+  source.sessions.push(eventSession("stream"), marker);
+  source.read = async (id) => (id === "stream" ? [assistant("")] : []);
+  await source.run(async () => {
+    await source.send(textStarted("stream"));
+    await source.log.until(partOf("assistant:0"), "the started text part");
     await source.send(delta("stream", 0));
     await source.log.until(
-      (event) => event.type === LegacyEventType.MessagePartUpdated,
-      "passive deadline",
+      (event) => event.type === LegacyEventType.MessagePartDelta,
+      "a fragment before the gap",
     );
+    // The idle stream is unchanged, so the resync does not read it again.
+    source.sessions[1] = { ...marker, title: "after gap" };
+    source.end();
+    await source.log.until(updatedOf("marker"), "the resync");
+    const mark = source.log.mark();
     await source.send(delta("stream", 1));
-    await events.stop();
-    expect(source.contexts).toEqual(["stream"]);
+    await source.send(renamed("marker"));
+    await source.log.until(updatedOf("marker"), "a barrier after the gap", mark);
+    expect(deltas(source.log.since(mark))).toEqual([]);
   });
 });
 
-test("a continuously ready stream cannot starve the first passive deadline", async () => {
+test("the seed records settled history silently and baselines busy sessions", async () => {
   const source = new EventSource();
-  source.sessions.push(eventSession("stream"));
+  const idle: SessionInfo = { ...eventSession("idle"), time: { created: 0, updated: 5, idle: 5 } };
+  const busy: SessionInfo = { ...eventSession("busy"), time: { created: 0, updated: 4, busy: 3 } };
+  source.sessions.push(idle, busy);
+  const failed: SessionMessageAssistant = {
+    ...assistant("partial", "failed"),
+    time: { created: 2, completed: 3 },
+    error: { type: "api", message: "old failure" },
+  };
+  let resumed = false;
+  const history: Record<string, SessionMessageInfo[]> = {
+    idle: [user("first", 1), failed],
+    busy: [user("asked", 3), assistant("", "streaming")],
+    fresh: [user("hello", 1)],
+  };
+  source.read = async (id) => [
+    ...(history[id] ?? []),
+    ...(resumed && id === "idle" ? [user("next", 10)] : []),
+  ];
   await source.run(async () => {
-    // No timer turns and no barrier: the producer remains ready until the first read starts.
-    const deadline = performance.now() + 1_000;
-    for (let i = 0; source.contexts.length === 0 && performance.now() < deadline; i++)
-      await source.send(delta("stream", i));
-    expect(source.contexts).toEqual(["stream"]);
+    expect(source.contexts).toEqual(["busy"]);
+    expect(source.log.since(0)).toEqual([]);
+    await source.send(delta("busy", 0, "streaming"));
+    await source.log.until(
+      (event) => event.type === LegacyEventType.MessagePartDelta,
+      "a fragment for a part the seed saw open",
+    );
+    expect(deltas(source.log.since(0))).toEqual([
+      {
+        sessionID: "busy",
+        messageID: "streaming",
+        partID: "streaming:0",
+        field: "text",
+        delta: "x",
+      },
+    ]);
+    expect(source.contexts).toEqual(["busy"]);
+
+    const message =
+      (id: string) =>
+      (event: LegacyEvent): boolean =>
+        event.type === LegacyEventType.MessageUpdated && event.properties.info.id === id;
+    resumed = true;
+    await source.send(renamed("idle"));
+    await source.log.until(message("next"), "the idle session's next turn");
+    source.sessions.push(eventSession("fresh"));
+    await source.send(renamed("fresh"));
+    await source.log.until(message("hello"), "a session the seed never saw");
+    const messages = source.log
+      .since(0)
+      .flatMap((event) =>
+        event.type === LegacyEventType.MessageUpdated ? [event.properties.info.id] : [],
+      );
+    expect(messages).toEqual(["next", "hello"]);
   });
 });
 
-test.each(["move", "delete", "disconnect"] as const)(
-  "a %s flushes the pending passive prefix",
-  async (barrier) => {
-    const source = new EventSource();
-    const session = eventSession("stream");
-    source.sessions.push(session);
-    source.read = async () => [assistant("last text")];
-    await source.run(
-      async () => {
-        await source.send(delta(session.id, 0));
-        const common = { id: "barrier", created: 3, data: { sessionID: session.id } };
-        const durable = { aggregateID: session.id, seq: 1 };
-        if (barrier === "disconnect") source.end();
-        else if (barrier === "move")
-          await source.send({
-            ...common,
-            type: SessionEventType.Moved,
-            durable: { ...durable, version: 1 },
-            data: { ...common.data, projectID: session.projectID, location: session.location },
-          });
-        else
-          await source.send({
-            ...common,
-            type: SessionEventType.Deleted,
-            durable: { ...durable, version: 2 },
-          });
-        const last =
-          barrier === "delete"
-            ? LegacyEventType.SessionDeleted
-            : barrier === "move"
-              ? LegacyEventType.SessionUpdated
-              : LegacyEventType.MessagePartUpdated;
-        await source.log.until((event) => event.type === last, barrier);
-        const order = source.log.since(0).map((event) => event.type);
-        const part = order.indexOf(LegacyEventType.MessagePartUpdated);
-        expect(part).toBeGreaterThanOrEqual(0);
-        expect(part).toBeLessThanOrEqual(order.indexOf(last));
-      },
-      { passiveMs: 60_000 },
+test("seeds and resyncs list only this location and read at most four busy sessions at once", async () => {
+  const source = new EventSource();
+  const busy = (id: string, directory?: string): SessionInfo => ({
+    ...eventSession(id, directory),
+    time: { created: 0, updated: 1, busy: 1 },
+  });
+  const ids = Array.from({ length: 10 }, (_, i) => `mine-${i}`);
+  source.sessions.push(...ids.map((id) => busy(id)), busy("theirs", "/foreign"));
+  let inflight = 0;
+  let peak = 0;
+  source.read = async () => {
+    peak = Math.max(peak, ++inflight);
+    await setImmediate();
+    inflight--;
+    return [];
+  };
+  await source.run(async () => {
+    expect(peak).toBe(4);
+    expect(source.contexts.toSorted()).toEqual(ids.toSorted());
+    source.end();
+    source.sessions[0] = { ...busy("mine-0"), title: "after gap" };
+    await source.log.until(updatedOf("mine-0"), "the resync");
+    expect(source.lists).toEqual(["/project", "/project"]);
+    expect(source.gets).not.toContain("theirs");
+    expect(source.contexts).not.toContain("theirs");
+  });
+});
+
+test("a failed todo checkpoint removal leaves delivery running", async () => {
+  const source = new EventSource();
+  source.sessions.push(
+    { ...eventSession("doomed"), time: { created: 0, updated: 1, busy: 1 } },
+    eventSession("other"),
+  );
+  let failNext = false;
+  source.read = async (id) => {
+    if (id === "doomed" && failNext) {
+      failNext = false;
+      // The resync read fails, and the session is deleted before its retry.
+      source.sessions.splice(0, 1);
+      throw new Error("fixture context failure");
+    }
+    return [];
+  };
+  source.remove = async () => {
+    throw new Error("fixture checkpoint failure");
+  };
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await source.run(async () => {
+      failNext = true;
+      source.end();
+      await source.log.until(
+        (event) =>
+          event.type === LegacyEventType.SessionDeleted && event.properties.info.id === "doomed",
+        "the deletion found by a catch-up retry",
+      );
+      await source.send(renamed("other"));
+      await source.log.until(updatedOf("other"), "delivery after the failed removal");
+    });
+    expect(firstArguments(errors)).toContain(
+      "Client bridge could not remove a deleted session's todo checkpoint",
     );
-  },
-);
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+test("an unreadable session missing from the listing catches up alone, without reconnecting", async () => {
+  const source = new EventSource();
+  const changed = eventSession("changed");
+  source.sessions.push(eventSession("stale"), changed);
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await source.run(async () => {
+      const recovered = Promise.withResolvers<void>();
+      let failed = false;
+      source.list = async (directory) =>
+        source.sessions.filter(
+          (session) => session.id !== "stale" && session.location.directory === directory,
+        );
+      source.lookup = async (sessionID) => {
+        if (sessionID === "stale") {
+          if (!failed) {
+            failed = true;
+            throw new Error("fixture lookup failure");
+          }
+          recovered.resolve();
+        }
+        const found = source.sessions.find(({ id }) => id === sessionID);
+        if (found === undefined) throw new Error(`fixture session ${sessionID} is missing`);
+        return found;
+      };
+      source.sessions[1] = { ...changed, title: "after gap" };
+      source.end();
+      await source.log.until(updatedOf("changed"), "the rest of the resync");
+      await recovered.promise;
+      expect(source.subscriptions).toBe(2);
+    });
+    expect(firstArguments(errors)).toContain(
+      "Client bridge could not recheck a session missing from its location",
+    );
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+test("a failed seed does not fail startup, and a resync before any seed succeeds stays silent", async () => {
+  const source = new EventSource();
+  source.sessions.push({ ...eventSession("settled"), time: { created: 0, updated: 5, idle: 5 } });
+  source.read = async () => [user("first", 1)];
+  let failures = 2;
+  source.list = async (directory) => {
+    if (failures-- > 0) throw new Error("fixture listing failure");
+    return source.sessions.filter((session) => session.location.directory === directory);
+  };
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await source.run(async (events) => {
+      source.end();
+      await events.watchSubagents({ sessionID: "settled" }, AbortSignal.timeout(10_000));
+      expect(source.lists).toHaveLength(3);
+      expect(source.subscriptions).toBe(2);
+      expect(source.log.since(0)).toEqual([]);
+    });
+    expect(firstArguments(errors)).toContain("Client bridge could not load sessions; retrying");
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+test("a seed slower than startMs does not hold up startup", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("late"));
+  const stalled = Promise.withResolvers<SessionInfo[]>();
+  let first = true;
+  source.list = async (directory) => {
+    if (first) {
+      first = false;
+      return await stalled.promise;
+    }
+    return source.sessions.filter((session) => session.location.directory === directory);
+  };
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await source.run(
+      async (events) => {
+        await events.watchSubagents({ sessionID: "late" }, AbortSignal.timeout(10_000));
+        expect(source.lists).toHaveLength(2);
+      },
+      { startMs: 50 },
+    );
+  } finally {
+    stalled.resolve([]);
+    errors.mockRestore();
+  }
+});
 
 test("reconnect prefetch stays bounded behind a slow first read; apply is ordered and queued retries win", async () => {
   const source = new EventSource();

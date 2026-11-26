@@ -22,15 +22,37 @@ export const retryTransitions: ReadonlySet<NativeEvent["type"]> = new Set([
   SessionEventType.Deleted,
 ]);
 
-/** High-frequency events whose only effect is a fresh message diff; back-to-back ones collapse. */
-export function passiveTarget(event: NativeEvent): string | undefined {
-  if (
+export type Fragment = Extract<
+  NativeEvent,
+  {
+    readonly type:
+      | typeof SessionEventType.TextDelta
+      | typeof SessionEventType.ReasoningDelta
+      | typeof SessionEventType.ToolProgress;
+  }
+>;
+
+/** High-frequency live-only events: the host never stores them, so each carries its own content. */
+export function isFragment(event: NativeEvent): event is Fragment {
+  return (
     event.type === SessionEventType.TextDelta ||
     event.type === SessionEventType.ReasoningDelta ||
     event.type === SessionEventType.ToolProgress
-  )
-    return event.data.assistantMessageID;
-  return undefined;
+  );
+}
+
+/** The part a fragment extends. Text and reasoning ordinals count within a step, per kind. */
+function fragmentKey(event: Fragment): string {
+  const { sessionID, assistantMessageID } = event.data;
+  const part = event.type === SessionEventType.ToolProgress ? event.data.id : event.data.ordinal;
+  return `${event.type} ${sessionID} ${assistantMessageID} ${part}`;
+}
+
+/** Deltas of one part concatenate; tool progress is replacement metadata, so the latest wins. */
+function merge(last: Fragment, item: Fragment): Fragment {
+  if (last.type === SessionEventType.ToolProgress || item.type === SessionEventType.ToolProgress)
+    return item;
+  return { ...item, data: { ...item.data, delta: last.data.delta + item.data.delta } };
 }
 
 const nativeQueueLimit = 256;
@@ -59,8 +81,8 @@ export type Queued =
   | Early
   | { readonly catchUpRetry: CatchUpRetry };
 
-function passive(item: Queued): item is NativeEvent {
-  return typeof item === "object" && "type" in item && passiveTarget(item) !== undefined;
+function passive(item: Queued | undefined): item is Fragment {
+  return typeof item === "object" && "type" in item && isFragment(item);
 }
 
 /** A passive-only prefix gets one deadline from its first arrival, never from its last. */
@@ -94,21 +116,17 @@ export class EventQueue {
   push(item: Queued): void {
     const last = this.#items.at(-1);
     const fragment = passive(item);
-    const sameSession =
-      fragment &&
-      last !== undefined &&
-      passive(last) &&
-      last.data.sessionID === item.data.sessionID;
     // Passive fragments share a window across sessions, but lifecycle events must not overtake it.
     // A continuously ready iterator can keep yielding microtasks before a due timer gets a turn.
     if (this.#timer !== undefined && (!fragment || performance.now() >= this.#deadline))
       this.flush();
     if (
-      sameSession &&
+      passive(item) &&
+      passive(last) &&
       this.#items.length > this.#prefix &&
-      passiveTarget(last) === passiveTarget(item)
+      fragmentKey(last) === fragmentKey(item)
     )
-      this.#items[this.#items.length - 1] = item;
+      this.#items[this.#items.length - 1] = merge(last, item);
     else this.#items.push(item);
     if (last === undefined && fragment) {
       this.#deadline = performance.now() + this.#passiveMs;

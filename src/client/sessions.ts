@@ -7,7 +7,7 @@ import type {
 import type { SessionIdle } from "@opencode/plugin/promise/session";
 import type { Session, SessionStatus } from "@opencode-ai/sdk";
 import { BackgroundWorkKind, RecordType, SessionStatusKind } from "../enums.js";
-import { LegacyQuery } from "./http.js";
+import { BridgeError } from "./errors.js";
 import {
   concerns,
   finishedTasks,
@@ -627,17 +627,17 @@ export class IdleHolds {
   }
 }
 
+/** Every location's sessions, unless `directory` selects one by exact match. */
 export async function listSessions(
   context: Plugin.Context,
-  request: Request,
+  { directory, signal }: { readonly directory: string | undefined; readonly signal: AbortSignal },
 ): Promise<SessionInfo[]> {
-  const directory = new URL(request.url).searchParams.get(LegacyQuery.Directory) ?? undefined;
   const sessions = new Map<string, SessionInfo>();
   const requested = new Set<string>();
   let cursor: string | undefined;
   do {
     if (cursor !== undefined) requested.add(cursor);
-    const page = await context.session.list({ directory, cursor }, { signal: request.signal });
+    const page = await context.session.list({ directory, cursor }, { signal });
     for (const session of page.data) sessions.set(session.id, session);
     cursor = page.cursor.next ?? undefined;
     if (cursor !== undefined && requested.has(cursor)) {
@@ -646,4 +646,12 @@ export async function listSessions(
     }
   } while (cursor !== undefined);
   return [...sessions.values()];
+}
+
+/** The native listing failed. This is not a location without sessions. */
+export class SessionLookupUnavailable extends BridgeError {
+  constructor(cause: unknown) {
+    super(503, "Native session statuses are unavailable");
+    this.cause = cause;
+  }
 }

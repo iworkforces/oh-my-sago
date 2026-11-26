@@ -8,9 +8,11 @@ import {
   ErrorName,
   GoalStatus,
   LegacyEventType,
+  PartKind,
   RpcErrorKind,
   SessionEventType,
   SessionStatusKind,
+  ToolStateStatus,
   goalStatuses,
 } from "../enums.js";
 import { NativeSessionHook } from "../hooks.js";
@@ -19,17 +21,18 @@ import { BridgeError, assertNever } from "./errors.js";
 import { catchUpReads } from "./event-catch-up.js";
 import {
   EventQueue,
-  passiveTarget,
+  isFragment,
   retryTransitions,
   seed,
   settles,
   types,
   type CatchUpRetry,
   type Connection,
+  type Fragment,
   type NativeEvent,
   type Queued,
 } from "./event-queue.js";
-import { legacyError, legacyMessageEntries } from "./messages.js";
+import { legacyError, legacyMessageEntries, streamedParts, type StreamedPart } from "./messages.js";
 import { QueuedStarts } from "./queued-starts.js";
 import {
   type BackgroundWaits,
@@ -77,12 +80,23 @@ const defaultBounds: EventBounds = { startMs: 15_000, stopMs: 5_000, passiveMs: 
 
 /**
  * v1 todos carry no `id`; OmO keys them by content and priority. The legacy SDK defines no
- * compaction start or failure, but OmO's compaction registry reads both, by session only.
+ * compaction start or failure, but OmO's compaction registry reads both, by session only. Nor does it
+ * define the part delta OmO reads as streaming activity, which takes the shape of later SDKs.
  */
 export type LegacyEvent =
   | Exclude<Event, EventTodoUpdated>
   | { type: typeof LegacyEventType.PermissionAsked; properties: { sessionID: string; id: string } }
   | { type: typeof LegacyEventType.TodoUpdated; properties: { sessionID: string; todos: Todo[] } }
+  | {
+      type: typeof LegacyEventType.MessagePartDelta;
+      properties: {
+        sessionID: string;
+        messageID: string;
+        partID: string;
+        field: string;
+        delta: string;
+      };
+    }
   | {
       type:
         | typeof LegacyEventType.SessionCompactionStarted
@@ -128,16 +142,20 @@ export function clientEvents(
     watches.refresh(subagents.update(ids));
   };
   const seeded = Promise.withResolvers<void>();
-  // Keep immutable comparison values, not payloads a legacy hook may mutate after delivery.
-  type Signature = { info: string; parts: Map<string, string> };
-  const messages = new Map<
-    string,
-    { entries: Map<string, Signature>; recordCount: number; needsFull: boolean }
-  >();
-  const invalidateMessages = (sessionID: string): void => {
-    const cached = messages.get(sessionID);
-    if (cached !== undefined) cached.needsFull = true;
-  };
+  // Keep a hash of what OmO was sent, not payloads a legacy hook may mutate after delivery.
+  type Fingerprint = number | bigint;
+  const fingerprint = (value: unknown): Fingerprint => Bun.hash(JSON.stringify(value));
+  type Baseline = Map<string, { info: Fingerprint; parts: Map<string, Fingerprint> }>;
+  const messages = new Map<string, Baseline>();
+  /**
+   * When the last turn of a session the seed did not read had settled. Records up to then are
+   * history OmO's runtime may already have acted on, so the first diff only records them.
+   */
+  const seededUpTo = new Map<string, number>();
+  /** Per session, where live fragments land: the open text and reasoning, and running tools. */
+  const streams = new Map<string, Map<string, StreamedPart>>();
+  const streamKey = (type: StreamedPart["type"], messageID: string, callID?: string): string =>
+    callID === undefined ? `${type} ${messageID}` : `${type} ${messageID} ${callID}`;
   /** The latest `time.idle` per session that OmO has been told about, so a resync can spot missed turns. */
   const settled = new Map<string, number | undefined>();
   /** Idle times a resync announced; the stream's own settle event for that turn is then a duplicate. */
@@ -166,6 +184,8 @@ export function clientEvents(
   const forget = (sessionID: string): void => {
     sessions.delete(sessionID);
     messages.delete(sessionID);
+    seededUpTo.delete(sessionID);
+    streams.delete(sessionID);
     settled.delete(sessionID);
     resynced.delete(sessionID);
     foreign.delete(sessionID);
@@ -229,53 +249,75 @@ export function clientEvents(
         type: LegacyEventType.SessionStatus,
         properties: { sessionID, status: typeof value === "string" ? { type: value } : value },
       });
+      /**
+       * Diffs a full snapshot against what OmO was told and records it, with the parts live fragments
+       * extend. A baseline holds durable content only, so a read in mid-stream, which shows no
+       * fragment text, changes nothing. Without `announce`, as at the seed, it only records.
+       */
       const emitMessages = async (
         session: SessionInfo,
         records: readonly SessionMessageInfo[],
-        changedIDs?: ReadonlySet<string>,
+        announce = true,
       ): Promise<void> => {
         const previous = messages.get(session.id);
-        // Only a batch made entirely of targeted stream fragments may use a partial diff.
-        // Startup, lifecycle events and recovery always establish an authoritative full snapshot.
-        const partial =
-          previous !== undefined &&
-          !previous.needsFull &&
-          changedIDs !== undefined &&
-          previous.recordCount === records.length &&
-          changedIDs.isSubsetOf(previous.entries);
-        const updated = new Map<string, Signature>();
-        for (const { info, parts } of legacyMessageEntries(
-          session,
-          records,
-          partial ? changedIDs : undefined,
-        )) {
-          const old = previous?.entries.get(info.id);
-          const signature: Signature = { info: JSON.stringify(info), parts: new Map() };
-          if (!updated.has(info.id)) updated.set(info.id, signature);
-          if (signature.info !== old?.info)
+        const settledUpTo = previous === undefined ? seededUpTo.get(session.id) : undefined;
+        const baseline: Baseline = new Map();
+        const stream = new Map<string, StreamedPart>();
+        for (const message of legacyMessageEntries(session, records)) {
+          const { info, parts } = message;
+          for (const part of streamedParts(message))
+            stream.set(
+              streamKey(
+                part.type,
+                part.messageID,
+                part.type === PartKind.Tool ? part.callID : undefined,
+              ),
+              structuredClone(part),
+            );
+          const old = previous?.get(info.id);
+          const news = announce && (settledUpTo === undefined || info.time.created > settledUpTo);
+          const entry = { info: fingerprint(info), parts: new Map<string, Fingerprint>() };
+          if (!baseline.has(info.id)) baseline.set(info.id, entry);
+          if (news && entry.info !== old?.info)
             await emit(session.id, { type: LegacyEventType.MessageUpdated, properties: { info } });
           for (const part of parts) {
-            const value = JSON.stringify(part);
-            if (!signature.parts.has(part.id)) signature.parts.set(part.id, value);
-            if (old?.parts.get(part.id) !== value)
+            const value = fingerprint(part);
+            if (!entry.parts.has(part.id)) entry.parts.set(part.id, value);
+            if (news && old?.parts.get(part.id) !== value)
               await emit(session.id, {
                 type: LegacyEventType.MessagePartUpdated,
                 properties: { part },
               });
           }
         }
-        if (partial) {
-          for (const id of changedIDs) {
-            const signature = updated.get(id);
-            if (signature === undefined) previous.entries.delete(id);
-            else previous.entries.set(id, signature);
-          }
-        } else
-          messages.set(session.id, {
-            entries: updated,
-            recordCount: records.length,
-            needsFull: false,
+        messages.set(session.id, baseline);
+        seededUpTo.delete(session.id);
+        if (stream.size > 0) streams.set(session.id, stream);
+        else streams.delete(session.id);
+      };
+      /** Relays a fragment to the part the session's latest snapshot shows open, reading nothing. */
+      const fragment = async (event: Fragment): Promise<void> => {
+        const { sessionID, assistantMessageID: messageID } = event.data;
+        const stream = streams.get(sessionID);
+        if (event.type === SessionEventType.ToolProgress) {
+          const part = stream?.get(streamKey(PartKind.Tool, messageID, event.data.id));
+          if (part?.type !== PartKind.Tool || part.state.status !== ToolStateStatus.Running) return;
+          const live = { ...part.state, metadata: event.data.metadata };
+          await emit(sessionID, {
+            type: LegacyEventType.MessagePartUpdated,
+            properties: { part: structuredClone({ ...part, state: live }) },
           });
+          return;
+        }
+        // OmO counts a `text` field as assistant output, and a `reasoning` one as activity only.
+        const field =
+          event.type === SessionEventType.TextDelta ? PartKind.Text : PartKind.Reasoning;
+        const part = stream?.get(streamKey(field, messageID));
+        if (part === undefined) return;
+        await emit(sessionID, {
+          type: LegacyEventType.MessagePartDelta,
+          properties: { sessionID, messageID, partID: part.id, field, delta: event.data.delta },
+        });
       };
       const deleted = async (sessionID: string): Promise<void> => {
         const session = sessions.get(sessionID)?.session;
@@ -287,7 +329,15 @@ export function clientEvents(
           type: LegacyEventType.SessionDeleted,
           properties: { info: legacySession(session, context.app.version) },
         });
-        await raceAbort(signal, context.storage.remove(todoCheckpointKey(sessionID)));
+        try {
+          await raceAbort(signal, context.storage.remove(todoCheckpointKey(sessionID)));
+        } catch (error) {
+          if (stopped(error)) throw error;
+          console.error("Client bridge could not remove a deleted session's todo checkpoint", {
+            sessionID,
+            error,
+          });
+        }
       };
 
       const queue = new EventQueue(passiveMs);
@@ -310,10 +360,14 @@ export function clientEvents(
       const cancelCatchUps = (): void => {
         for (const sessionID of catchUpRetries.keys()) cancelCatchUp(sessionID);
       };
+      let loaded = false;
+      let loadFailures = 0;
+      let loadRetry: ReturnType<typeof setTimeout> | undefined;
       signal.addEventListener(
         "abort",
         () => {
           cancelCatchUps();
+          clearTimeout(loadRetry);
           queue.stop();
         },
         { once: true },
@@ -335,13 +389,10 @@ export function clientEvents(
           { session: SessionInfo; records: SessionMessageInfo[]; diffed: boolean }
         >();
         const groups = Map.groupBy(events, (event) => event.data.sessionID);
-        const targets = new Map<string, Set<string>>();
-        for (const [id, group] of groups) {
-          const ids = group.map(passiveTarget);
-          if (ids.every((value) => value !== undefined)) targets.set(id, new Set(ids));
-        }
         await Promise.all(
           Array.from(groups, async ([sessionID, group]) => {
+            // The host never stores fragments, so a read would not even show what they carry.
+            if (group.every(isFragment)) return;
             if (group.some((event) => event.type === SessionEventType.Deleted)) return;
             if (
               foreign.has(sessionID) &&
@@ -363,7 +414,6 @@ export function clientEvents(
               snapshots.set(sessionID, { session, records, diffed: false });
             } catch (error) {
               if (stopped(error)) throw error;
-              invalidateMessages(sessionID);
               console.error("Client bridge skipped events it could not snapshot", {
                 sessionID,
                 types: group.map((event) => event.type),
@@ -382,10 +432,9 @@ export function clientEvents(
           if (snapshot === undefined || snapshot.diffed) return;
           snapshot.diffed = true;
           try {
-            await emitMessages(snapshot.session, snapshot.records, targets.get(sessionID));
+            await emitMessages(snapshot.session, snapshot.records);
           } catch (error) {
             if (stopped(error)) throw error;
-            invalidateMessages(sessionID);
             console.error("Client bridge could not diff session messages", { sessionID, error });
           }
         };
@@ -402,6 +451,12 @@ export function clientEvents(
         for (const event of events) {
           const { sessionID } = event.data;
           try {
+            if (isFragment(event)) {
+              // A fragment extends what its batch's snapshot shows, so that diff goes out first.
+              await diff(sessionID);
+              await fragment(event);
+              continue;
+            }
             if (event.type === SessionEventType.Deleted) {
               await flush();
               await deleted(sessionID);
@@ -412,6 +467,7 @@ export function clientEvents(
             const { session, records } = snapshot;
             if (event.type === SessionEventType.ExecutionStarted || settles.has(event.type))
               holds.running(sessionID, event.type === SessionEventType.ExecutionStarted);
+            if (settles.has(event.type)) streams.delete(sessionID);
             const settle = async (error?: LegacyEvent): Promise<void> => {
               retries.clear(sessionID);
               const early = holds.takeAnnounced(sessionID);
@@ -531,12 +587,11 @@ export function clientEvents(
               case SessionEventType.Synthetic:
               case SessionEventType.StepEnded:
               case SessionEventType.StepFailed:
-              case SessionEventType.TextDelta:
+              case SessionEventType.TextStarted:
               case SessionEventType.TextEnded:
-              case SessionEventType.ReasoningDelta:
+              case SessionEventType.ReasoningStarted:
               case SessionEventType.ReasoningEnded:
               case SessionEventType.ToolCalled:
-              case SessionEventType.ToolProgress:
               case SessionEventType.ToolFailed:
                 break;
               default:
@@ -680,7 +735,6 @@ export function clientEvents(
           if (error instanceof Error && error.name === ErrorName.SessionNotFound)
             await deleted(sessionID);
           else {
-            invalidateMessages(sessionID);
             console.error("Client bridge could not retry a session resync", { sessionID, error });
             scheduleCatchUp(sessionID, Math.min(retry.delay * 2, reconnectDelay.maxMs));
             return;
@@ -689,42 +743,45 @@ export function clientEvents(
         refreshSubagents([sessionID]);
       };
 
-      const reconcile = async (connection?: Connection): Promise<void> => {
+      /**
+       * Lists this location's sessions. The seed (no `connection`) records them silently, reading
+       * only busy ones; a resync announces what a gap before `connection` hid.
+       */
+      const reconcile = async (connection?: Connection, readSignal = signal): Promise<void> => {
         const listed = await raceAbort(
-          signal,
-          listSessions(context, new Request("http://omsago.invalid/session", { signal })),
+          readSignal,
+          listSessions(context, { directory: context.location.directory, signal: readSignal }),
         );
-        const fresh = new Map<string, SessionInfo>();
-        for (const session of listed) {
-          if (owns(session)) fresh.set(session.id, session);
-          else disown(session.id);
-        }
+        const fresh = new Map(listed.map((session) => [session.id, session]));
         if (connection === undefined) {
-          await Promise.all(
-            Array.from(fresh.values(), async (session) => {
-              let records: readonly SessionMessageInfo[] | undefined;
-              if (isBusy(session)) {
-                try {
-                  records = await raceAbort(
-                    signal,
-                    context.session.context({ sessionID: session.id }, options),
-                  );
-                } catch (error) {
-                  if (stopped(error)) throw error;
-                  if (error instanceof Error && error.name === ErrorName.SessionNotFound) return;
-                  console.warn("Client bridge could not seed an active session's context", {
-                    sessionID: session.id,
-                    error,
-                  });
-                }
-              }
-              signal.throwIfAborted();
-              if (records !== undefined && !queuedRetryTransitions.has(session.id))
-                retries.set(session.id, currentRetry(session, records));
-              sessions.set(session.id, subagentSnapshot(session, records));
-              settled.set(session.id, session.time.idle);
-            }),
-          );
+          const busyRecords = async (session: SessionInfo) =>
+            isBusy(session)
+              ? await raceAbort(
+                  readSignal,
+                  context.session.context({ sessionID: session.id }, { signal: readSignal }),
+                )
+              : undefined;
+          for await (const read of catchUpReads(fresh.values(), busyRecords, readSignal)) {
+            readSignal.throwIfAborted();
+            const { session } = read;
+            let records: readonly SessionMessageInfo[] | undefined;
+            if ("error" in read) {
+              if (read.error instanceof Error && read.error.name === ErrorName.SessionNotFound)
+                continue;
+              console.warn("Client bridge could not seed an active session's context", {
+                sessionID: session.id,
+                error: read.error,
+              });
+            } else records = read.records;
+            if (records !== undefined && !queuedRetryTransitions.has(session.id))
+              retries.set(session.id, currentRetry(session, records));
+            sessions.set(session.id, subagentSnapshot(session, records));
+            settled.set(session.id, session.time.idle);
+            // A seed retried after live delivery began must not hide what that delivery will diff.
+            if (messages.has(session.id)) continue;
+            if (records !== undefined) await emitMessages(session, records, false);
+            else seededUpTo.set(session.id, Math.max(session.time.updated, session.time.idle ?? 0));
+          }
           return;
         }
         for (const sessionID of [...sessions.keys()].filter((id) => !fresh.has(id))) {
@@ -733,8 +790,18 @@ export function clientEvents(
             if (owns(session)) fresh.set(sessionID, session);
             else disown(sessionID);
           } catch (error) {
-            if (!(error instanceof Error && error.name === ErrorName.SessionNotFound)) throw error;
-            await deleted(sessionID);
+            if (stopped(error)) throw error;
+            if (error instanceof Error && error.name === ErrorName.SessionNotFound) {
+              await deleted(sessionID);
+              continue;
+            }
+            // One unreadable session catches up on its own instead of failing the whole resync.
+            console.error("Client bridge could not recheck a session missing from its location", {
+              sessionID,
+              error,
+            });
+            if (current === connection && !catchUpRetries.has(sessionID))
+              scheduleCatchUp(sessionID, reconnectDelay.initialMs);
           }
         }
         for await (const read of catchUpReads(fresh.values(), readCatchUp, signal)) {
@@ -749,7 +816,6 @@ export function clientEvents(
               await deleted(session.id);
               continue;
             }
-            invalidateMessages(session.id);
             console.error("Client bridge could not resync a session", {
               sessionID: session.id,
               error,
@@ -850,6 +916,43 @@ export function clientEvents(
         }
       };
 
+      /**
+       * Seeds within `startMs`. A failed attempt does not fail startup: live delivery goes on, and
+       * the seed retries from the queue so it never stalls the events behind it.
+       */
+      const load = async (): Promise<boolean> => {
+        clearTimeout(loadRetry);
+        loadRetry = undefined;
+        const deadline = new AbortController();
+        const timer = setTimeout(() => {
+          deadline.abort(
+            new BridgeError(504, `The client bridge did not load sessions within ${startMs}ms`),
+          );
+        }, startMs);
+        try {
+          await reconcile(undefined, AbortSignal.any([signal, deadline.signal]));
+          refreshSubagents();
+          loaded = true;
+          seeded.resolve();
+          ready.resolve();
+          return true;
+        } catch (error) {
+          if (stopped(error)) throw error;
+          console.error("Client bridge could not load sessions; retrying", error);
+          loadRetry = setTimeout(
+            () => {
+              loadRetry = undefined;
+              enqueue(seed);
+            },
+            Math.min(reconnectDelay.initialMs * 2 ** loadFailures++, reconnectDelay.maxMs),
+          );
+          ready.resolve();
+          return false;
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
       const work = async (): Promise<void> => {
         try {
           while (!signal.aborted) {
@@ -858,17 +961,17 @@ export function clientEvents(
             const events: SessionChange[] = [];
             for (const item of batch) {
               if (item === seed) {
-                try {
-                  await reconcile();
-                  refreshSubagents();
-                } catch (error) {
-                  ready.reject(error);
-                  return;
-                }
-                seeded.resolve();
-                ready.resolve();
+                await deliver(events.splice(0));
+                if (!loaded) await load();
               } else if ("connection" in item) {
                 await deliver(events.splice(0));
+                // Fragments from before the gap went to parts the resync reads afresh.
+                streams.clear();
+                // Until a seed succeeds, nothing records which idles OmO has heard about.
+                if (!loaded) {
+                  if (await load()) item.connection.synced = true;
+                  continue;
+                }
                 try {
                   await reconcile(item.connection);
                   refreshSubagents();
@@ -991,11 +1094,6 @@ export function clientEvents(
           await registered.disposeAsync();
         }
       })();
-      const deadline = setTimeout(() => {
-        run.abort(
-          new BridgeError(504, `The client bridge did not load sessions within ${startMs}ms`),
-        );
-      }, startMs);
       try {
         await ready.promise;
       } catch (error) {
@@ -1003,8 +1101,6 @@ export function clientEvents(
         await running;
         running = undefined;
         throw error;
-      } finally {
-        clearTimeout(deadline);
       }
     },
     stop(): Promise<void> {

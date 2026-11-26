@@ -12,6 +12,7 @@ import {
   BackgroundWaits,
   IdleHolds,
   type RetryStatus,
+  SessionLookupUnavailable,
   SessionRetries,
 } from "../../../src/client/sessions.js";
 import { sessionRoutes } from "../../../src/client/session-routes.js";
@@ -278,8 +279,10 @@ export async function verifyStability(
   await using cleanup = new AsyncDisposableStack();
   cleanup.defer(() => events.stop());
 
-  await assert.rejects(events.start(log.sink), /fixture seed failure/);
+  // Startup succeeds through a failed seed, which retries while delivery runs.
   await events.start(log.sink);
+  await events.watchSubagents({ sessionID: "unseeded" }, AbortSignal.timeout(10_000));
+  assert.ok(seedFailures < 0, "the fixture must fail the first seed");
 
   const create = (title: string): Promise<string> => createSession(bridge, title);
   const prompt = (id: string): Promise<void> => promptSession(bridge, id, "CLIENT_STABILITY");
@@ -429,8 +432,15 @@ export async function verifyLocationScope(
         return relocate(await context.session.get(input, options));
       },
       async list(input, options) {
-        const page = await context.session.list(input, options);
-        return { ...page, data: page.data.map(relocate) };
+        // Filter the relocated view by exact directory, as the host filters the real one.
+        const page = await context.session.list({ ...input, directory: undefined }, options);
+        const data = page.data
+          .map(relocate)
+          .filter(
+            (session) =>
+              input?.directory === undefined || session.location.directory === input.directory,
+          );
+        return { ...page, data };
       },
     },
   };
@@ -583,8 +593,17 @@ export async function verifyStop(
     },
   );
   cleanup.defer(() => seedless.stop());
-  await assert.rejects(seedless.start(new EventLog().sink), bridgeError(504));
+  const seedlessLog = new EventLog();
+  await seedless.start(seedlessLog.sink);
   assert.equal(listed?.aborted, true);
+  // Delivery runs while the seed retries.
+  const unseeded = await createSession(bridge, "delivery while the seed stalls");
+  await seedlessLog.until(
+    (event) =>
+      event.type === LegacyEventType.SessionCreated && event.properties.info.id === unseeded,
+    "a creation delivered while the seed stalls",
+  );
+  await seedless.stop();
   assert.equal(seedStream.active, 0);
 
   const stream = new FlakyStream(context);
@@ -776,6 +795,25 @@ export async function verifyLifecycle(
   );
   assert.equal(await response.json(), true);
   assert.ok(forgotten(routeState, routeRetries, routed), "DELETE /session/:id kept session state");
+  const unlisted = createClientBridge(
+    {
+      ...context,
+      session: {
+        ...context.session,
+        list: () => Promise.reject(new Error("fixture listing failure")),
+      },
+    },
+    { emit: () => Promise.resolve() },
+  );
+  cleanup.defer(() => unlisted.close());
+  // OmO reads a resolved status error as no running sessions, so only that route rejects.
+  await assert.rejects(
+    unlisted.input.client.session.status(),
+    (error) => error instanceof SessionLookupUnavailable,
+  );
+  const listing = await unlisted.input.client.session.list();
+  assert.equal(listing.response.status, 500);
+  await unlisted.close();
   const deleted = await createSession(bridge, "deleted through the bridge");
   await bridge.sessionState.variant(deleted, () => Promise.resolve([]));
   assert.equal((await bridge.input.client.session.delete({ path: { id: deleted } })).data, true);
