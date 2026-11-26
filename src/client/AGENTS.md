@@ -40,11 +40,13 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   resync runs as a silent seed. One session's failed read or lookup retries that session alone,
   and a failed todo checkpoint removal is only logged; neither ends the resync or delivery.
 - The host never stores text, reasoning or tool-progress fragments, so a batch of only fragments
-  reads nothing. Relay text and reasoning as `message.part.delta` to the part the latest snapshot
-  shows open, and progress as the running tool part with its metadata replaced. Keep that
-  content out of the diff baselines, which hash durable parts only, and drop fragment tracking
-  at a resync, a settle, a deletion or a move away.
-- A session's first diff after the seed skips records settled before the seed ran.
+  reads nothing. Relay text and reasoning as `message.part.delta` only to the part the latest
+  snapshot shows open under the fragment's own ordinal, and progress as the running tool part
+  with its metadata replaced. A snapshot can be ahead of the stream; never fall back to the last
+  open part. Keep that content out of the diff baselines, which hash durable parts only, and drop
+  fragment tracking at a resync, a settle, a deletion, a move away, or a batch it can't read.
+- A session's first diff after the seed skips records settled before the seed ran. For a busy
+  session whose seed read failed, that is its last idle, not `time.updated`.
 - In [prompts.ts](./prompts.ts), return an empty 204 for async prompts after admission
   handling. Synchronous prompts wait and return a projected assistant message tied to the
   admitted user message, not a native admission record.
