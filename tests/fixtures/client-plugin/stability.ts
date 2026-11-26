@@ -432,15 +432,8 @@ export async function verifyLocationScope(
         return relocate(await context.session.get(input, options));
       },
       async list(input, options) {
-        // Filter the relocated view by exact directory, as the host filters the real one.
-        const page = await context.session.list({ ...input, directory: undefined }, options);
-        const data = page.data
-          .map(relocate)
-          .filter(
-            (session) =>
-              input?.directory === undefined || session.location.directory === input.directory,
-          );
-        return { ...page, data };
+        const page = await context.session.list(input, options);
+        return { ...page, data: page.data.map(relocate) };
       },
     },
   };
