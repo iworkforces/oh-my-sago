@@ -202,7 +202,9 @@ did not select a named reasoning variant. No tmux configuration is needed.
   closed instance created go to the next instance of this omsago version that
   starts in the directory within those 10 seconds, once it finds each child
   still under the same parent, so their idles are held and reported as before.
-  A closed instance keeps nothing else for those calls.
+  An instance that takes them and stops before it holds them passes them on
+  again, also to an instance for another workspace of the directory that
+  started after the reload. A closed instance keeps nothing else for those calls.
 
 The native CLI integration suite exercises a real OmO agent turn and skill,
 protected writes, synchronous delegation, background completion and failure,

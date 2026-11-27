@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, rm } from "node:fs/promises";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import type { SessionInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
 import { Location } from "@opencode/schema/location";
@@ -772,13 +772,44 @@ export async function verifyStop(
     guard,
   );
   assert.notEqual(seeded.cursor, beforeSeed.cursor, "the seed lands while the child is checked");
+  // A bridge started since the hand-off and still running, as one for another workspace of the
+  // directory would be, takes the child when the bridge that claimed it parks it again.
+  const taken = Promise.withResolvers<void>();
+  const bystander = createClientBridge(
+    {
+      ...context,
+      session: {
+        ...context.session,
+        async get(input, options) {
+          const found = await context.session.get(input, options);
+          if (input.sessionID === childID) taken.resolve();
+          return found;
+        },
+      },
+    },
+    { emit: () => Promise.resolve() },
+  );
+  cleanup.defer(() => bystander.close());
+  await bystander.start(new EventLog().sink);
   await racing.stop();
   checked.resolve();
   await racingStart;
   await racing.close();
   assert.ok(
-    parkedChildren(context.location.directory).includes(failingChild.data.id),
-    "a bridge that cannot hold a hand-off leaves it for the next",
+    !parkedChildren(context.location.directory).includes(childID),
+    "a running bridge started since the hand-off takes it when it is parked again",
+  );
+  await raceAbort(guard, taken.promise);
+  // The rest of the take-over settles without I/O once the child's session is read.
+  await setImmediate();
+  assert.ok(
+    !parkedChildren(context.location.directory).includes(childID),
+    "the running bridge holds the child it took",
+  );
+  await bystander.close();
+  assert.ok(
+    parkedChildren(context.location.directory).includes(childID),
+    "a bridge hands on the child it took when it closes",
   );
   const claiming = createClientBridge(
     context,

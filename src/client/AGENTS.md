@@ -21,7 +21,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   versioned hand-off key for `successorMs`; the next bridge in the same directory claims them in
   `start()` and restores only children it finds under the same parent. A bridge without OmO's
   notices claims nothing, and one that fails to start or stops before it restores parks what it
-  claimed again for the time left.
+  claimed again for the time left. A started bridge registers under the versioned claimers key
+  and takes a hand-off parked again later if it was handed on before that bridge started; it
+  stops claiming at the start of `stop()` and `close()`.
 
 ## Requests and session status
 

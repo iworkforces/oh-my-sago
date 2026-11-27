@@ -127,6 +127,12 @@ const loopbacksKey = Symbol.for("omsago.bridge.loopbacks.v1");
  * another key.
  */
 const handOffsKey = Symbol.for("omsago.bridge.handoffs.v1");
+/**
+ * Running bridges by directory, each as a function without arguments that claims what was handed on
+ * there. A bridge that claims a hand-off and cannot hold it parks it again, and a bridge that started
+ * after the hand-off but before that, such as one for another workspace of the directory, takes it.
+ */
+const claimersKey = Symbol.for("omsago.bridge.claimers.v1");
 const successorPollMs = 50;
 /** How long a starting bridge waits to look up the sessions a closed one handed on. */
 const takeOverMs = 5_000;
@@ -140,6 +146,10 @@ function isSet(value: unknown): value is Set<unknown> {
 }
 
 function isRoute(value: unknown): value is Route {
+  return typeof value === "function";
+}
+
+function isClaimer(value: unknown): value is () => void {
   return typeof value === "function";
 }
 
@@ -196,6 +206,7 @@ const handedLaunch = z.object({
 });
 const parkedHandOff = z.object({
   expires: z.number(),
+  handed: z.number().optional(),
   handOff: z.object({
     children: z.array(
       z.object({
@@ -219,35 +230,54 @@ const parkedHandOff = z.object({
   }),
 });
 
-/** Leaves a closed bridge's adopted children for the next bridge that starts in its directory. */
-function park(directory: string, handOff: IdleHoldHandOff, ms: number): void {
+/**
+ * Leaves a closed bridge's adopted children, handed on at `handed`, for the next bridge that starts
+ * in its directory, and offers them to the bridges running there.
+ */
+function park(directory: string, handOff: IdleHoldHandOff, ms: number, handed = Date.now()): void {
   if (
     ms <= 0 ||
     (handOff.children.length === 0 && handOff.launches.length === 0 && handOff.notices.length === 0)
   )
     return;
-  const unpark = register(handOffsKey, directory, { handOff, expires: Date.now() + ms });
+  const unpark = register(handOffsKey, directory, { handOff, expires: Date.now() + ms, handed });
   setTimeout(unpark, ms).unref();
+  const claimers = sharedRegistry(claimersKey).get(directory);
+  if (isSet(claimers)) for (const claim of [...claimers]) if (isClaimer(claim)) claim();
 }
 
-type ParkedHandOff = { readonly handOff: IdleHoldHandOff; readonly expires: number };
+type ParkedHandOff = {
+  readonly handOff: IdleHoldHandOff;
+  readonly expires: number;
+  readonly handed?: number | undefined;
+};
 
-/** Takes what closed bridges in the directory handed on and did not let lapse. */
-function claimHandOffs(directory: string): ParkedHandOff[] {
+/**
+ * Takes what closed bridges in the directory handed on and did not let lapse, or with `since`, only
+ * what they handed on by then.
+ */
+function claimHandOffs(directory: string, since?: number): ParkedHandOff[] {
   const registry = sharedRegistry(handOffsKey);
   const entries = registry.get(directory);
   if (!isSet(entries)) return [];
-  registry.delete(directory);
   const now = Date.now();
-  return [...entries].flatMap((entry) => {
+  const claimed: ParkedHandOff[] = [];
+  for (const entry of entries) {
     const parked = parkedHandOff.safeParse(entry);
-    return parked.success && parked.data.expires > now ? [parked.data] : [];
-  });
+    if (parked.success && parked.data.expires > now) {
+      const { handed } = parked.data;
+      if (since !== undefined && (handed === undefined || handed > since)) continue;
+      claimed.push(parked.data);
+    }
+    entries.delete(entry);
+  }
+  if (entries.size === 0 && registry.get(directory) === entries) registry.delete(directory);
+  return claimed;
 }
 
 /** Leaves a claim this bridge cannot hold for the next bridge, for the time it had left. */
-function unclaim(directory: string, { handOff, expires }: ParkedHandOff): void {
-  park(directory, handOff, expires - Date.now());
+function unclaim(directory: string, { handOff, expires, handed }: ParkedHandOff): void {
+  park(directory, handOff, expires - Date.now(), handed);
 }
 
 /**
@@ -591,6 +621,28 @@ export function createClientBridge(
   /** What this bridge adopted, taken once before stopping releases it, and parked once closed. */
   let handOff: IdleHoldHandOff | undefined;
   let parked = false;
+  // Set once this bridge stops or closes, when it stops claiming and checking what was handed on.
+  let leaving = false;
+  const taking = new AbortController();
+  let stopClaiming = (): void => undefined;
+  const leave = (): void => {
+    leaving = true;
+    stopClaiming();
+    taking.abort();
+  };
+  const lookUp = async (handedOn: readonly ParkedHandOff[], signal: AbortSignal) =>
+    handedOn.length === 0
+      ? new Set<string>()
+      : await stillHere(
+          context,
+          handedOn.map((handed) => handed.handOff),
+          AbortSignal.any([signal, taking.signal, AbortSignal.timeout(takeOverMs)]),
+        );
+  // A bridge that is leaving, or whose holds stopped, holds none of these; the next bridge can.
+  const hold = (handedOn: readonly ParkedHandOff[], kept: ReadonlySet<string>): void => {
+    for (const handed of handedOn)
+      if (leaving || !holds.restore(handed.handOff, kept)) unclaim(directory, handed);
+  };
   const release = (): void => {
     retries.stop();
     waits.clear();
@@ -604,6 +656,7 @@ export function createClientBridge(
     subagents: (parentID) => events.subagents(parentID),
     watchSubagents: (request, signal) => events.watchSubagents(request, signal),
     start: async (hooks, omo = { notices: true }) => {
+      const startedAt = Date.now();
       if (!omo.notices) holds.stop();
       if (omo.taskTtlMs !== undefined) holds.expireLaunchesAfter(omo.taskTtlMs);
       // Without OmO's notices this bridge holds no idle, so it leaves what was handed on alone.
@@ -613,25 +666,31 @@ export function createClientBridge(
       try {
         [, kept] = await Promise.all([
           events.start(hooks, omo.notices),
-          handedOn.length === 0
-            ? new Set<string>()
-            : stillHere(
-                context,
-                handedOn.map((handed) => handed.handOff),
-                AbortSignal.any([checks.signal, AbortSignal.timeout(takeOverMs)]),
-              ),
+          lookUp(handedOn, checks.signal),
         ]);
       } catch (error) {
         checks.abort();
         for (const handed of handedOn) unclaim(directory, handed);
         throw error;
       }
-      // A stop or close during startup stopped the holds; the next bridge can still take these.
-      for (const handed of handedOn)
-        if (!holds.restore(handed.handOff, kept)) unclaim(directory, handed);
+      hold(handedOn, kept);
       started = true;
+      if (!omo.notices || leaving) return;
+      // What was handed on before this bridge started is its to take; a later hand-off belongs to
+      // the bridge that starts after it, not to one that was already running.
+      const claim = (): void => {
+        const claimed = claimHandOffs(directory, startedAt);
+        if (claimed.length === 0) return;
+        void lookUp(claimed, taking.signal).then((found) => {
+          hold(claimed, found);
+        });
+      };
+      stopClaiming = register(claimersKey, directory, claim);
+      // Another bridge may have parked one again while this one started.
+      claim();
     },
     stop: async () => {
+      leave();
       try {
         await events.stop();
       } finally {
@@ -639,6 +698,7 @@ export function createClientBridge(
       }
     },
     close: async () => {
+      leave();
       if (!closed) transport.retire(handOffRoute(directory, successorMs, transport.forward));
       closed = true;
       unregister();
