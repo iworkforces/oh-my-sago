@@ -6,15 +6,21 @@ import { z } from "zod";
 import {
   AgentMode,
   NativeAgentName,
+  NativeTool,
   OmoAgentName,
   PartKind,
+  PermissionEffect,
   RecordType,
   SessionOutcome,
   ToolStateStatus,
 } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
-import { planningFixture as f, planningModes as modes } from "./provider-plugin/planning.js";
-import { testModel } from "./scripted-provider.js";
+import {
+  planningFixture as f,
+  planningModes as modes,
+  prometheusPatchCase,
+} from "./provider-plugin/planning.js";
+import { gptModel, testModel } from "./scripted-provider.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 const sago = f.sisyphus;
@@ -44,7 +50,10 @@ await writeConfig();
 const sources = ["./provider-plugin/", "./omsago-plugin/"].map((path) =>
   fileURLToPath(new URL(path, import.meta.url)),
 );
-await using host = await cliHost(directory, sources);
+// OmO denies `task` globally and allows it for its own primary agents, so native Build opts in.
+await using host = await cliHost(directory, sources, {
+  agent: { [NativeAgentName.Build]: { permission: { task: PermissionEffect.Allow } } },
+});
 const stateFiles = async () =>
   (
     await Array.fromAsync(
@@ -84,8 +93,10 @@ const childrenOf = async (id: string) =>
   sessionsResponse
     .parse(await host.request("/api/session"))
     .data.filter(({ parentID }) => parentID === id);
-const create = async (agent: string = sago) =>
-  sessionResponse.parse(await host.request("/api/session", { agent, model: testModel })).data.id;
+const create = async (
+  agent: string = sago,
+  selected: typeof testModel | typeof gptModel = testModel,
+) => sessionResponse.parse(await host.request("/api/session", { agent, model: selected })).data.id;
 const getAgents = async () =>
   z
     .object({ data: z.array(z.object({ id: z.string(), mode: z.enum(AgentMode) })) })
@@ -272,4 +283,35 @@ const missing = await turn(await create(), goal(modes.ordered));
 await verify(missing, [], "denied");
 assert.deepEqual(await stateFiles(), filesAfterReload);
 
-console.log(JSON.stringify({ planning: "passed" }));
+// Prometheus writes plan Markdown only, also through the native `patch` a GPT model is offered.
+async function prometheusPatch(file: string) {
+  const patched = await turn(
+    await create(OmoAgentName.Prometheus, gptModel),
+    [prometheusPatchCase, file].join("\n"),
+  );
+  const detail = JSON.stringify(patched.messages);
+  const part = assistantParts(patched.messages).find(
+    (entry) => entry.type === PartKind.Tool && entry.name === NativeTool.Patch,
+  );
+  assert.ok(part?.state !== undefined, detail);
+  return { state: part.state, detail };
+}
+const outsideFile = "prometheus-outside.txt";
+const outside = await prometheusPatch(outsideFile);
+assert.equal(outside.state.status, ToolStateStatus.Error, outside.detail);
+const refusal = JSON.stringify(outside.state.error);
+assert.ok(refusal.includes("[prometheus-md-only]"), outside.detail);
+assert.ok(refusal.includes(outsideFile), outside.detail);
+assert.equal(await Bun.file(join(directory, outsideFile)).exists(), false, outside.detail);
+// OmO rewrites a relative header to its real path right after the colon, so the patch it allows
+// reaches the native tool only once omsago restores the space the native parser requires.
+const planFile = join(".omo", "plans", "prometheus-patch.md");
+const plan = await prometheusPatch(planFile);
+assert.equal(plan.state.status, ToolStateStatus.Completed, plan.detail);
+assert.equal(
+  await Bun.file(join(directory, planFile)).text(),
+  "patched by Prometheus\n",
+  plan.detail,
+);
+
+console.log(JSON.stringify({ planning: "passed", prometheusPatch: "passed" }));

@@ -83,3 +83,33 @@ test("ended text, finished assistants and user messages take no fragments", () =
     ]),
   ).toEqual([]);
 });
+
+test("legacy reads name native tools and their arguments the way OmO knows them", () => {
+  const call = (
+    name: string,
+    input: Record<string, string>,
+  ): SessionMessageAssistant["content"][number] => ({
+    type: "tool",
+    id: name,
+    name,
+    time: { created: 2, ran: 3 },
+    state: { status: "running", input, metadata: {} },
+  });
+  const patchText = "*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch";
+  const tools = legacyMessages(session, [
+    assistant([
+      call("shell", { command: "ls" }),
+      call("patch", { patchText }),
+      call("read", { path: "a.txt" }),
+      call("task", { prompt: "go" }),
+    ]),
+  ]).flatMap((message) =>
+    message.parts.flatMap((part) => (part.type === "tool" ? [[part.tool, part.state.input]] : [])),
+  );
+  expect(tools).toEqual([
+    ["bash", { command: "ls" }],
+    ["apply_patch", { patchText }],
+    ["read", { filePath: "a.txt" }],
+    ["task", { prompt: "go" }],
+  ]);
+});

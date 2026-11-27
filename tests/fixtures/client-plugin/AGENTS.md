@@ -16,7 +16,8 @@ covers shared CLI startup and cleanup.
 - [retry-recovery.ts](retry-recovery.ts): retry state on startup and after event stream gaps,
   including legacy status and the subagent list and watch RPCs.
 - [subagents.ts](subagents.ts): which active descendants count for `omsago.subagents`
-  during turns, retries, and background work, and when they drop out.
+  during turns, retries, and background work, and when they drop out. Also how its watch answers
+  before and after a seed, at its bound, and when the caller aborts or the bridge stops.
 - [todos.ts](todos.ts): legacy todo reads and update events, child isolation, compaction,
   and restored reads after restart.
 - [variants.ts](variants.ts): native model variant selection before a prompt and during a held

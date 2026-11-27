@@ -16,7 +16,12 @@ import {
   goalStatuses,
 } from "../enums.js";
 import { NativeSessionHook } from "../hooks.js";
-import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
+import {
+  type Subagent,
+  type SubagentWatchInput,
+  type SubagentWatchSnapshot,
+  subagentWatchMs,
+} from "../subagents.js";
 import { BridgeError, assertNever } from "./errors.js";
 import { catchUpReads } from "./event-catch-up.js";
 import {
@@ -69,14 +74,20 @@ const unavailableRpc = z.object({ type: z.literal(RpcErrorKind.Unavailable) });
 /** Delay before resubscribing after the native stream fails or ends, doubled per failed attempt. */
 const reconnectDelay = { initialMs: 100, maxMs: 5_000 } as const;
 
-/** Bounds on passive delivery, startup seeding and handler shutdown. */
+/** Bounds on passive delivery, startup seeding, handler shutdown and a subagent watch's wait. */
 export interface EventBounds {
   readonly passiveMs: number;
   readonly startMs: number;
   readonly stopMs: number;
+  readonly watchMs: number;
 }
 
-const defaultBounds: EventBounds = { startMs: 15_000, stopMs: 5_000, passiveMs: 16 };
+const defaultBounds: EventBounds = {
+  startMs: 15_000,
+  stopMs: 5_000,
+  passiveMs: 16,
+  watchMs: subagentWatchMs,
+};
 
 /**
  * v1 todos carry no `id`; OmO keys them by content and priority. The legacy SDK defines no
@@ -115,10 +126,20 @@ type SessionChange = Exclude<NativeEvent, PermissionWait>;
 export interface ClientEvents {
   start(hooks: LegacyEventSink, notices?: boolean): Promise<void>;
   queued(parentID: string, taskID: string): void;
-  /** Starts no handler from now on and waits up to `stopMs` for the one in flight; idempotent. */
+  /**
+   * Starts no handler from now on and waits up to `stopMs` for the one in flight; idempotent. Only
+   * the first call reports a failure; later ones wait for that stop to end.
+   */
   stop(): Promise<void>;
+  /** Stops, then forgets every session, even when stopping fails; for a closed bridge. */
+  close(): Promise<void>;
   /** A session's descendants doing work now, from the snapshots of this location's sessions. */
   subagents(parentID: string): Subagent[];
+  /**
+   * Answers a change to the session's descendants, the unchanged snapshot once `watchMs` passes, or
+   * the current snapshot when `signal` or a stop ends the wait; it never rejects for those. Until a
+   * seed lands it answers like `subagents`, and holds a request for the seed's snapshot.
+   */
   watchSubagents(input: SubagentWatchInput, signal: AbortSignal): Promise<SubagentWatchSnapshot>;
 }
 
@@ -130,18 +151,19 @@ export function clientEvents(
   state: ClientSessionState,
   bounds: Partial<EventBounds> = {},
 ): ClientEvents {
-  const { startMs, stopMs, passiveMs } = { ...defaultBounds, ...bounds };
+  const { startMs, stopMs, passiveMs, watchMs } = { ...defaultBounds, ...bounds };
   const controller = new AbortController();
   const sessions = new Map<string, SubagentSnapshot>();
   const subagents = new SubagentProjection({ sessions, retries, waits, holds });
+  // The projection is complete only once a seed lands. Until then a watch answers like a list.
   const watches = new SubagentWatch(
     (id) => subagents.rows(id),
     (id) => subagents.has(id),
+    { watchMs, unseeded: (id) => subagents.list(id) },
   );
   const refreshSubagents = (ids?: Iterable<string>): void => {
     watches.refresh(subagents.update(ids));
   };
-  const seeded = Promise.withResolvers<void>();
   // Keep a hash of what OmO was sent, not payloads a legacy hook may mutate after delivery.
   type Fingerprint = number | bigint;
   const fingerprint = (value: unknown): Fingerprint => Bun.hash(JSON.stringify(value));
@@ -204,23 +226,54 @@ export function clientEvents(
     else retries.clear(sessionID);
     foreign.add(sessionID);
   };
+  /** Forgets every session this bridge served. */
+  const forgetAll = (): void => {
+    for (const sessionID of catchUpRetries.keys()) cancelCatchUp(sessionID);
+    sessions.clear();
+    messages.clear();
+    seededUpTo.clear();
+    streams.clear();
+    settled.clear();
+    resynced.clear();
+    foreign.clear();
+    starts = undefined;
+    refreshSubagents();
+  };
   const halt = async (): Promise<void> => {
     retries.stop();
     controller.abort();
     if (running === undefined) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let late = false;
     const expired = new Promise<boolean>((resolve) => {
       timer = setTimeout(() => {
+        late = true;
         resolve(true);
       }, stopMs);
     });
+    // A failure after the bound has no caller left to see it.
+    const ended = running.then(
+      () => false,
+      (error: unknown) => {
+        if (!late) throw error;
+        console.error("Client bridge event subscription failed after it was stopped", error);
+        return false;
+      },
+    );
     try {
       // Only this wait is bounded: racing each handler would let the next event overtake it.
-      if (await Promise.race([running.then(() => false), expired]))
+      if (await Promise.race([ended, expired]))
         console.error(`Client bridge stopped while an event handler ran past ${stopMs}ms`);
     } finally {
       clearTimeout(timer);
     }
+  };
+  const stop = (): Promise<void> => {
+    if (stopping !== undefined) return stopping;
+    const halting = halt();
+    // The first caller sees a failure, as later ones only wait for this stop to end.
+    stopping = halting.catch(() => undefined);
+    return halting;
   };
   return {
     queued: (parentID, taskID) => starts?.queued(parentID, taskID),
@@ -953,7 +1006,7 @@ export function clientEvents(
           await reconcile(undefined, AbortSignal.any([signal, deadline.signal]));
           refreshSubagents();
           loaded = true;
-          seeded.resolve();
+          watches.seed();
           ready.resolve();
           return true;
         } catch (error) {
@@ -1125,14 +1178,19 @@ export function clientEvents(
         throw error;
       }
     },
-    stop(): Promise<void> {
-      stopping ??= halt();
-      return stopping;
+    stop,
+    async close(): Promise<void> {
+      try {
+        await stop();
+      } finally {
+        forgetAll();
+        // A handler that outlived the bound may still record a session as it unwinds.
+        void running?.then(forgetAll, forgetAll);
+      }
     },
     subagents: (parentID) => subagents.list(parentID),
     async watchSubagents(input, signal) {
       const live = AbortSignal.any([signal, controller.signal]);
-      await raceAbort(live, seeded.promise);
       return await watches.read(input, live);
     },
   };

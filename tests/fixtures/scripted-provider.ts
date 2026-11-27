@@ -16,6 +16,7 @@ export type Script = (
 ) => Promise<LanguageModelV3GenerateResult>;
 
 export const testModel = { providerID: "omsago-test", id: "scripted" } as const;
+export const gptModel = { providerID: testModel.providerID, id: "gpt-scripted" } as const;
 export const variantHeader = "x-omsago-variant";
 
 export function answer(text: string): LanguageModelV3GenerateResult {
@@ -40,6 +41,21 @@ export function aborted(signal: AbortSignal | undefined): Promise<never> {
       { once: true },
     );
   });
+}
+
+/** OpenCode offers `patch` instead of `edit` and `write` only to a GPT model. */
+export async function addGptModel(context: Plugin.Context): Promise<() => Promise<void>> {
+  const providerID = Provider.ID.make(gptModel.providerID);
+  const { dispose } = await context.provider.transform((editor) => {
+    editor.models.set(providerID, [
+      ...(editor.get(providerID)?.models.values() ?? []),
+      {
+        ...Model.Info.default(providerID, Model.ID.make(gptModel.id)),
+        package: "aisdk:omsago-test",
+      },
+    ]);
+  });
+  return dispose;
 }
 
 export function scriptedProvider(script: Script, variants: readonly string[] = []): Plugin.Plugin {

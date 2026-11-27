@@ -65,7 +65,7 @@ export function nativeEditReview(event: SessionPrompt): void {
   if (event.prompt.text === equivalentText) event.prompt.files?.reverse();
 }
 
-/** Only 2.4.1 is qualified for private image normalization. Other hosts bind the input bytes. */
+/** Only 2.4.1 and 2.4.2 are qualified for private image normalization. Others bind input bytes. */
 export function imageExpectation(
   expected: MentionOutcome,
   stored: {
@@ -75,7 +75,11 @@ export function imageExpectation(
   version: string,
 ): MentionOutcome {
   const text = expected.native.text;
-  if (version === "2.4.1" || (text !== normalizedText && text !== replacedImageText))
+  if (
+    version === "2.4.1" ||
+    version === "2.4.2" ||
+    (text !== normalizedText && text !== replacedImageText)
+  )
     return expected;
   const [input] = expected.hook.attachments;
   const [image] = stored.files ?? [];

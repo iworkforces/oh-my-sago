@@ -2,6 +2,7 @@ import { isAbsolute, posix } from "node:path";
 import type { Hooks, ToolContext } from "@opencode-ai/plugin";
 import type { SkillInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
+import type { SessionContext } from "@opencode/plugin/promise/session";
 import type { Info } from "@opencode/plugin/promise/tool";
 import { z } from "zod";
 import {
@@ -10,6 +11,7 @@ import {
   degradedMetadata,
   errorMessage,
   inputSchema,
+  jsonRecord,
   legacyArguments,
   legacyName,
   metadata,
@@ -19,7 +21,7 @@ import { mcpAction } from "./mcp.js";
 import { nativeAction } from "./permissions.js";
 import { LegacyTool, NativeAction, NativeTool, ToolContentKind } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
-import { LegacyHook, NativeToolHook } from "../hooks.js";
+import { LegacyHook, NativeSessionHook, NativeToolHook } from "../hooks.js";
 import { nativeTodoListKey } from "../native-todo.js";
 
 type ToolArgs = NonNullable<Hooks["tool"]>[string]["args"];
@@ -125,7 +127,7 @@ export async function prepareTools(
       description: definition.description,
       input: described,
       output: { type: "string" },
-      options: { codemode: false },
+      options: { codemode: false, permission: nativeAction(name) },
       async execute(input: Json, call) {
         call.signal.throwIfAborted();
         const progress = new Map<Promise<void>, number>();
@@ -238,41 +240,74 @@ export async function prepareTools(
       },
     });
   }
-  const definitions = [...(await context.tool.list()), ...tools];
   const prepared: Info[] = [];
-  for (const definition of definitions) {
-    const id = "id" in definition && typeof definition.id === "string" ? definition.id : undefined;
-    const native = id !== undefined;
-    let schema: string;
+  for (const definition of tools) {
     let output: { description: string; parameters: JsonRecord };
     try {
-      const parameters = inputSchema(definition.input);
-      schema = JSON.stringify(parameters);
-      output = { description: definition.description, parameters };
-      await hooks[LegacyHook.ToolDefinition]?.(
-        { toolID: legacyName(id ?? definition.name) },
-        output,
-      );
+      output = { description: definition.description, parameters: inputSchema(definition.input) };
+      await hooks[LegacyHook.ToolDefinition]?.({ toolID: definition.name }, output);
     } catch (error) {
       console.warn("omsago: Leaving tool as registered after a failed definition", {
-        tool: id ?? definition.name,
+        tool: definition.name,
         reason: errorMessage(error),
       });
       // A custom tool exists only here, so it registers as defined without the failed reshaping.
-      if (!native) prepared.push(definition);
+      prepared.push(definition);
       continue;
     }
-    const reshaped = JSON.stringify(output.parameters) !== schema;
-    // The Promise editor rewraps an updated tool's execute on the plugin runtime, which drops the
-    // caller's context; native events such as `form.created` then lose the location the TUI needs.
-    if (native && !reshaped && output.description === definition.description) continue;
-    prepared.push({
-      ...definition,
-      description: output.description,
-      input: native && !reshaped ? definition.input : output.parameters,
-    });
+    prepared.push({ ...definition, description: output.description, input: output.parameters });
   }
   return prepared;
+}
+
+/**
+ * OpenCode offers each request the native tools its model and agent may use, such as `patch` or
+ * `edit` and `write` by model. OmO writes every definition it has seen into the prompt of this
+ * request and each later one as a tool to call, so a native tool is defined, under its native ID,
+ * only when a request offers it. The definition reshapes that request's tool and leaves the registered one alone: the
+ * Promise editor rewraps an updated tool's execute on the plugin runtime, which drops the caller's
+ * context, and native events such as `form.created` then lose the location the TUI needs.
+ */
+async function defineOfferedTools(
+  context: Plugin.Context,
+  define: NonNullable<Hooks[typeof LegacyHook.ToolDefinition]>,
+): Promise<AsyncDisposableStack> {
+  await using scope = new AsyncDisposableStack();
+  const natives = new Set((await context.tool.list()).map(({ id }) => id));
+  const failed = new Set<string>();
+  const offer = async (event: SessionContext) => {
+    for (const [id, offered] of Object.entries(event.tools)) {
+      if (!natives.has(id)) continue;
+      const schema = JSON.stringify(offered.input);
+      let output: { description: string; parameters: JsonRecord };
+      try {
+        output = { description: offered.description, parameters: jsonRecord.parse(offered.input) };
+        await define({ toolID: id }, output);
+        output = {
+          description: z.string().parse(output.description),
+          parameters: jsonRecord.parse(output.parameters),
+        };
+      } catch (error) {
+        if (!failed.has(id))
+          console.warn("omsago: Offering a tool as registered after a failed definition", {
+            tool: id,
+            reason: errorMessage(error),
+          });
+        failed.add(id);
+        continue;
+      }
+      if (
+        output.description === offered.description &&
+        JSON.stringify(output.parameters) === schema
+      )
+        continue;
+      event.tools[id] = { ...offered, description: output.description, input: output.parameters };
+    }
+  };
+  scope.defer((await context.session.hook(NativeSessionHook.Context, offer)).dispose);
+  scope.defer((await context.session.hook(NativeSessionHook.Generate, offer)).dispose);
+  scope.defer((await context.session.hook(NativeSessionHook.Compaction, offer)).dispose);
+  return scope.move();
 }
 
 export async function registerTools(
@@ -282,15 +317,11 @@ export async function registerTools(
   observer: LegacyObserver,
 ): Promise<() => Promise<void>> {
   await using scope = new AsyncDisposableStack();
+  const define = hooks[LegacyHook.ToolDefinition];
+  // The registry lists only native tools until the transform below adds the custom ones.
+  if (define !== undefined) scope.use(await defineOfferedTools(context, define));
   const transform = await context.tool.transform((editor) => {
-    for (const definition of definitions) {
-      if ("id" in definition && typeof definition.id === "string") {
-        editor.update(definition.id, (tool) => {
-          tool.description = definition.description;
-          tool.input = definition.input;
-        });
-      } else editor.add(definition);
-    }
+    for (const definition of definitions) editor.add(definition);
   });
   scope.defer(transform.dispose);
   const before = await context.tool.hook(NativeToolHook.ExecuteBefore, async (event) => {

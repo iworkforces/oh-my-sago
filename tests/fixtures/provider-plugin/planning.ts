@@ -43,13 +43,15 @@ export const planningModes = {
   second: "Queue planning case: repeated rejection.",
 } as const;
 
+/** A prompt line whose next line names the file the scripted reply adds with the native `patch`. */
+export const prometheusPatchCase = "Prometheus patch case:";
+
 const blockedTools = new Set<string>([
   LegacyTool.Write,
   LegacyTool.Edit,
   LegacyTool.Bash,
-  NativeTool.WriteFile,
-  NativeTool.EditFile,
-  NativeTool.RunShell,
+  NativeTool.Patch,
+  NativeTool.Shell,
   "apply_patch",
   "plan_enter",
   "plan_exit",
@@ -86,6 +88,36 @@ function task(
   };
 }
 
+function patching(
+  request: Parameters<Script>[0],
+  start: number,
+  file: string,
+): Awaited<ReturnType<Script>> {
+  if (request.prompt.slice(start + 1).some((message) => message.role === MessageRole.Tool))
+    return answer("Patch attempted");
+  const tools = (request.tools ?? []).map(({ name }) => name);
+  if (
+    !tools.includes(NativeTool.Patch) ||
+    tools.includes(NativeTool.Edit) ||
+    tools.includes(NativeTool.Write)
+  )
+    return answer("Patch is not the file tool offered: " + tools.join(", "));
+  return {
+    ...answer(""),
+    content: [
+      {
+        type: ContentKind.ToolCall,
+        toolCallId: "prometheus-patch",
+        toolName: NativeTool.Patch,
+        input: JSON.stringify({
+          patchText: `*** Begin Patch\n*** Add File: ${file}\n+patched by Prometheus\n*** End Patch`,
+        }),
+      },
+    ],
+    finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+  };
+}
+
 export function planningScript(
   request: Parameters<Script>[0],
 ): Awaited<ReturnType<Script>> | undefined {
@@ -108,6 +140,8 @@ export function planningScript(
   const input = user.content
     .flatMap((part) => (part.type === ContentKind.Text ? [part.text] : []))
     .join("\n");
+  const [marker, file] = input.split("\n");
+  if (marker === prometheusPatchCase && file !== undefined) return patching(request, start, file);
   const mode = Object.entries(planningModes).find(([, text]) => input.includes(text))?.[0];
   if (
     mode === undefined &&
@@ -140,7 +174,7 @@ export function planningScript(
       const blocked = tools.filter((name) => blockedTools.has(name));
       if (blocked.length > 0)
         return answer("Unexpected writable or handoff tools: " + blocked.join(", "));
-      if (!tools.includes(NativeTool.ReadFile) && !tools.includes(LegacyTool.Read))
+      if (!tools.includes(NativeTool.Read))
         return answer("Read tool not available: " + tools.join(", "));
       if (input.includes(f.blocker)) return answer(f.revised);
       if (input.includes(f.advice)) return answer(f.draft);

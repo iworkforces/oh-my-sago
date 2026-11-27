@@ -8,7 +8,7 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   has a toast emitter. Register user discovery before initializing OmO.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
-  before sessions.
+  before sessions, so a request's native tool definitions reach OmO before its system transform.
 - Read OmO config only after OmO has had a chance to migrate older config files. Start the bridge
   last, after registration, with the background notification flag and task TTL from that config.
 - Defer each disposer as setup succeeds so a later failure unwinds earlier registrations.
@@ -30,6 +30,10 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
 - Start with a cursorless `watch` for the snapshot, then pass the returned cursor to wait for
   changes. Fall back to polling `list` only on `rpc.method_not_found`. Cancel pending requests
   on session change or unmount. The sidebar shows the retry attempt and its scheduled local time.
+- Give each watch a deadline past the server's `subagentWatchMs`. A watch that outlasts it is
+  abandoned and asked again cursorless at once, with no warning. Other unexpected failures warn
+  once. OpenCode gives a TUI plugin one `context.client` for the life of its context, so don't
+  track client changes.
 - Keep the slot and subscriptions on the same disposable stack so a failed registration
   unwinds earlier listeners and normal teardown removes both the slot and listeners.
 
@@ -43,6 +47,10 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   (running, retrying, or waiting), oldest first, and may include `retry: { attempt, next }`.
   A waiting row may include `work`: only the kinds of its own background work, in
   `BackgroundWorkKind` order, never commands, job IDs, or paths.
+- `subagentWatchMs` is the longest the server holds a `watch`. When it passes, or the caller or
+  the bridge stops waiting, `watch` answers the unchanged (or current) `{ cursor, rows }` instead
+  of failing, so both bounds stay off the wire. Until the first seed lands it answers like `list`
+  and changes its cursor once the seed does.
 - Use [enums.ts](./enums.ts) for shared discriminators and [hooks.ts](./hooks.ts) for hook names
   checked against the native and legacy SDKs. Keep dynamic wire keys with the schema or
   protocol that owns them; ordinary typed object properties do not need separate constants.

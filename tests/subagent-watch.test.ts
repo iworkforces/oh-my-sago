@@ -1,8 +1,8 @@
-import assert from "node:assert/strict";
 import { expect, spyOn, test } from "bun:test";
+import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
 import { SubagentWatch } from "../src/client/subagent-watch.js";
-import { SubagentProjection } from "../src/client/subagents.js";
-import type { Subagent } from "../src/subagents.js";
+import { SubagentProjection, subagentSnapshot } from "../src/client/subagents.js";
+import type { Subagent, SubagentWatchSnapshot } from "../src/subagents.js";
 import { EventSource, eventSession } from "./fixtures/client-plugin/event-source.js";
 
 test("deep watched scopes ignore an unchanged row but publish a changed leaf and a moved inactive subtree", async () => {
@@ -125,7 +125,7 @@ test("absent watch cursors wait for creation without retaining a projection for 
   const abort = new AbortController();
   const canceled = watches.read({ sessionID, cursor: absent.cursor }, abort.signal);
   abort.abort();
-  await assert.rejects(canceled, (error: unknown) => error === abort.signal.reason);
+  expect(await canceled).toEqual(absent);
   ids.add(sessionID);
   watches.refresh();
   expect(visited).toEqual([sessionID]);
@@ -151,7 +151,7 @@ test("full refresh after 1,000 navigations visits only the most recently used id
     const navigation = new AbortController();
     const pending = watches.read({ sessionID, cursor: snapshot.cursor }, navigation.signal);
     navigation.abort();
-    await assert.rejects(pending, (error: unknown) => error === navigation.signal.reason);
+    expect(await pending).toEqual(snapshot);
     return snapshot;
   };
   for (const id of sessionIDs.slice(0, 872)) await navigate(id);
@@ -174,7 +174,7 @@ test("full refresh after 1,000 navigations visits only the most recently used id
   const next = new AbortController();
   const pending = watches.read({ sessionID: "872", cursor: fresh.cursor }, next.signal);
   next.abort();
-  await assert.rejects(pending, (error: unknown) => error === next.signal.reason);
+  expect(await pending).toEqual(fresh);
 });
 
 test("live scopes have their own capacity and become bounded when their waits resolve", async () => {
@@ -233,4 +233,169 @@ test("deletion answers both readers without dropping a new waiter for the same I
   const recreated = await replacement;
   expect(recreated.cursor).not.toBe(existing.cursor);
   expect(recreated.cursor).not.toBe(absent.cursor);
+});
+
+test("a watch held past the bound answers its unchanged snapshot, and its scope is capped as idle", async () => {
+  const watchMs = 30;
+  const { signal } = new AbortController();
+  let projections = 0;
+  const watches = new SubagentWatch(
+    () => {
+      projections++;
+      return [];
+    },
+    () => true,
+    { watchMs },
+  );
+  const first: SubagentWatchSnapshot[] = [];
+  const held: Promise<SubagentWatchSnapshot>[] = [];
+  for (let index = 0; index < 129; index++) {
+    const sessionID = String(index);
+    const snapshot = await watches.read({ sessionID }, signal);
+    first.push(snapshot);
+    held.push(watches.read({ sessionID, cursor: snapshot.cursor }, signal));
+  }
+  const started = performance.now();
+  expect(await Promise.all(held)).toEqual(first);
+  expect(performance.now() - started).toBeGreaterThanOrEqual(watchMs - 5);
+
+  // The expired waits are idle now, so the cap applies to them as it does to a refreshed wait.
+  projections = 0;
+  watches.refresh();
+  expect(projections).toBe(128);
+});
+
+test("an aborted watch answers its current snapshot, and an absent session keeps no waiter", async () => {
+  const ids = new Set<string>();
+  const visited: string[] = [];
+  const watches = new SubagentWatch(
+    (id) => {
+      visited.push(id);
+      return [];
+    },
+    (id) => ids.has(id),
+  );
+  const { signal } = new AbortController();
+  const sessionID = "missing";
+  const absent = await watches.read({ sessionID }, signal);
+  const caller = new AbortController();
+  const held = watches.read({ sessionID, cursor: absent.cursor }, caller.signal);
+  caller.abort();
+  expect(await held).toEqual(absent);
+  expect(await watches.read({ sessionID, cursor: absent.cursor }, AbortSignal.abort())).toEqual(
+    absent,
+  );
+
+  ids.add(sessionID);
+  watches.refresh();
+  expect(visited).toEqual([]);
+});
+
+test("stopping the bridge answers a held watch with its snapshot", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("parent"));
+  await source.run(async (events) => {
+    const signal = AbortSignal.timeout(5_000);
+    const snapshot = await events.watchSubagents({ sessionID: "parent" }, signal);
+    const held = events.watchSubagents({ sessionID: "parent", cursor: snapshot.cursor }, signal);
+    await events.stop();
+    expect(await held).toEqual(snapshot);
+    expect(
+      await events.watchSubagents({ sessionID: "parent", cursor: snapshot.cursor }, signal),
+    ).toEqual(snapshot);
+    expect(signal.aborted).toBe(false);
+  });
+});
+
+test("before a seed lands a watch answers like a list, and the seed changes its cursor", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("parent"), {
+    ...eventSession("child"),
+    parentID: "parent",
+    time: { created: 1, updated: 2, busy: 3 },
+  });
+  const listing = source.list;
+  let failing = true;
+  source.list = async (directory) => {
+    if (failing) throw new Error("fixture seed failure");
+    return await listing(directory);
+  };
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await source.run(async (events) => {
+      const signal = AbortSignal.timeout(10_000);
+      const unseeded = await events.watchSubagents({ sessionID: "parent" }, signal);
+      expect(unseeded.rows).toEqual([]);
+      const seeded = events.watchSubagents(
+        { sessionID: "parent", cursor: unseeded.cursor },
+        signal,
+      );
+      failing = false;
+      const landed = await seeded;
+      expect(landed.cursor).not.toBe(unseeded.cursor);
+      expect(landed.rows.map(({ id }) => id)).toEqual(["child"]);
+    });
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+test("a seed that keeps failing parks no watch past the bound", async () => {
+  const source = new EventSource();
+  source.list = async () => {
+    throw new Error("fixture seed failure");
+  };
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const watchMs = 30;
+    await source.run(
+      async (events) => {
+        const signal = AbortSignal.timeout(10_000);
+        const unseeded = await events.watchSubagents({ sessionID: "parent" }, signal);
+        const started = performance.now();
+        expect(
+          await events.watchSubagents({ sessionID: "parent", cursor: unseeded.cursor }, signal),
+        ).toEqual(unseeded);
+        expect(performance.now() - started).toBeGreaterThanOrEqual(watchMs - 5);
+        expect(signal.aborted).toBe(false);
+      },
+      { watchMs },
+    );
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+test("a busy child keeps its step's model when its context already holds that execution's idle", () => {
+  const model = { id: "m", providerID: "p" };
+  const child = (time: SessionInfo["time"]): SessionInfo => ({
+    ...eventSession("child"),
+    parentID: "parent",
+    time,
+  });
+  const step = (created: number): SessionMessageInfo => ({
+    id: `assistant-${created}`,
+    type: "assistant",
+    agent: "agent",
+    time: { created },
+    model,
+    content: [],
+  });
+  const ended = (created: number): SessionMessageInfo => ({
+    id: `idle-${created}`,
+    type: "idle",
+    time: { created },
+    outcome: "succeeded",
+  });
+  const user: SessionMessageInfo = { id: "user", type: "user", time: { created: 3 }, text: "go" };
+
+  // Read as busy, while the context read after it holds the step and that execution's idle.
+  expect(
+    subagentSnapshot(child({ created: 0, updated: 1, busy: 2 }), [user, step(4), ended(5)]),
+  ).toMatchObject({ model });
+  // A new execution has run no step yet; the previous execution's idle and model are not its own.
+  expect(
+    subagentSnapshot(child({ created: 0, updated: 7, busy: 7, idle: 5 }), [step(4), ended(5)])
+      .model,
+  ).toBeUndefined();
 });

@@ -60,6 +60,12 @@ type WatchShape = {
 export type SubagentWatchInput = z.infer<WatchShape["input"]>;
 export type SubagentWatchSnapshot = z.infer<WatchShape["output"]>;
 
+/**
+ * How long the server holds a `watch` for a change before it answers the unchanged cursor and
+ * rows. A client that waits longer hears that answer before it gives up on the request.
+ */
+export const subagentWatchMs: number = 30_000;
+
 /** Lists or watches a session's active descendants, oldest first; empty when none is active. */
 export const subagentsRpc: {
   readonly id: typeof subagentsRpcID;

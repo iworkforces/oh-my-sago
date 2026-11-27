@@ -11,7 +11,6 @@ import {
   LegacyTool,
   MessageRole,
   NativeAgentName,
-  NativeTool,
   OmoAgentName,
   PermissionEffect,
   PlanStep,
@@ -41,7 +40,7 @@ import {
 
 export { fathos } from "./fathos-plan.js";
 const readActions = [LegacyTool.Read, LegacyTool.Glob, LegacyTool.Grep, LegacyTool.List] as const;
-const readTools = new Set<string>([...readActions, NativeTool.ReadFile]);
+const readTools = new Set<string>(readActions);
 const toolHookError = "error" satisfies ToolHooks[typeof NativeToolHook.ExecuteAfter]["status"];
 const planningTask = z.looseObject({
   category: z.string().optional(),

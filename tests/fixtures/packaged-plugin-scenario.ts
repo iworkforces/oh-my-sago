@@ -124,8 +124,27 @@ await Bun.write(
   overridePath,
   `---\nname: generate-image\ndescription: Project image skill\n---\n${overrideContent}\n`,
 );
+// A watch the server holds when its plugin reloads ends at once: the host answers it with the
+// snapshot or reports the RPC unavailable, and never an internal failure.
+const held = client
+  .rpc(subagentsRpc)
+  .watch(
+    { sessionID: "ses_packaged_smoke", cursor: snapshot.cursor },
+    { signal: AbortSignal.timeout(20_000) },
+  )
+  .then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+// Another round trip, so the server has the held request by the time its plugin reloads.
+await client
+  .rpc(subagentsRpc)
+  .watch({ sessionID: "ses_packaged_barrier" }, { signal: AbortSignal.timeout(10_000) });
 await host.request("/api/location/reload", {});
 await host.waitForPlugins([plugin]);
+const ended = await held;
+if ("value" in ended) assert.deepEqual(ended.value, snapshot);
+else assert.equal(z.object({ type: z.string() }).parse(ended.error).type, "rpc.unavailable");
 const reloaded = await nativeSkills();
 assert.deepEqual(
   reloaded

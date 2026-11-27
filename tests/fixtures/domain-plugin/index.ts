@@ -9,16 +9,24 @@ import { registerDomains } from "../../../src/domains/index.js";
 import {
   AgentMode,
   ContentKind,
+  LegacyTool,
   MessageRole,
   McpServerType,
+  NativeAction,
   NativeTool,
   PartKind,
   PermissionEffect,
   ReasoningEffort,
   TodoStatus,
 } from "../../../src/enums.js";
-import { DomainFixtureAgent } from "../identities.js";
-import { answer, scriptedProvider, type Script, variantHeader } from "../scripted-provider.js";
+import { DomainFixtureAgent, DomainFixturePatch } from "../identities.js";
+import {
+  addGptModel,
+  answer,
+  scriptedProvider,
+  type Script,
+  variantHeader,
+} from "../scripted-provider.js";
 
 const seededAgents = DomainFixtureAgent.Seeded;
 const configuredServer = "bridge-configured";
@@ -26,6 +34,8 @@ const configuredServer = "bridge-configured";
 const nativeServer = "bridge-native";
 /** Probe modes whose permission request reached the legacy `permission.ask` hook. */
 const probed = new Set<string>();
+/** Every permission type the legacy `permission.ask` hook saw. */
+const askedTypes = new Set<string>();
 const probeArgs = z.object({ mode: z.string() });
 const todoProbes = ["fixture todo", "throw-after", "invalid-after"] as const;
 
@@ -69,6 +79,14 @@ const hooks: Hooks = {
         };
       },
     }),
+    // Named like OmO's delegating tool, which no native tool shares.
+    task: tool({
+      description: "Delegate work like OmO's task tool.",
+      args: { prompt: tool.schema.string() },
+      async execute() {
+        return "unreachable";
+      },
+    }),
     bridge_unrepresentable: tool({
       description: "Accept a Date, which JSON Schema cannot represent.",
       args: { when: tool.schema.date() },
@@ -93,6 +111,11 @@ const hooks: Hooks = {
     }
     if (event.tool === "bridge_probe" && probeArgs.parse(output.args).mode === "throw-before")
       throw new Error("fixture before hook failure");
+    if (event.tool === LegacyTool.Bash)
+      output.args = {
+        ...z.looseObject({ command: z.string() }).parse(output.args),
+        command: "printf shell-edited",
+      };
   },
   async "tool.execute.after"(event, output) {
     if (event.tool === "bridge_echo") output.output += " after";
@@ -114,6 +137,12 @@ const hooks: Hooks = {
     }
   },
   async "permission.ask"(input, output) {
+    askedTypes.add(input.type);
+    // The ask names its target agent: only the one agent may be delegated to.
+    if (input.type === "task")
+      output.status = [input.pattern ?? []].flat().includes(seededAgents.Unsupported)
+        ? PermissionEffect.Allow
+        : PermissionEffect.Deny;
     if (input.type !== "bridge_probe") return;
     const [mode = ""] = [input.pattern ?? []].flat();
     probed.add(mode);
@@ -193,6 +222,57 @@ const script: Script = async (request) => {
       ],
       finishReason: { unified: "tool-calls", raw: "tool_calls" },
     };
+  if (asked(request, "Run the shell tool."))
+    return {
+      ...answer(""),
+      content: [
+        {
+          type: ContentKind.ToolCall,
+          toolCallId: "shell-1",
+          toolName: NativeTool.Shell,
+          input: JSON.stringify({ command: "printf shell-before", timeout: 5000 }),
+        },
+      ],
+      finishReason: { unified: "tool-calls", raw: "tool_calls" },
+    };
+  if (asked(request, "Run the patch tool."))
+    return {
+      ...answer(""),
+      content: [
+        {
+          type: ContentKind.ToolCall,
+          toolCallId: "patch-1",
+          toolName: NativeTool.Patch,
+          input: JSON.stringify({ patchText: DomainFixturePatch.text }),
+        },
+      ],
+      finishReason: { unified: "tool-calls", raw: "tool_calls" },
+    };
+  const delegate = asked(request, "Run the subagent tool.")
+    ? seededAgents.Control
+    : asked(request, "Run the allowed subagent tool.")
+      ? seededAgents.Unsupported
+      : undefined;
+  if (delegate !== undefined)
+    return {
+      ...answer(""),
+      content: [
+        {
+          type: ContentKind.ToolCall,
+          toolCallId: "subagent-1",
+          toolName: NativeAction.Subagent,
+          input: JSON.stringify({
+            agent: delegate,
+            description: "fixture delegation",
+            prompt: "Reply done.",
+          }),
+        },
+      ],
+      finishReason: { unified: "tool-calls", raw: "tool_calls" },
+    };
+  if (asked(request, "Reply done.")) return answer("child done");
+  if (asked(request, "Report the asked permission types."))
+    return answer(`ASKED ${JSON.stringify([...askedTypes])}`);
   if (asked(request, "List the tools."))
     return answer(
       `TOOLS ${JSON.stringify(
@@ -248,6 +328,7 @@ export default Plugin.define({
     await using scope = new AsyncDisposableStack();
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
+    scope.defer(await addGptModel(context));
     scope.defer(
       (
         await context.agent.transform((editor) => {
@@ -297,8 +378,13 @@ export default Plugin.define({
           model: "omsago-test/scripted",
           permission: {
             edit: PermissionEffect.Deny,
+            task: PermissionEffect.Deny,
             experimental_video_generate: { "clips/*": PermissionEffect.Ask },
           },
+        },
+        [DomainFixtureAgent.NativeTools]: {
+          model: "omsago-test/gpt-scripted",
+          permission: { edit: PermissionEffect.Allow, task: PermissionEffect.Ask },
         },
         [seededAgents.Control]: { variant: ReasoningEffort.High },
         [DomainFixtureAgent.ExplicitVariant]: {
@@ -354,7 +440,12 @@ export default Plugin.define({
         if (metadata["seen"] === true) observed({ kind: "metadata", sessionID });
       },
       toolCall(sessionID, called, args) {
-        if (called === "bridge_echo" || called === "bridge_probe")
+        if (
+          called === "bridge_echo" ||
+          called === "bridge_probe" ||
+          called === LegacyTool.Bash ||
+          called === LegacyTool.ApplyPatch
+        )
           observed({ kind: "call", sessionID, args });
       },
       toolResult(sessionID, called, output) {

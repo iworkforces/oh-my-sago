@@ -864,7 +864,11 @@ test("a failed seed does not fail startup, and a resync before any seed succeeds
   try {
     await source.run(async (events) => {
       source.end();
-      await events.watchSubagents({ sessionID: "settled" }, AbortSignal.timeout(10_000));
+      const signal = AbortSignal.timeout(10_000);
+      // Until a seed lands a watch answers like a list, and holds its cursor for the seed.
+      const unseeded = await events.watchSubagents({ sessionID: "settled" }, signal);
+      expect(source.lists).toHaveLength(1);
+      await events.watchSubagents({ sessionID: "settled", cursor: unseeded.cursor }, signal);
       expect(source.lists).toHaveLength(3);
       expect(source.subscriptions).toBe(2);
       expect(source.log.since(0)).toEqual([]);
@@ -891,7 +895,10 @@ test("a seed slower than startMs does not hold up startup", async () => {
   try {
     await source.run(
       async (events) => {
-        await events.watchSubagents({ sessionID: "late" }, AbortSignal.timeout(10_000));
+        const signal = AbortSignal.timeout(10_000);
+        const unseeded = await events.watchSubagents({ sessionID: "late" }, signal);
+        expect(source.lists).toHaveLength(1);
+        await events.watchSubagents({ sessionID: "late", cursor: unseeded.cursor }, signal);
         expect(source.lists).toHaveLength(2);
       },
       { startMs: 50 },

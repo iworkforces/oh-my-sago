@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, rm } from "node:fs/promises";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import type { SessionInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
 import { Location } from "@opencode/schema/location";
@@ -16,7 +16,9 @@ import {
   SessionRetries,
 } from "../../../src/client/sessions.js";
 import { sessionRoutes } from "../../../src/client/session-routes.js";
+import { raceAbort } from "../../../src/client/signal.js";
 import { ClientSessionState } from "../../../src/client/state.js";
+import { NativeSessionHook } from "../../../src/hooks.js";
 import {
   ContentKind,
   ErrorName,
@@ -281,7 +283,15 @@ export async function verifyStability(
 
   // Startup succeeds through a failed seed, which retries while delivery runs.
   await events.start(log.sink);
-  await events.watchSubagents({ sessionID: "unseeded" }, AbortSignal.timeout(10_000));
+  const unseeded = await events.watchSubagents(
+    { sessionID: "unseeded" },
+    AbortSignal.timeout(10_000),
+  );
+  // The answer may come before the retried seed lands; holding its cursor waits for that seed.
+  await events.watchSubagents(
+    { sessionID: "unseeded", cursor: unseeded.cursor },
+    AbortSignal.timeout(10_000),
+  );
   assert.ok(seedFailures < 0, "the fixture must fail the first seed");
 
   const create = (title: string): Promise<string> => createSession(bridge, title);
@@ -474,6 +484,22 @@ export async function verifyLocationScope(
 
 const routesKey = Symbol.for("omsago.bridge.routes.v1");
 const loopbacksKey = Symbol.for("omsago.bridge.loopbacks.v1");
+const handOffsKey = Symbol.for("omsago.bridge.handoffs.v1");
+const parkedHandOff = z.object({
+  handOff: z.object({ children: z.array(z.object({ sessionID: z.string() })) }),
+});
+
+/** The children closed bridges in the directory handed on that no bridge took over yet. */
+function parkedChildren(directory: string): string[] {
+  const registry: unknown = Reflect.get(globalThis, handOffsKey);
+  if (!(registry instanceof Map)) return [];
+  const parked: unknown = registry.get(directory);
+  if (!(parked instanceof Set)) return [];
+  return [...parked].flatMap((entry) => {
+    const found = parkedHandOff.safeParse(entry);
+    return found.success ? found.data.handOff.children.map(({ sessionID }) => sessionID) : [];
+  });
+}
 
 /** The session loopback answers OmO's global-fetch client with NotFoundError. */
 async function notFound(serverUrl: URL): Promise<void> {
@@ -514,7 +540,12 @@ export async function verifyStop(
 ): Promise<
   Readonly<
     Record<
-      "stalledHandler" | "stalledSeed" | "stoppedDelivery" | "closedTransport" | "successor",
+      | "stalledHandler"
+      | "stalledSeed"
+      | "stoppedDelivery"
+      | "closedTransport"
+      | "rejectedHalt"
+      | "successor",
       "passed"
     >
   >
@@ -640,16 +671,158 @@ export async function verifyStop(
   cleanup.defer(() => closing.close());
   await notFound(closing.input.serverUrl);
   await closing.start(new EventLog().sink);
+  closing.sessionState.noticed(id, ["CLIENT_CLOSED_NOTICE"], "fixture-prompt");
   await closing.stop();
   const sessions = await closing.input.client.session.list();
   assert.ok(sessions.data, JSON.stringify(sessions.error));
+  // A stopped bridge still routes prompts, so it keeps their notices until it closes.
+  assert.equal(closing.sessionState.noticeID(id, "CLIENT_CLOSED_NOTICE"), "fixture-prompt");
   await closing.close();
+  assert.equal(closing.sessionState.noticeID(id, "CLIENT_CLOSED_NOTICE"), undefined);
   await closing.close();
   // The fixture's own bridge for this directory is still open, so it answers for the closed one.
   const forwarded = await closing.input.client.session.list();
   assert.ok(forwarded.data, JSON.stringify(forwarded.error));
   // That bridge also holds the loopback the two share, so the closed one's address still answers.
   await notFound(closing.input.serverUrl);
+
+  // A hook that fails to dispose fails the first stop alone. The rest of the bridge still stops,
+  // and as it closes it forgets its sessions, hands its children on and forwards like any other.
+  const disposal = new Error("fixture hook disposal failure");
+  const failing = createClientBridge(
+    {
+      ...context,
+      session: {
+        ...context.session,
+        hook: async (name, callback, options) => {
+          const registered = await context.session.hook(name, callback, options);
+          if (name !== NativeSessionHook.Idle) return registered;
+          return {
+            async dispose() {
+              await registered.dispose();
+              throw disposal;
+            },
+          };
+        },
+      },
+    },
+    { emit: () => Promise.resolve() },
+  );
+  cleanup.defer(() => failing.close());
+  await failing.start(new EventLog().sink);
+  const failingParent = await createSession(failing, "a parent before a failed stop");
+  const failingChild = await failing.input.client.session.create({
+    body: { parentID: failingParent, title: "a child before a failed stop" },
+  });
+  assert.ok(failingChild.data, JSON.stringify(failingChild.error));
+  failing.sessionState.noticed(failingParent, ["CLIENT_FAILED_NOTICE"], "fixture-prompt");
+  await assert.rejects(failing.stop(), (error) => error === disposal);
+  await failing.stop();
+  await failing.close();
+  assert.equal(failing.sessionState.noticeID(failingParent, "CLIENT_FAILED_NOTICE"), undefined);
+  assert.ok(parkedChildren(context.location.directory).includes(failingChild.data.id));
+  // A bridge without OmO's notices holds no idle, one that fails to start holds nothing, and one
+  // stopped while it checks the children it claimed holds them no longer, so each leaves them for
+  // the next bridge that can hold them.
+  const quiet = createClientBridge(context, { emit: () => Promise.resolve() }, { successorMs: 0 });
+  cleanup.defer(() => quiet.close());
+  await quiet.start(new EventLog().sink, { notices: false });
+  await quiet.close();
+  const unstartable = createClientBridge(
+    context,
+    { emit: () => Promise.resolve() },
+    { successorMs: 0 },
+  );
+  cleanup.defer(() => unstartable.close());
+  await unstartable.stop();
+  await assert.rejects(unstartable.start(new EventLog().sink), bridgeError(409));
+  await unstartable.close();
+  const childID = failingChild.data.id;
+  const checking = Promise.withResolvers<void>();
+  const checked = Promise.withResolvers<void>();
+  cleanup.defer(() => {
+    checked.resolve();
+  });
+  // The seed reads no session by ID, so this holds only the check of the child handed on.
+  const racing = createClientBridge(
+    {
+      ...context,
+      session: {
+        ...context.session,
+        async get(input, options) {
+          if (input.sessionID === childID) {
+            checking.resolve();
+            await checked.promise;
+          }
+          return await context.session.get(input, options);
+        },
+      },
+    },
+    { emit: () => Promise.resolve() },
+    { successorMs: 0 },
+  );
+  cleanup.defer(() => racing.close());
+  const guard = AbortSignal.timeout(20_000);
+  const beforeSeed = await racing.watchSubagents({ sessionID: failingParent }, guard);
+  const racingStart = racing.start(new EventLog().sink);
+  await raceAbort(guard, checking.promise);
+  // Its seed lands, so only the check stands between startup and taking the child.
+  const seeded = await racing.watchSubagents(
+    { sessionID: failingParent, cursor: beforeSeed.cursor },
+    guard,
+  );
+  assert.notEqual(seeded.cursor, beforeSeed.cursor, "the seed lands while the child is checked");
+  // A bridge started since the hand-off and still running, as one for another workspace of the
+  // directory would be, takes the child when the bridge that claimed it parks it again.
+  const taken = Promise.withResolvers<void>();
+  const bystander = createClientBridge(
+    {
+      ...context,
+      session: {
+        ...context.session,
+        async get(input, options) {
+          const found = await context.session.get(input, options);
+          if (input.sessionID === childID) taken.resolve();
+          return found;
+        },
+      },
+    },
+    { emit: () => Promise.resolve() },
+  );
+  cleanup.defer(() => bystander.close());
+  await bystander.start(new EventLog().sink);
+  await racing.stop();
+  checked.resolve();
+  await racingStart;
+  await racing.close();
+  assert.ok(
+    !parkedChildren(context.location.directory).includes(childID),
+    "a running bridge started since the hand-off takes it when it is parked again",
+  );
+  await raceAbort(guard, taken.promise);
+  // The rest of the take-over settles without I/O once the child's session is read.
+  await setImmediate();
+  assert.ok(
+    !parkedChildren(context.location.directory).includes(childID),
+    "the running bridge holds the child it took",
+  );
+  await bystander.close();
+  assert.ok(
+    parkedChildren(context.location.directory).includes(childID),
+    "a bridge hands on the child it took when it closes",
+  );
+  const claiming = createClientBridge(
+    context,
+    { emit: () => Promise.resolve() },
+    { successorMs: 0 },
+  );
+  cleanup.defer(() => claiming.close());
+  await claiming.start(new EventLog().sink);
+  assert.ok(!parkedChildren(context.location.directory).includes(failingChild.data.id));
+  await claiming.close();
+  const handedOff = await failing.input.client.session.list();
+  assert.ok(handedOff.data, JSON.stringify(handedOff.error));
+
   const unstarted = createClientBridge(context, { emit: () => Promise.resolve() });
   await unstarted.close();
   await assert.rejects(unstarted.start(new EventLog().sink), bridgeError(409));
@@ -658,6 +831,7 @@ export async function verifyStop(
     stalledSeed: "passed",
     stoppedDelivery: "passed",
     closedTransport: "passed",
+    rejectedHalt: "passed",
     successor: await verifySuccessor(context),
   };
 }

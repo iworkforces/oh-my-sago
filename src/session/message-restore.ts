@@ -110,9 +110,8 @@ export function restore(
         switch (before.type) {
           case PartKind.Text:
           case PartKind.Reasoning: {
-            const { text: previous, ...other } = before;
+            const { text: _previous, ...other } = before;
             if (!isDeepStrictEqual(rest, other)) return unsupported(`${part.type} attributes`);
-            void previous;
             break;
           }
           case PartKind.Agent:

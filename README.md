@@ -77,8 +77,15 @@ did not select a named reasoning variant. No tmux configuration is needed.
   custom tools, and lifecycle cleanup.
 - Native domain registrations translate tool schemas, tool input/output hooks,
   permission checks, shell environment hooks, and legacy configuration changes.
-  Tool execution still uses the original OmO validators. Edits from a legacy
-  TodoWrite after-hook reach the model without replacing the native todo list.
+  Tool execution still uses the original OmO validators. Legacy hooks and rules
+  see the native shell as `bash` and the native `patch` as `apply_patch`, and
+  OmO's own tools are hidden by the rules for their legacy action, so OmO's
+  global `task` denial hides its `task` tool from every agent it does not
+  allow, such as native Build. The messages OmO reads use those legacy tool
+  names too. Tool definitions are the exception: OmO writes them into the
+  system prompt as the tools to call, so for each request it gets the native
+  tools that request offers, under the names the model is offered. Edits from a legacy TodoWrite after-hook reach the model without
+  replacing the native todo list.
   [OpenCode](https://github.com/anomalyco/opencode) publishes the list when the tool completes, so a slow configured
   post-tool hook also delays the sidebar update.
 - Session hooks adapt prompts, message and system transformations, generation
@@ -191,7 +198,13 @@ did not select a named reasoning variant. No tmux configuration is needed.
   from the old runtime therefore still takes effect: it can prompt or abort the
   session it names. The hand-off matches calls by method, path, headers, and
   body, not by omsago's internal client address, so instances of different
-  omsago versions can hand calls to each other.
+  omsago versions can hand calls to each other. The background children the
+  closed instance created go to the next instance of this omsago version that
+  starts in the directory within those 10 seconds, once it finds each child
+  still under the same parent, so their idles are held and reported as before.
+  An instance that takes them and stops before it holds them passes them on
+  again, also to an instance for another workspace of the directory that
+  started after the reload. A closed instance keeps nothing else for those calls.
 
 The native CLI integration suite exercises a real OmO agent turn and skill,
 protected writes, synchronous delegation, background completion and failure,
@@ -261,10 +274,11 @@ settings natively:
 
 File edits use OpenCode's native `edit` tool and its configured formatter.
 If you enable OmO's `hashline_edit`, omsago warns and keeps the native editor:
-OpenCode 2.4.1 cannot supply the authorized file target that the replacement
-would need. Use the native `path`, `oldString`, and `newString` arguments;
-hashline operations are not supported. Formatter commands, environment values,
-and `file_edited` hooks are not copied into the legacy client.
+OpenCode 2.4.1 and 2.4.2 give a plugin tool no authorized file target, which
+the replacement would need. Use the native `path`, `oldString`, and
+`newString` arguments; hashline operations are not supported. Formatter
+commands, environment values, and `file_edited` hooks are not copied into the
+legacy client.
 
 OmO's toasts carry no session, so omsago names the session whose OmO hook
 requested one, and the TUI shows a toast that names a session only while that
@@ -284,10 +298,10 @@ started last. omsago cannot scope that state without changing OmO.
 
 Cancelling an SDK request and interrupting a session are different operations.
 An already-aborted SDK request does not start the route. Aborting a request
-in flight stops the caller waiting, but OpenCode 2.4.1 can still finish work
-it already accepted. If a prompt changes session permissions before an abort,
-that change stays in place; the bridge does not send the subsequent prompt.
-Use `session.abort` to request a session interruption.
+in flight stops the caller waiting. OpenCode 2.4.1 can still finish work it
+already accepted; 2.4.2 interrupts the native call. If a prompt changes session
+permissions before an abort, that change stays in place; the bridge does not
+send the subsequent prompt. Use `session.abort` to request a session interruption.
 An interrupted turn reaches OmO as a `session.error` with an abort, not as a
 separate stop event. Live permission requests reach OmO's notification hook;
 the notification does not answer the request or change the native decision.
@@ -313,12 +327,13 @@ does not distinguish rules added by the bridge from native rules.
 
 OpenCode supplies the Effect and plugin runtimes; do not bundle a second
 Effect. The [packed consumer check](.github/workflows/consumer-compat.yml)
-uses strict npm peer resolution with two profiles:
+uses strict npm peer resolution with three profiles:
 
 | Profile        | Effect | `@opentui/core` and `@opentui/solid` | `solid-js` |
 | -------------- | ------ | ------------------------------------ | ---------- |
 | OpenCode 2.4.1 | 4.1.0  | 0.9.4                                | 1.9.17     |
-| Development    | 4.1.5  | 0.9.9                                | 1.9.20     |
+| OpenCode 2.4.2 | 4.1.0  | 0.9.9                                | 1.9.17     |
+| Development    | 4.1.6  | 0.9.9                                | 1.9.20     |
 
 Server-only consumers need Effect, not the renderer peers. For `omsago/tui`,
 use all three renderer peers from the same profile as the host.

@@ -8,6 +8,7 @@ import {
   NativeTool,
   OmoAgentName,
   PartKind,
+  PermissionEffect,
   RecordType,
   TodoStatus,
   ToolStateStatus,
@@ -38,7 +39,14 @@ const sources = ["./queue-provider-plugin/", "./omsago-plugin/"].map((path) =>
 );
 const agent = "queue-parent";
 await using host = await cliHost(directory, sources, {
-  agent: { [agent]: { mode: AgentMode.Primary, description: "The isolated queue test parent" } },
+  // OmO denies `task` globally and allows it for its own primary agents, as this parent needs.
+  agent: {
+    [agent]: {
+      mode: AgentMode.Primary,
+      description: "The isolated queue test parent",
+      permission: { task: PermissionEffect.Allow },
+    },
+  },
   default_agent: agent,
   experimental: { todo: true },
 });

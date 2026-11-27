@@ -28,8 +28,9 @@ to native OpenCode v2 registrations.
   [mcp.ts](mcp.ts) leaves out a server whose prefix another tool's name shares, or whose
   namespace held tools before it connected or holds one whose input is not plain JSON Schema,
   and reloads agents when the prefixes change, since host servers can appear after setup.
-- [permissions.ts](permissions.ts) maps legacy actions and rule shapes to native ones.
-  Keep invalid agent-level rules as errors so `agents.ts` can remove the invalid agent.
+- [permissions.ts](permissions.ts) maps legacy actions and rule shapes to native ones, and
+  `legacyAction` maps native actions back for `permission.ask`. Keep invalid agent-level rules
+  as errors so `agents.ts` can remove the invalid agent.
 - [commands.ts](commands.ts) validates agent and model switches via [model.ts](../session/model.ts)
   before changing the session. Match native text-only expansion and outer trimming before the hook
   via [command-expansion.ts](command-expansion.ts).
@@ -44,13 +45,23 @@ to native OpenCode v2 registrations.
 
 ## Tools and values
 
-- [tools.ts](tools.ts) prepares schemas and adapts tool hooks. Don't rewrap unchanged native
-  tools or replace a completed result when the legacy after-hook fails. Check OmO's `skill`
-  requests by OpenCode skill ID, and OmO's own skill named like one as `omo:<name>`. Check a
+- [tools.ts](tools.ts) prepares schemas and adapts tool hooks. Register each legacy tool with
+  `options.permission` set to its native action, so OmO's `task` denials hide its `task` tool.
+  Run `tool.definition` on omsago's own tools at registration, and on native tools per request
+  for the tools that request offers, under their native IDs, not legacy aliases: OmO writes each
+  definition it has seen into the prompt of that request and every later one as a tool to call,
+  and OpenCode offers `patch` or `edit` and `write` by model. Reshape only the request's copy;
+  updating a registered native tool rewraps its execute. Don't replace a completed result when the
+  legacy after-hook fails. Check OmO's `skill` requests by OpenCode skill ID, and OmO's own skill named like one as `omo:<name>`. Check a
   `skill_mcp` call as `skill_mcp` on `<server>_<operation>` before OmO runs it. Report
   `skill://<id>` as the base directory of an OpenCode skill without a file.
 - [value.ts](value.ts) owns tool aliases and the `path` / `filePath` round trip for
-  read, write, and edit. `degradedMetadata` warns and drops incompatible top-level keys
+  read, write, and edit. Alias only names that differ: native `shell` is legacy `bash`, and native
+  `patch` is legacy `apply_patch`, which takes the same `patchText`. `nativeArguments` restores
+  the space native `patch` requires after a header's colon, which OmO drops when it rewrites a
+  header's path.
+  Never alias `subagent` and `task`: OmO registers its own `task`, and restoring history would
+  rewrite its calls. `degradedMetadata` warns and drops incompatible top-level keys
   while keeping compatible keys.
 
 ## Regression coverage

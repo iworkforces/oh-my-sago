@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "bun:test";
+import { describe, expect, spyOn, test, vi } from "bun:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import type { Plugin } from "@opencode/plugin/tui";
@@ -11,6 +11,7 @@ import {
   type Subagent,
   type SubagentWatchInput,
   type SubagentWatchSnapshot,
+  subagentWatchMs,
   subagentsRpc,
 } from "../src/subagents.js";
 import { type Toast, toastRpc } from "../src/toast.js";
@@ -326,15 +327,12 @@ const waiting = (work?: Subagent["work"]): Subagent => ({
   ...(work === undefined ? {} : { work }),
 });
 
-async function mountSidebar() {
+async function mountSidebar(deadlineMs?: number) {
   const peer = subagentPeer();
   const [sessionID, navigate] = createSignal("ses_open");
-  const [client, replaceClient] = createSignal(peer.client);
   const ink = RGBA.fromInts(255, 255, 255);
   const context = {
-    get client() {
-      return client();
-    },
+    client: peer.client,
     theme: {
       text: { base: ink, muted: ink, feedback: { warning: { base: ink }, error: { base: ink } } },
     },
@@ -345,7 +343,11 @@ async function mountSidebar() {
     },
   };
   const { renderer, renderOnce, captureCharFrame } = await testRender(() => {
-    const node: unknown = Reflect.apply(subagentSidebar, undefined, [context, slot]);
+    const node: unknown = Reflect.apply(
+      subagentSidebar,
+      undefined,
+      deadlineMs === undefined ? [context, slot] : [context, slot, deadlineMs],
+    );
     assert.ok(node instanceof BaseRenderable);
     return node;
   });
@@ -356,7 +358,6 @@ async function mountSidebar() {
   return {
     ...peer,
     navigate,
-    replaceClient,
     unmount,
     async frame() {
       await renderOnce();
@@ -397,7 +398,8 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       await Promise.resolve();
       const wait = host.watch.next();
       expect(wait.input).toEqual({ sessionID: "ses_open", cursor: "first" });
-      expect(vi.getTimerCount()).toBe(0);
+      // Only the watch's own deadline is pending: nothing polls while it waits.
+      expect(vi.getTimerCount()).toBe(1);
       vi.advanceTimersByTime(10_000);
       expect(host.watch.pending).toHaveLength(0);
       expect(host.list.pending).toHaveLength(0);
@@ -412,28 +414,25 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       [
         "connection loss",
         Object.assign(new Error("connection lost"), { name: "ClientError", reason: "Transport" }),
-        true,
       ],
-      ["RPC unavailable", { type: "rpc.unavailable", message: "RPC is unavailable" }, false],
-    ] as const)("retains rows and takes a fresh snapshot after %s", async (_, failure, replace) => {
+      ["RPC unavailable", { type: "rpc.unavailable", message: "RPC is unavailable" }],
+    ] as const)("retains rows and takes a fresh snapshot after %s", async (_, failure) => {
       using host = await mountSidebar();
       host.watch.next().resolve({ cursor: "old", rows: [row("Before disconnect")] });
       expect(await host.frame()).toContain("Before disconnect");
       host.watch.next().reject(failure);
 
-      const recovered = replace ? subagentPeer() : host;
-      if (replace) host.replaceClient(recovered.client);
       expect(await host.frame()).toContain("Before disconnect");
       expect(host.list.pending).toHaveLength(0);
       vi.runOnlyPendingTimers();
 
-      const snapshot = recovered.watch.next();
+      const snapshot = host.watch.next();
       expect(snapshot.input).toEqual({ sessionID: "ses_open" });
       snapshot.resolve({ cursor: "new", rows: [row("After reconnect")] });
       const frame = await host.frame();
       expect(frame).toContain("After reconnect");
       expect(frame).not.toContain("Before disconnect");
-      expect(recovered.watch.next().input).toEqual({ sessionID: "ses_open", cursor: "new" });
+      expect(host.watch.next().input).toEqual({ sessionID: "ses_open", cursor: "new" });
     });
 
     test("aborts on navigation and unmount and ignores late responses", async () => {
@@ -462,6 +461,55 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       await Promise.resolve();
       expect(host.watch.pending).toHaveLength(0);
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    test("waits past the server's bound, then abandons the watch and asks again without a warning", async () => {
+      using warn = spyOn(console, "warn").mockImplementation(() => {});
+      {
+        using host = await mountSidebar();
+        host.watch.next().resolve({ cursor: "first", rows: [row("Active child")] });
+        await Promise.resolve();
+        const wait = host.watch.next();
+        // The server answers at its bound, so a client that has given up by then misses the answer.
+        vi.advanceTimersByTime(subagentWatchMs);
+        expect(wait.signal.aborted).toBe(false);
+        expect(host.watch.pending).toHaveLength(0);
+      }
+
+      using host = await mountSidebar(1000);
+      host.watch.next().resolve({ cursor: "first", rows: [row("Active child")] });
+      await Promise.resolve();
+      const silent = host.watch.next();
+      vi.advanceTimersByTime(999);
+      expect(silent.signal.aborted).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(silent.signal.aborted).toBe(true);
+
+      const restarted = host.watch.next();
+      expect(restarted.input).toEqual({ sessionID: "ses_open" });
+      expect(host.list.pending).toHaveLength(0);
+      silent.resolve({ cursor: "stale", rows: [row("Stale child")] });
+      restarted.resolve({ cursor: "again", rows: [row("Fresh child")] });
+      const frame = await host.frame();
+      expect(frame).toContain("Fresh child");
+      expect(frame).not.toContain("Stale child");
+      expect(host.watch.next().input).toEqual({ sessionID: "ses_open", cursor: "again" });
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    test("warns once for an unexpected failure and does not poll list", async () => {
+      using warn = spyOn(console, "warn").mockImplementation(() => {});
+      using host = await mountSidebar();
+      host.watch.next().reject(new Error("unexpected failure"));
+      await Promise.resolve();
+      vi.runOnlyPendingTimers();
+      host.watch.next().reject(new Error("unexpected failure again"));
+      await Promise.resolve();
+      vi.runOnlyPendingTimers();
+
+      expect(host.watch.next().input).toEqual({ sessionID: "ses_open" });
+      expect(host.list.pending).toHaveLength(0);
+      expect(warn).toHaveBeenCalledTimes(1);
     });
 
     test("polls list only after the server reports the watch method missing", async () => {

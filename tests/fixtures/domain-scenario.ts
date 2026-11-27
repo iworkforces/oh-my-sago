@@ -12,7 +12,7 @@ import {
   ToolStateStatus,
 } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
-import { DomainFixtureAgent } from "./identities.js";
+import { DomainFixtureAgent, DomainFixturePatch } from "./identities.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 await using host = await cliHost(directory, undefined, { experimental: { todo: true } });
@@ -43,6 +43,7 @@ const records = z.object({
                 status: z.string(),
                 content: z.json().optional(),
                 metadata: z.record(z.string(), z.json()).optional(),
+                error: z.object({ message: z.string() }).optional(),
               })
               .optional(),
           }),
@@ -65,6 +66,12 @@ assert.equal(
 assert.ok(
   agent.permissions.some(
     (rule) => rule.action === NativeAction.Edit && rule.effect === PermissionEffect.Deny,
+  ),
+);
+// A legacy `task` rule is the native `subagent` action.
+assert.ok(
+  agent.permissions.some(
+    (rule) => rule.action === NativeAction.Subagent && rule.effect === PermissionEffect.Deny,
   ),
 );
 
@@ -143,6 +150,14 @@ async function session(effect: PermissionEffect, action = "bridge_echo") {
       model: { providerID: "omsago-test", id: "scripted" },
       agent: DomainFixtureAgent.Main,
       permissions: [{ action, resource: "*", effect }],
+    }),
+  ).data;
+}
+async function nativeToolsSession() {
+  return sessionInfo.parse(
+    await host.request("/api/session", {
+      location: { directory },
+      agent: DomainFixtureAgent.NativeTools,
     }),
   ).data;
 }
@@ -260,24 +275,148 @@ const shell = z
 assert.equal(shell?.status, "exited", JSON.stringify(shell));
 assert.equal(shell.output?.output, "native");
 
-const listing = await session(PermissionEffect.Allow);
-await host.request(`/api/session/${listing.id}/prompt`, { text: "List the tools." });
-await host.request(`/api/session/${listing.id}/command`, { name: "fixture-wait", text: "" });
-const listed = z
-  .object({
-    data: z.array(
-      z.object({ content: z.array(z.object({ text: z.string().optional() })).optional() }),
-    ),
-  })
-  .parse(await host.request(`/api/session/${listing.id}/context`))
-  .data.flatMap((record) => record.content ?? [])
-  .flatMap((part) => (part.text?.startsWith("TOOLS ") === true ? [part.text.slice(6)] : []))[0];
-assert.ok(listed !== undefined, "The scripted provider did not report its tools");
-const toolDescriptions = z.record(z.string(), z.string()).parse(JSON.parse(listed));
+async function listTools(sessionID: string) {
+  await host.request(`/api/session/${sessionID}/prompt`, { text: "List the tools." });
+  await host.request(`/api/session/${sessionID}/command`, { name: "fixture-wait", text: "" });
+  const listed = z
+    .object({
+      data: z.array(
+        z.object({ content: z.array(z.object({ text: z.string().optional() })).optional() }),
+      ),
+    })
+    .parse(await host.request(`/api/session/${sessionID}/context`))
+    .data.flatMap((record) => record.content ?? [])
+    .flatMap((part) => (part.text?.startsWith("TOOLS ") === true ? [part.text.slice(6)] : []))[0];
+  assert.ok(listed !== undefined, "The scripted provider did not report its tools");
+  return z.record(z.string(), z.string()).parse(JSON.parse(listed));
+}
+const toolDescriptions = await listTools((await session(PermissionEffect.Allow)).id);
+const listed = JSON.stringify(toolDescriptions);
 assert.ok("bridge_echo" in toolDescriptions, listed);
 assert.equal("bridge_unrepresentable" in toolDescriptions, false, listed);
 assert.ok("question" in toolDescriptions, listed);
 assert.notEqual(toolDescriptions["question"], "reshaped before the hook failed");
+
+// A legacy `task` denial hides the legacy task tool as it hides the native `subagent` one.
+assert.equal("task" in toolDescriptions, false, listed);
+assert.equal(NativeAction.Subagent in toolDescriptions, false, listed);
+const control = await listTools(
+  sessionInfo.parse(
+    await host.request("/api/session", {
+      location: { directory },
+      agent: DomainFixtureAgent.ExplicitVariant,
+    }),
+  ).data.id,
+);
+assert.ok("task" in control, JSON.stringify(control));
+assert.ok(NativeAction.Subagent in control, JSON.stringify(control));
+
+// A native shell call reaches legacy hooks as `bash`, runs their edit, and asks as `bash`.
+const shelling = await session(PermissionEffect.Allow, NativeAction.Shell);
+await host.request(`/api/session/${shelling.id}/prompt`, { text: "Run the shell tool." });
+await host.request(`/api/session/${shelling.id}/command`, { name: "fixture-wait", text: "" });
+const ran = records
+  .parse(await host.request(`/api/session/${shelling.id}/context`))
+  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+  .find((part) => part.type === PartKind.Tool);
+assert.equal(ran?.state?.status, ToolStateStatus.Completed, JSON.stringify(ran));
+assert.ok(JSON.stringify(ran.state.content).includes("shell-edited"), JSON.stringify(ran));
+assert.deepEqual(
+  (await observed()).filter((entry) => entry.sessionID === shelling.id),
+  [
+    {
+      kind: "call",
+      sessionID: shelling.id,
+      args: { command: "printf shell-edited", timeout: 5000 },
+    },
+  ],
+);
+// A native patch call reaches legacy hooks as `apply_patch` with its patchText, and adds the file.
+const patching = await nativeToolsSession();
+await host.request(`/api/session/${patching.id}/prompt`, { text: "Run the patch tool." });
+await host.request(`/api/session/${patching.id}/command`, { name: "fixture-wait", text: "" });
+const patched = records
+  .parse(await host.request(`/api/session/${patching.id}/context`))
+  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+  .find((part) => part.type === PartKind.Tool);
+assert.equal(patched?.state?.status, ToolStateStatus.Completed, JSON.stringify(patched));
+assert.equal(
+  await Bun.file(join(directory, DomainFixturePatch.file)).text(),
+  "patched natively\n",
+  JSON.stringify(patched),
+);
+assert.deepEqual(
+  (await observed()).filter((entry) => entry.sessionID === patching.id),
+  [{ kind: "call", sessionID: patching.id, args: { patchText: DomainFixturePatch.text } }],
+);
+
+const childrenOf = async (parentID: string) =>
+  z
+    .object({
+      data: z.array(
+        z.object({ id: z.string(), parentID: z.string().optional(), agent: z.string().optional() }),
+      ),
+    })
+    .parse(await host.request("/api/session"))
+    .data.filter((child) => child.parentID === parentID);
+async function delegate(text: string) {
+  const delegating = await nativeToolsSession();
+  await host.request(`/api/session/${delegating.id}/prompt`, { text });
+  await host.request(`/api/session/${delegating.id}/command`, { name: "fixture-wait", text: "" });
+  const part = records
+    .parse(await host.request(`/api/session/${delegating.id}/context`))
+    .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+    .find((entry) => entry.type === PartKind.Tool);
+  return { id: delegating.id, part };
+}
+// A native subagent ask reaches the legacy permission.ask hook as `task`; its denial starts no child.
+const delegating = await delegate("Run the subagent tool.");
+const delegated = delegating.part;
+assert.equal(delegated?.state?.status, ToolStateStatus.Error, JSON.stringify(delegated));
+assert.equal(
+  delegated.state.error?.message,
+  `Permission denied: ${NativeAction.Subagent}`,
+  JSON.stringify(delegated),
+);
+assert.deepEqual(await childrenOf(delegating.id), []);
+
+// The hook allowing the same ask turns it into a run: the child starts under the calling session.
+const allowing = await delegate("Run the allowed subagent tool.");
+assert.equal(
+  allowing.part?.state?.status,
+  ToolStateStatus.Completed,
+  JSON.stringify(allowing.part),
+);
+const started = await childrenOf(allowing.id);
+assert.deepEqual(
+  started.map((entry) => [entry.parentID, entry.agent]),
+  [[allowing.id, DomainFixtureAgent.Seeded.Unsupported]],
+  JSON.stringify({ started, part: allowing.part }),
+);
+const [child] = started;
+assert.ok(child !== undefined, JSON.stringify(allowing.part));
+const childText = records
+  .parse(await host.request(`/api/session/${child.id}/context`))
+  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+  .find((part) => part.type === PartKind.Text)?.text;
+assert.equal(childText, "child done", JSON.stringify(allowing.part));
+
+const reporting = await session(PermissionEffect.Allow);
+await host.request(`/api/session/${reporting.id}/prompt`, {
+  text: "Report the asked permission types.",
+});
+await host.request(`/api/session/${reporting.id}/command`, { name: "fixture-wait", text: "" });
+const askedText = records
+  .parse(await host.request(`/api/session/${reporting.id}/context`))
+  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+  .find((part) => part.type === PartKind.Text)?.text;
+assert.ok(askedText?.startsWith("ASKED ") === true, String(askedText));
+const askedTypes = z.array(z.string()).parse(JSON.parse(askedText.slice(6)));
+assert.ok(askedTypes.includes("bash"), askedText);
+assert.equal(askedTypes.includes(NativeAction.Shell), false, askedText);
+assert.ok(askedTypes.includes("task"), askedText);
+assert.equal(askedTypes.includes(NativeAction.Subagent), false, askedText);
+assert.ok(askedTypes.includes(NativeAction.Edit), askedText);
 
 const subscription = new AbortController();
 const opencode = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });
@@ -426,6 +565,9 @@ console.log(
     agentVariants,
     isolatedMcp: "passed",
     isolatedTools: "passed",
+    nativeToolNames: "passed",
+    nativePatch: "passed",
+    nativeSubagentPermission: "passed",
     cleanup: "passed",
     runtime: host.runtime,
   }),

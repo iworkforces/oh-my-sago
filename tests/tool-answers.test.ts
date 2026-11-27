@@ -41,7 +41,7 @@ test("report retention agrees with a direct scan of earlier raw outputs and whol
             content: [
               {
                 type: ContentKind.Text,
-                text: `<subagent sessionID="wire-id" state="completed" description="${description}">\n${answer}\n</subagent>`,
+                text: `<background-result kind="subagent" sessionID="wire-id" state="completed" description="${description}">\n${answer}\n</background-result>`,
               },
             ],
           }),
