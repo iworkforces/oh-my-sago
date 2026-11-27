@@ -47,10 +47,12 @@ to native OpenCode v2 registrations.
 
 - [tools.ts](tools.ts) prepares schemas and adapts tool hooks. Register each legacy tool with
   `options.permission` set to its native action, so OmO's `task` denials hide its `task` tool.
-  Give `tool.definition` the native ID, not the legacy alias: OmO writes each definition into
-  every model's system prompt as a tool to call.
-  Don't rewrap unchanged native tools or replace a completed result when the legacy after-hook fails. Check OmO's `skill`
-  requests by OpenCode skill ID, and OmO's own skill named like one as `omo:<name>`. Check a
+  Run `tool.definition` on omsago's own tools at registration, and on native tools per request
+  for the tools that request offers, under their native IDs, not legacy aliases: OmO writes each
+  definition it has seen into the prompt of that request and every later one as a tool to call,
+  and OpenCode offers `patch` or `edit` and `write` by model. Reshape only the request's copy;
+  updating a registered native tool rewraps its execute. Don't replace a completed result when the
+  legacy after-hook fails. Check OmO's `skill` requests by OpenCode skill ID, and OmO's own skill named like one as `omo:<name>`. Check a
   `skill_mcp` call as `skill_mcp` on `<server>_<operation>` before OmO runs it. Report
   `skill://<id>` as the base directory of an OpenCode skill without a file.
 - [value.ts](value.ts) owns tool aliases and the `path` / `filePath` round trip for

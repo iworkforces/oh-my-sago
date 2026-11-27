@@ -206,25 +206,57 @@ test.each([
   expect(nativeAction(legacy)).toBe(native);
 });
 
-test("tool definitions reach OmO under the names the model is offered", async () => {
+test("each request defines the native tools it offers under their native names", async () => {
   const toolIDs: string[] = [];
   const native = (id: string) => ({
     id,
     description: `Native ${id}.`,
     input: { type: "object", properties: {} },
   });
+  const directory = process.cwd();
+  const sessionHooks = new Map<string, unknown>();
+  const disposable = { dispose: async () => undefined };
   const host = {
-    location: { directory: process.cwd(), project: { directory: process.cwd() } },
-    tool: { list: async () => ["shell", "patch", "read"].map(native) },
+    location: { directory, project: { directory } },
+    tool: {
+      list: async () => ["shell", "patch", "edit", "read"].map(native),
+      transform: async () => disposable,
+      hook: async () => disposable,
+    },
+    session: {
+      hook: async (name: string, handler: unknown) => {
+        sessionHooks.set(name, handler);
+        return disposable;
+      },
+    },
   };
   const hooks: Hooks = {
     tool: { report: tool({ description: "Report.", args: {}, execute: async () => "done" }) },
-    "tool.definition": async ({ toolID }) => {
+    "tool.definition": async ({ toolID }, output) => {
       toolIDs.push(toolID);
+      if (toolID === "patch") output.description = "Patch the way OmO says.";
     },
   };
-  await Reflect.apply(prepareTools, undefined, [host, hooks, quietObserver()]);
-  expect(toolIDs).toEqual(["shell", "patch", "read", "report"]);
+  const prepared: unknown = await Reflect.apply(prepareTools, undefined, [
+    host,
+    hooks,
+    quietObserver(),
+  ]);
+  expect(toolIDs).toEqual(["report"]);
+  await Reflect.apply(registerTools, undefined, [host, hooks, prepared, quietObserver()]);
+  expect([...sessionHooks.keys()]).toEqual(["context", "generate", "compaction"]);
+  const read = native("read");
+  const event = {
+    sessionID: "ses_fixture",
+    tools: { patch: native("patch"), read, report: native("report") },
+  };
+  toolIDs.length = 0;
+  const handler = sessionHooks.get("context");
+  assert.ok(typeof handler === "function");
+  await Reflect.apply(handler, undefined, [event]);
+  expect(toolIDs).toEqual(["patch", "read"]);
+  expect(event.tools.patch.description).toBe("Patch the way OmO says.");
+  expect(event.tools.read).toBe(read);
 });
 
 test("only the shell and patch tools are renamed between native and legacy names", () => {

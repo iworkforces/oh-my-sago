@@ -83,8 +83,8 @@ did not select a named reasoning variant. No tmux configuration is needed.
   global `task` denial hides its `task` tool from every agent it does not
   allow, such as native Build. The messages OmO reads use those legacy tool
   names too. Tool definitions are the exception: OmO writes them into the
-  system prompt as the tools to call, so it gets the names the model is
-  offered. Edits from a legacy TodoWrite after-hook reach the model without
+  system prompt as the tools to call, so for each request it gets the native
+  tools that request offers, under the names the model is offered. Edits from a legacy TodoWrite after-hook reach the model without
   replacing the native todo list.
   [OpenCode](https://github.com/anomalyco/opencode) publishes the list when the tool completes, so a slow configured
   post-tool hook also delays the sidebar update.

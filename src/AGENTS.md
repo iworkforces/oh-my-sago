@@ -8,7 +8,7 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   has a toast emitter. Register user discovery before initializing OmO.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
-  before sessions.
+  before sessions, so a request's native tool definitions reach OmO before its system transform.
 - Read OmO config only after OmO has had a chance to migrate older config files. Start the bridge
   last, after registration, with the background notification flag and task TTL from that config.
 - Defer each disposer as setup succeeds so a later failure unwinds earlier registrations.
