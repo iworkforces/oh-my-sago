@@ -30,9 +30,10 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
 - Start with a cursorless `watch` for the snapshot, then pass the returned cursor to wait for
   changes. Fall back to polling `list` only on `rpc.method_not_found`. Cancel pending requests
   on session change or unmount. The sidebar shows the retry attempt and its scheduled local time.
-- Give each watch a deadline past the server's `subagentWatchMs`. A watch that outlasts it, or
-  runs on a replaced `context.client`, is abandoned and asked again cursorless at once, with no
-  warning. Other unexpected failures warn once.
+- Give each watch a deadline past the server's `subagentWatchMs`. A watch that outlasts it is
+  abandoned and asked again cursorless at once, with no warning. Other unexpected failures warn
+  once. OpenCode gives a TUI plugin one `context.client` for the life of its context, so don't
+  track client changes.
 - Keep the slot and subscriptions on the same disposable stack so a failed registration
   unwinds earlier listeners and normal teardown removes both the slot and listeners.
 

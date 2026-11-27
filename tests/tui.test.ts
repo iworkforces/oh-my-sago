@@ -330,12 +330,9 @@ const waiting = (work?: Subagent["work"]): Subagent => ({
 async function mountSidebar(deadlineMs?: number) {
   const peer = subagentPeer();
   const [sessionID, navigate] = createSignal("ses_open");
-  const [client, replaceClient] = createSignal(peer.client);
   const ink = RGBA.fromInts(255, 255, 255);
   const context = {
-    get client() {
-      return client();
-    },
+    client: peer.client,
     theme: {
       text: { base: ink, muted: ink, feedback: { warning: { base: ink }, error: { base: ink } } },
     },
@@ -361,7 +358,6 @@ async function mountSidebar(deadlineMs?: number) {
   return {
     ...peer,
     navigate,
-    replaceClient,
     unmount,
     async frame() {
       await renderOnce();
@@ -418,30 +414,25 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       [
         "connection loss",
         Object.assign(new Error("connection lost"), { name: "ClientError", reason: "Transport" }),
-        true,
       ],
-      ["RPC unavailable", { type: "rpc.unavailable", message: "RPC is unavailable" }, false],
-    ] as const)("retains rows and takes a fresh snapshot after %s", async (_, failure, replace) => {
+      ["RPC unavailable", { type: "rpc.unavailable", message: "RPC is unavailable" }],
+    ] as const)("retains rows and takes a fresh snapshot after %s", async (_, failure) => {
       using host = await mountSidebar();
       host.watch.next().resolve({ cursor: "old", rows: [row("Before disconnect")] });
       expect(await host.frame()).toContain("Before disconnect");
       host.watch.next().reject(failure);
-      // The sidebar has seen the failure before the connection is replaced.
-      await Promise.resolve();
 
-      const recovered = replace ? subagentPeer() : host;
-      if (replace) host.replaceClient(recovered.client);
       expect(await host.frame()).toContain("Before disconnect");
       expect(host.list.pending).toHaveLength(0);
       vi.runOnlyPendingTimers();
 
-      const snapshot = recovered.watch.next();
+      const snapshot = host.watch.next();
       expect(snapshot.input).toEqual({ sessionID: "ses_open" });
       snapshot.resolve({ cursor: "new", rows: [row("After reconnect")] });
       const frame = await host.frame();
       expect(frame).toContain("After reconnect");
       expect(frame).not.toContain("Before disconnect");
-      expect(recovered.watch.next().input).toEqual({ sessionID: "ses_open", cursor: "new" });
+      expect(host.watch.next().input).toEqual({ sessionID: "ses_open", cursor: "new" });
     });
 
     test("aborts on navigation and unmount and ignores late responses", async () => {
@@ -503,28 +494,6 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       expect(frame).toContain("Fresh child");
       expect(frame).not.toContain("Stale child");
       expect(host.watch.next().input).toEqual({ sessionID: "ses_open", cursor: "again" });
-      expect(warn).not.toHaveBeenCalled();
-    });
-
-    test("abandons the request in flight at once when the client is replaced", async () => {
-      using warn = spyOn(console, "warn").mockImplementation(() => {});
-      using host = await mountSidebar();
-      host.watch.next().resolve({ cursor: "old", rows: [row("Old server child")] });
-      await Promise.resolve();
-      const inflight = host.watch.next();
-      const replacement = subagentPeer();
-
-      host.replaceClient(replacement.client);
-      expect(inflight.signal.aborted).toBe(true);
-      const snapshot = replacement.watch.next();
-      expect(snapshot.input).toEqual({ sessionID: "ses_open" });
-      expect(host.watch.pending).toHaveLength(0);
-      inflight.resolve({ cursor: "late", rows: [row("Late old child")] });
-      snapshot.resolve({ cursor: "new", rows: [row("New server child")] });
-      const frame = await host.frame();
-      expect(frame).toContain("New server child");
-      expect(frame).not.toContain("Late old child");
-      expect(replacement.watch.next().input).toEqual({ sessionID: "ses_open", cursor: "new" });
       expect(warn).not.toHaveBeenCalled();
     });
 

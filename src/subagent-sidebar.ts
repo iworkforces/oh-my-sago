@@ -179,9 +179,9 @@ function subagentRow(theme: Theme, row: Accessor<Subagent>): BaseRenderable {
 
 /**
  * The routed session's active subagents, a section of the native sidebar shown only while one is.
- * It takes a snapshot, then waits for changes. A watch that outlasts `deadlineMs` or runs on a
- * replaced client is abandoned and asked again at once, with no warning. A session change or
- * unmount aborts the request in flight and drops its answer.
+ * It takes a snapshot, then waits for changes. A watch that outlasts `deadlineMs` is abandoned and
+ * asked again at once, with no warning. A session change or unmount aborts the request in flight
+ * and drops its answer. The host gives a plugin one client for the life of its context.
  */
 export function subagentSidebar(
   context: Plugin.Context,
@@ -197,7 +197,6 @@ export function subagentSidebar(
         const controller = new AbortController();
         const { signal } = controller;
         let timer: ReturnType<typeof setTimeout> | undefined;
-        let client: Plugin.Context["client"] | undefined;
         let cursor: string | undefined;
         let listOnly = false;
         // The request in flight. Abandoning it hands the watch to a new run, which the old one yields to.
@@ -209,7 +208,7 @@ export function subagentSidebar(
           clearTimeout(timer);
         });
         setRows([]);
-        // A reply that will not come, or one from a replaced client, is not a failure: ask again.
+        // A reply that will not come is not a failure: ask again.
         const abandon = (attempt: AbortController | undefined): void => {
           if (attempt === undefined || attempt !== request || attempt.signal.aborted) return;
           attempt.abort();
@@ -222,13 +221,7 @@ export function subagentSidebar(
             request = attempt;
             const stop = AbortSignal.any([signal, attempt.signal]);
             try {
-              const current = context.client;
-              if (client !== current) {
-                client = current;
-                cursor = undefined;
-                listOnly = false;
-              }
-              const subagents = current.rpc(subagentsRpc);
+              const subagents = context.client.rpc(subagentsRpc);
               if (listOnly) {
                 const next = await subagents.list({ sessionID }, { signal: stop });
                 if (stop.aborted) return;
@@ -282,16 +275,6 @@ export function subagentSidebar(
             void refresh();
           }, refreshMs);
         };
-        // A replaced client reaches another server, so a request on the old one is stale.
-        createEffect(
-          on(
-            () => context.client,
-            () => {
-              abandon(request);
-            },
-            { defer: true },
-          ),
-        );
         void refresh();
       },
     ),
