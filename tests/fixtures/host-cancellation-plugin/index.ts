@@ -27,10 +27,6 @@ export default Plugin.define({
         async execute({ sessionID }) {
           const deadline = AbortSignal.timeout(10_000);
           const reason = new Error("caller abandoned native call");
-          const interrupted = (signal: AbortSignal, error: unknown) =>
-            abortedBy(signal, error) ||
-            (signal.aborted && error instanceof Error && error.name === "InterruptError");
-
           const before = AbortSignal.abort(reason);
           const nativeBefore = await raceAbort(
             deadline,
@@ -40,7 +36,7 @@ export default Plugin.define({
                 return "completed-despite-pre-abort" as const;
               },
               (error: unknown) => {
-                if (!interrupted(before, error)) throw error;
+                if (!abortedBy(before, error)) throw error;
                 return "rejected-with-abort" as const;
               },
             ),
@@ -57,7 +53,7 @@ export default Plugin.define({
             .then(
               () => "completed" as const,
               (error: unknown) => {
-                if (!interrupted(during.signal, error)) throw error;
+                if (!abortedBy(during.signal, error)) throw error;
                 return "interrupted" as const;
               },
             );
