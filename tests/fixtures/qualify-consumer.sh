@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Network canary: use the real npm resolver, never a link into the checkout's node_modules.
+# Usage: qualify-consumer.sh EFFECT OPENTUI SOLID, or qualify-consumer.sh host OPENCODE_VERSION
+# for the peers that OpenCode release ships.
 set -euo pipefail
-effect=${1:?Effect version required}
-opentui=${2:?OpenTUI version required}
-solid=${3:?Solid version required}
 repo=$(cd "$(dirname "$0")/../.." && pwd -P)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/omsago-consumer.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
@@ -13,6 +12,28 @@ export XDG_STATE_HOME="$scratch/state" XDG_DATA_HOME="$scratch/data"
 export BUN_INSTALL_CACHE_DIR="$scratch/bun-install" NODE_COMPILE_CACHE="$scratch/node-cache"
 export BUN_RUNTIME_TRANSPILER_CACHE_PATH="$scratch/bun-transpiler" npm_config_cache="$scratch/npm-cache"
 mkdir -p "$HOME" "$TMPDIR" "$scratch/source" "$scratch/consumer" "$scratch/workspace"
+
+source "$repo/scripts/compat-versions.sh"
+if [[ ${1:-} == host ]]; then
+  host=${2:?OpenCode version required}
+  [[ "$host" =~ ^$exact$ ]] || { echo "Expected an exact OpenCode version: $host" >&2; exit 1; }
+  # A release pins Effect through its plugin SDK, and OpenTUI through the theme that SDK requires.
+  effect=$(npm view "@opencode/plugin@$host" dependencies.effect)
+  theme=$(npm view "@opencode/plugin@$host" peerDependencies.@opencode/theme)
+  [[ "$theme" =~ ^$exact$ ]] || { echo "Expected an exact @opencode/theme peer: '$theme'" >&2; exit 1; }
+  opentui=$(npm view "@opencode/theme@$theme" dependencies.@opentui/core)
+  # Its packages accept any solid-js 1.9, so check the oldest one omsago accepts.
+  solid=$(jq -er '.peerDependencies["solid-js"] | split("||") | map(gsub("\\s"; ""))
+    | min_by(split(".") | map(tonumber))' "$repo/package.json")
+  echo "OpenCode $host peers: effect $effect, @opentui $opentui, solid-js $solid"
+else
+  effect=${1:?Effect version required}
+  opentui=${2:?OpenTUI version required}
+  solid=${3:?Solid version required}
+fi
+for version in "$effect" "$opentui" "$solid"; do
+  [[ "$version" =~ ^$exact$ ]] || { echo "Expected an exact peer version: '$version'" >&2; exit 1; }
+done
 
 cd "$repo"
 cp -R src tests skills scripts LICENSE README.md package.json bun.lock tsconfig*.json "$scratch/source/"

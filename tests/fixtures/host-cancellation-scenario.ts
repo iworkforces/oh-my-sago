@@ -33,13 +33,10 @@ const outcome = z
     }),
   })
   .parse(session.metadata["omsago.fixture.cancellation"]);
-const pinned = host.runtime === "opencode v2.4.1";
-const qualification = pinned ? "pinned-signal-ignored" : "native-interruption-required";
+// A supported host interrupts the native calls themselves when their signal aborts.
 assert.deepEqual(
   { before: outcome.native.before, during: outcome.native.during },
-  pinned
-    ? { before: "completed-despite-pre-abort", during: "completed-after-release" }
-    : { before: "rejected-with-abort", during: "interrupted-before-release" },
-  JSON.stringify({ runtime: host.runtime, qualification, ...outcome }),
+  { before: "rejected-with-abort", during: "interrupted-before-release" },
+  JSON.stringify({ runtime: host.runtime, ...outcome }),
 );
-console.log(JSON.stringify({ runtime: host.runtime, qualification, ...outcome }));
+console.log(JSON.stringify({ runtime: host.runtime, ...outcome }));

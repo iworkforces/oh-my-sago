@@ -23,9 +23,9 @@ type Outcome<T> = { readonly value: T } | { readonly error: unknown };
 
 /**
  * Settles like `work` unless `signal` aborts first, then rejects with the abort reason. This stops
- * waiting without interrupting native work. OpenCode 2.4.1's promise hook adapter ignores the
- * native `signal` option and 2.4.2 honors it, so this still bounds the wait on a host that ignores
- * it. Genuine failures from abandoned work are logged, not left unhandled.
+ * waiting without interrupting native work. OpenCode 2.4.2 honors the native `signal` option, and
+ * this still bounds the wait on a host that ignores it. Genuine failures from abandoned work are
+ * logged, not left unhandled.
  */
 export async function raceAbort<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
   const outcome = work.then(

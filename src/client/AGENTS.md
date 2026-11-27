@@ -30,6 +30,8 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 - Add only operations the bridge can translate in [session-routes.ts](./session-routes.ts).
   Keep accepted fields explicit in the strict body schemas in [requests.ts](./requests.ts).
   Malformed bodies return 400; unsupported operations return 501.
+- [discovery.ts](./discovery.ts) lists agents with the tuning the bridge was started with, as
+  OpenCode v1 did: `temperature` and `topP` apart, every other setting in `options`.
 - `GET /session/status` rejects when its listing fails, as the todo route does for an unknown
   list: OmO reads a resolved error body as no statuses.
 - Keep retry, held idle, and background waits distinct in [sessions.ts](./sessions.ts).

@@ -4,6 +4,7 @@ import type { PluginInput, WorkspaceAdapter } from "@opencode-ai/plugin";
 import { createOpencodeClient } from "@opencode-ai/sdk";
 import { createOpencodeClient as createSkillClient } from "@opencode-ai/sdk/v2";
 import { z } from "zod";
+import type { AgentTuning } from "../domains/agents.js";
 import type { LegacyObserver } from "../domains/tools.js";
 import { ErrorName, LegacyTool } from "../enums.js";
 import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
@@ -75,6 +76,8 @@ export type OmoSetup = {
   readonly notices: boolean;
   /** How long OmO may let a task it launched wait to start; OmO's 30 minutes by default. */
   readonly taskTtlMs?: number;
+  /** The request options of OmO's agent definitions, which the agent listing reports as v1 did. */
+  readonly agentTuning?: AgentTuning;
 };
 
 export type ClientBridgeOptions = {
@@ -511,6 +514,7 @@ export function createClientBridge(
   const sessions = sessionRoutes(context, sessionState, retries, waits, holds);
   const events = clientEvents(context, retries, waits, holds, sessionState);
   let started = false;
+  let agentTuning: AgentTuning = new Map();
   let closed = false;
   const showToast = async (request: Request): Promise<Response> => {
     // Read before awaiting: the attribution ends soon after the hook that requested the toast.
@@ -532,7 +536,7 @@ export function createClientBridge(
       if (path[0] === legacySessionSegment) return await sessions(request, path);
       if (request.method === LegacyMethod.Post && url.pathname === LegacyPath.ShowToast)
         return await showToast(request);
-      return await discoveryRoute(context, request, started);
+      return await discoveryRoute(context, request, { started, agentTuning });
     } catch (error) {
       // OmO reads a resolved todo or status error response as an empty answer, but not a rejection.
       if (
@@ -666,6 +670,7 @@ export function createClientBridge(
       const startedAt = Date.now();
       if (!omo.notices) holds.stop();
       if (omo.taskTtlMs !== undefined) holds.expireLaunchesAfter(omo.taskTtlMs);
+      if (omo.agentTuning !== undefined) agentTuning = omo.agentTuning;
       // Without OmO's notices this bridge holds no idle, so it leaves what was handed on alone.
       const handedOn = closed || !omo.notices ? [] : claimHandOffs(directory);
       const checks = new AbortController();

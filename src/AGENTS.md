@@ -15,7 +15,7 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   before sessions, so a request's native tool definitions reach OmO before its system transform.
 - Read OmO config only after OmO has had a chance to migrate older config files. Pass sessions
   the domains' agent tuning and OmO's disabled hooks. Start the bridge last, after registration,
-  with the background notification flag and task TTL from that config.
+  with the background notification flag and task TTL from that config and the agent tuning.
 - Defer each disposer as setup succeeds so a later failure unwinds earlier registrations.
   Move the async disposal stack to the host only after startup succeeds.
 - Preserve reverse disposal: sessions, domains, subagent RPC, event delivery, OmO (if it exposes

@@ -24,7 +24,7 @@
         "@tsconfig/node26": "26.0.2",
         "@types/bun": "1.4.5",
         "@types/node": "26.6.11",
-        "effect": "4.1.6",
+        "effect": "4.1.7",
         "oxfmt": "0.80.0",
         "oxlint": "1.95.0",
         "oxlint-tsgolint": "7.0.2009",
@@ -32,9 +32,9 @@
         "typescript": "7.0.2",
       },
       "peerDependencies": {
-        "@opentui/core": "0.9.4 || 0.9.9",
-        "@opentui/solid": "0.9.4 || 0.9.9",
-        "effect": "4.1.0 || 4.1.6",
+        "@opentui/core": "0.9.9",
+        "@opentui/solid": "0.9.9",
+        "effect": "4.1.0 || 4.1.7",
         "solid-js": "1.9.17 || 1.9.20",
       },
       "optionalPeers": [
@@ -763,7 +763,7 @@
 
     "ecdsa-sig-formatter": ["ecdsa-sig-formatter@1.0.11", "", { "dependencies": { "safe-buffer": "^5.0.1" } }, "sha512-nagl3RYrbNv6kQkeJIpt6NJZy8twLB/2vtz6yN9Z4vRKHN4/QZJIEbqohALSgwKdnksuY3k5Addp5lg8sVoVcQ=="],
 
-    "effect": ["effect@4.1.6", "", {}, "sha512-P3CxMsdcSCle/7/FnPILd9GJkNqGtduKam2LX9Xsb8LoOjmeQ9Kmsuh16JwtIthaxLyiTCOzUUt+PZsXIohl+A=="],
+    "effect": ["effect@4.1.7", "", {}, "sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing=="],
 
     "electron-to-chromium": ["electron-to-chromium@1.5.494", "", {}, "sha512-Tph7ohL4Xc0ft3DXElYEIVTmPI3H0MtPCTdgtz5AwWGZG6q+vMiT3IzJ3RJX/HJQ8pYzeimQyvi6SsBTOS0nyQ=="],
 

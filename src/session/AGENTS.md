@@ -24,8 +24,9 @@
 - `chat.message` sees the model the host will use: the session model, then the model of the
   session's agent, or of the default agent the host lists first when the session has none, if
   that model is available, then the location default. It sees the stored `omsago.client`
-  variant or, if absent, that model's variant. Don't save an unchanged inherited model or
-  variant as a per-turn override or a session switch.
+  variant or, if absent, that model's variant. Without a session agent it names that default
+  agent. Don't save an unchanged inherited agent, model, or variant as a per-turn override or a
+  session switch.
 - In [`index.ts`](./index.ts), `experimental.model.resolve` applies a stored primary-turn
   variant only if the resolved model offers it.
 - [`model.ts`](./model.ts) projects the resolved request's variant into the legacy
