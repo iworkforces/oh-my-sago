@@ -22,54 +22,71 @@ shift 2
 mkdir -p "$HOME" "$TMPDIR" "$scratch/checkout" "$scratch/candidate"
 cd -- "$scratch"
 
-number='(0|[1-9][0-9]*)'
-stable="$number\.$number\.$number"
-id='(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)'
-exact="$stable(-$id(\.$id)*)?(\+[0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*)?"
-case "$#:${1:-}" in
+source "$repo/scripts/compat-versions.sh"
+mode=${1:-}
+case "$#:$mode" in
   1:latest)
-    host=$(npm view @opencode/cli dist-tags.latest)
-    omo=$(npm view oh-my-openagent dist-tags.latest)
-    [[ "$host" =~ ^$stable$ && "$omo" =~ ^$stable$ ]] || {
+    hosts=$(npm view @opencode/cli dist-tags.latest)
+    omos=$(npm view oh-my-openagent dist-tags.latest)
+    [[ "$hosts" =~ ^$stable$ && "$omos" =~ ^$stable$ ]] || {
       echo 'Expected both npm latest tags to be exact stable versions' >&2; exit 1
     }
     ;;
+  1:listed) ;;
   3:exact)
-    host=$2
-    omo=$3
-    [[ "$host" =~ ^$exact$ && "$omo" =~ ^$exact$ ]] || {
+    hosts=$2
+    omos=$3
+    [[ "$hosts" =~ ^$exact$ && "$omos" =~ ^$exact$ ]] || {
       echo 'Expected exact CLI and OmO versions' >&2; exit 1
     }
     ;;
-  *) echo 'Usage: bash scripts/joint-compat.sh latest | exact CLI_VERSION OMO_VERSION' >&2; exit 1 ;;
+  *) echo 'Usage: bash scripts/joint-compat.sh latest | exact CLI_VERSION OMO_VERSION | listed' >&2; exit 1 ;;
 esac
 
 cd -- "$scratch/checkout"
+# The copied manifest is the list of record, the same one the copied source reads.
 cp "$repo/package.json" "$repo/bun.lock" .
-if [[ "$1" == latest ]]; then
-  pinned_host=$(bun -p 'require("./package.json").devDependencies["@opencode/cli"]')
-  pinned_omo=$(bun -p 'require("./package.json").dependencies["oh-my-openagent"]')
-  [[ "$pinned_host" =~ ^$exact$ && "$pinned_omo" =~ ^$exact$ ]] || {
-    echo 'Expected exact CLI and OmO checkout pins' >&2; exit 1
-  }
-  if [[ "$host" == "$pinned_host" && "$omo" == "$pinned_omo" ]]; then
-    printf 'No upstream drift: @opencode/cli@%s and oh-my-openagent@%s match pins.\n' "$host" "$omo"
+if [[ "$mode" != exact ]]; then
+  listed_hosts=$(qualified_versions package.json @opencode/cli)
+  listed_omos=$(qualified_versions package.json oh-my-openagent)
+fi
+if [[ "$mode" == listed ]]; then
+  hosts=$listed_hosts
+  omos=$listed_omos
+elif [[ "$mode" == latest ]]; then
+  if is_member "$listed_hosts" "$hosts" && is_member "$listed_omos" "$omos"; then
+    printf 'No upstream drift: @opencode/cli@%s and oh-my-openagent@%s are both qualified.\n' \
+      "$hosts" "$omos"
     exit 0
   fi
-  printf 'Upstream drift: CLI %s -> %s; OmO %s -> %s\n' "$pinned_host" "$host" "$pinned_omo" "$omo"
+  printf 'Upstream drift: @opencode/cli@%s or oh-my-openagent@%s is not qualified.\n' "$hosts" "$omos"
 fi
 
-printf 'Checking @opencode/cli@%s and oh-my-openagent@%s\n' "$host" "$omo"
 cp -R "$repo/src" "$repo/tests" "$repo/skills" .
 bun install --frozen-lockfile --ignore-scripts
-cd -- "$scratch"
-npm install --prefix "$scratch/candidate" --ignore-scripts --strict-peer-deps --no-audit --no-fund \
-  --no-save --package-lock=false "@opencode/cli@$host" "oh-my-openagent@$omo"
-
-export OMSAGO_HOST_PREFIX="$scratch/candidate"
-cd -- "$scratch/checkout"
 # All other checkout dependencies remain frozen; only the direct OmO import changes.
 mv node_modules/oh-my-openagent "$scratch/frozen-omo"
-ln -s "$OMSAGO_HOST_PREFIX/node_modules/oh-my-openagent" node_modules/oh-my-openagent
-bun run tests/fixtures/joint-compat.ts "$host" "$omo"
+
+# Every command is checked: a failing command inside a function called from `||` does not stop it.
+check() {
+  local host=$1 omo=$2
+  local prefix="$scratch/candidate/$1/$2"
+  printf 'Checking @opencode/cli@%s and oh-my-openagent@%s\n' "$host" "$omo"
+  mkdir -p "$prefix" || return 1
+  npm install --prefix "$prefix" --ignore-scripts --strict-peer-deps --no-audit --no-fund \
+    --no-save --package-lock=false "@opencode/cli@$host" "oh-my-openagent@$omo" || return 1
+  ln -sfn "$prefix/node_modules/oh-my-openagent" node_modules/oh-my-openagent || return 1
+  OMSAGO_HOST_PREFIX="$prefix" bun run tests/fixtures/joint-compat.ts "$host" "$omo"
+}
+
+failed=
+for host in $hosts; do
+  for omo in $omos; do
+    check "$host" "$omo" || failed="$failed $host+$omo"
+  done
+done
+if [[ -n "$failed" ]]; then
+  printf 'Joint compatibility failed for (CLI+OmO):%s\n' "$failed" >&2
+  exit 1
+fi
 ISOLATED

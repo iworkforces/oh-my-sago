@@ -39,7 +39,10 @@ const cliReceipt = JSON.stringify(installed);
 const provenance = `joint package provenance ${JSON.stringify({ executable: installed.executable, source, entry })}`;
 for (const [script, receipt] of [
   ["./omsago-queue-scenario.ts", z.strictObject({ queuedStart: z.literal("passed") })],
-  ["./omsago-planning-scenario.ts", z.strictObject({ planning: z.literal("passed") })],
+  [
+    "./omsago-planning-scenario.ts",
+    z.strictObject({ planning: z.literal("passed"), prometheusPatch: z.literal("passed") }),
+  ],
 ] as const) {
   const child = await runScenario(script);
   assert.equal(child.exitCode, 0, `${script}\n${child.stderr}`);

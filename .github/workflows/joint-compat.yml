@@ -32,7 +32,7 @@ jobs:
         with:
           bun-version-file: package.json
 
-      - name: Check stable pair if either version moved
+      - name: Check stable pair unless both are qualified
         if: github.event_name == 'schedule'
         run: bash scripts/joint-compat.sh latest
 
