@@ -1,6 +1,12 @@
 import { ContentKind, MessageRole } from "../../../src/enums.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
-import { type Script, answer, scriptedProvider, testModel } from "../scripted-provider.js";
+import {
+  type Script,
+  addGptModel,
+  answer,
+  scriptedProvider,
+  testModel,
+} from "../scripted-provider.js";
 import { Plugin } from "@opencode/plugin";
 import { delegationScript } from "./delegation.js";
 import { planningAgentHeader, planningScript } from "./planning.js";
@@ -79,6 +85,7 @@ export default Plugin.define({
     await using scope = new AsyncDisposableStack();
     const cleanup = await provider.setup(context);
     if (cleanup) scope.defer(cleanup);
+    scope.defer(await addGptModel(context));
     scope.defer(
       (
         await context.session.hook(NativeSessionHook.ModelRequest, (event) => {

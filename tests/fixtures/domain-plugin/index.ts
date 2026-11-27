@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Hooks } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
 import type { Config } from "@opencode-ai/sdk";
-import { Mcp, Model, Plugin, Provider } from "@opencode/plugin";
+import { Mcp, Model, Plugin } from "@opencode/plugin";
 import { z } from "zod";
 import { registerDomains } from "../../../src/domains/index.js";
 import {
@@ -21,10 +21,10 @@ import {
 } from "../../../src/enums.js";
 import { DomainFixtureAgent, DomainFixturePatch } from "../identities.js";
 import {
+  addGptModel,
   answer,
   scriptedProvider,
   type Script,
-  testModel,
   variantHeader,
 } from "../scripted-provider.js";
 
@@ -318,21 +318,7 @@ export default Plugin.define({
     await using scope = new AsyncDisposableStack();
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
-    // OpenCode offers `patch` instead of `edit` and `write` only to a GPT model.
-    scope.defer(
-      (
-        await context.provider.transform((editor) => {
-          const providerID = Provider.ID.make(testModel.providerID);
-          editor.models.set(providerID, [
-            ...(editor.get(providerID)?.models.values() ?? []),
-            {
-              ...Model.Info.default(providerID, Model.ID.make("gpt-scripted")),
-              package: "aisdk:omsago-test",
-            },
-          ]);
-        })
-      ).dispose,
-    );
+    scope.defer(await addGptModel(context));
     scope.defer(
       (
         await context.agent.transform((editor) => {
