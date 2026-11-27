@@ -138,7 +138,11 @@ const hooks: Hooks = {
   },
   async "permission.ask"(input, output) {
     askedTypes.add(input.type);
-    if (input.type === "task") output.status = PermissionEffect.Deny;
+    // The ask names its target agent: only the one agent may be delegated to.
+    if (input.type === "task")
+      output.status = [input.pattern ?? []].flat().includes(seededAgents.Unsupported)
+        ? PermissionEffect.Allow
+        : PermissionEffect.Deny;
     if (input.type !== "bridge_probe") return;
     const [mode = ""] = [input.pattern ?? []].flat();
     probed.add(mode);
@@ -244,7 +248,12 @@ const script: Script = async (request) => {
       ],
       finishReason: { unified: "tool-calls", raw: "tool_calls" },
     };
-  if (asked(request, "Run the subagent tool."))
+  const delegate = asked(request, "Run the subagent tool.")
+    ? seededAgents.Control
+    : asked(request, "Run the allowed subagent tool.")
+      ? seededAgents.Unsupported
+      : undefined;
+  if (delegate !== undefined)
     return {
       ...answer(""),
       content: [
@@ -253,7 +262,7 @@ const script: Script = async (request) => {
           toolCallId: "subagent-1",
           toolName: NativeAction.Subagent,
           input: JSON.stringify({
-            agent: seededAgents.Control,
+            agent: delegate,
             description: "fixture delegation",
             prompt: "Reply done.",
           }),
@@ -261,6 +270,7 @@ const script: Script = async (request) => {
       ],
       finishReason: { unified: "tool-calls", raw: "tool_calls" },
     };
+  if (asked(request, "Reply done.")) return answer("child done");
   if (asked(request, "Report the asked permission types."))
     return answer(`ASKED ${JSON.stringify([...askedTypes])}`);
   if (asked(request, "List the tools."))

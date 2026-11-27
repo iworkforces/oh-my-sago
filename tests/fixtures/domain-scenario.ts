@@ -350,25 +350,56 @@ assert.deepEqual(
   [{ kind: "call", sessionID: patching.id, args: { patchText: DomainFixturePatch.text } }],
 );
 
+const childrenOf = async (parentID: string) =>
+  z
+    .object({
+      data: z.array(
+        z.object({ id: z.string(), parentID: z.string().optional(), agent: z.string().optional() }),
+      ),
+    })
+    .parse(await host.request("/api/session"))
+    .data.filter((child) => child.parentID === parentID);
+async function delegate(text: string) {
+  const delegating = await nativeToolsSession();
+  await host.request(`/api/session/${delegating.id}/prompt`, { text });
+  await host.request(`/api/session/${delegating.id}/command`, { name: "fixture-wait", text: "" });
+  const part = records
+    .parse(await host.request(`/api/session/${delegating.id}/context`))
+    .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+    .find((entry) => entry.type === PartKind.Tool);
+  return { id: delegating.id, part };
+}
 // A native subagent ask reaches the legacy permission.ask hook as `task`; its denial starts no child.
-const delegating = await nativeToolsSession();
-await host.request(`/api/session/${delegating.id}/prompt`, { text: "Run the subagent tool." });
-await host.request(`/api/session/${delegating.id}/command`, { name: "fixture-wait", text: "" });
-const delegated = records
-  .parse(await host.request(`/api/session/${delegating.id}/context`))
-  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
-  .find((part) => part.type === PartKind.Tool);
+const delegating = await delegate("Run the subagent tool.");
+const delegated = delegating.part;
 assert.equal(delegated?.state?.status, ToolStateStatus.Error, JSON.stringify(delegated));
 assert.equal(
   delegated.state.error?.message,
   `Permission denied: ${NativeAction.Subagent}`,
   JSON.stringify(delegated),
 );
-const children = z
-  .object({ data: z.array(z.object({ id: z.string(), parentID: z.string().optional() })) })
-  .parse(await host.request("/api/session"))
-  .data.filter(({ parentID }) => parentID === delegating.id);
-assert.deepEqual(children, []);
+assert.deepEqual(await childrenOf(delegating.id), []);
+
+// The hook allowing the same ask turns it into a run: the child starts under the calling session.
+const allowing = await delegate("Run the allowed subagent tool.");
+assert.equal(
+  allowing.part?.state?.status,
+  ToolStateStatus.Completed,
+  JSON.stringify(allowing.part),
+);
+const started = await childrenOf(allowing.id);
+assert.deepEqual(
+  started.map((entry) => [entry.parentID, entry.agent]),
+  [[allowing.id, DomainFixtureAgent.Seeded.Unsupported]],
+  JSON.stringify({ started, part: allowing.part }),
+);
+const [child] = started;
+assert.ok(child !== undefined, JSON.stringify(allowing.part));
+const childText = records
+  .parse(await host.request(`/api/session/${child.id}/context`))
+  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+  .find((part) => part.type === PartKind.Text)?.text;
+assert.equal(childText, "child done", JSON.stringify(allowing.part));
 
 const reporting = await session(PermissionEffect.Allow);
 await host.request(`/api/session/${reporting.id}/prompt`, {
