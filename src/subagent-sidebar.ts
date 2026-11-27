@@ -6,7 +6,7 @@ import type { BaseRenderable } from "@opentui/core";
 import { createElement, type JSX, spread } from "@opentui/solid";
 import { type Accessor, createEffect, createSignal, Index, on, onCleanup } from "solid-js";
 import { BackgroundWorkKind, DefaultModelVariant, RpcErrorKind, SubagentStatus } from "./enums.js";
-import { type Subagent, subagentsRpc } from "./subagents.js";
+import { type Subagent, subagentWatchMs, subagentsRpc } from "./subagents.js";
 
 type Theme = Plugin.Context["theme"];
 
@@ -14,6 +14,12 @@ export const subagentSidebarSlot = "sidebar.content";
 
 /** How long to wait between list polls or before retrying after a failure. */
 const refreshMs = 1000;
+
+/**
+ * How long a watch may run. The server answers within its own bound, so a request still open a
+ * little past it will not be answered, and is asked again.
+ */
+const watchDeadlineMs = subagentWatchMs + 5000;
 
 // Running shares the native Todo's in-progress ink; a retry is a failing provider call.
 const statuses: {
@@ -173,12 +179,14 @@ function subagentRow(theme: Theme, row: Accessor<Subagent>): BaseRenderable {
 
 /**
  * The routed session's active subagents, a section of the native sidebar shown only while one is.
- * It takes a snapshot, then waits for changes. A session change or unmount aborts the request
- * in flight and drops its answer.
+ * It takes a snapshot, then waits for changes. A watch that outlasts `deadlineMs` or runs on a
+ * replaced client is abandoned and asked again at once, with no warning. A session change or
+ * unmount aborts the request in flight and drops its answer.
  */
 export function subagentSidebar(
   context: Plugin.Context,
   slot: SlotMap[typeof subagentSidebarSlot],
+  deadlineMs: number = watchDeadlineMs,
 ): BaseRenderable {
   const theme = context.theme;
   const [rows, setRows] = createSignal<readonly Subagent[]>([], { equals: sameRows });
@@ -192,6 +200,8 @@ export function subagentSidebar(
         let client: Plugin.Context["client"] | undefined;
         let cursor: string | undefined;
         let listOnly = false;
+        // The request in flight. Abandoning it hands the watch to a new run, which the old one yields to.
+        let request: AbortController | undefined;
         // One warning per failure streak, so a broken server does not log every second.
         let warned = false;
         onCleanup(() => {
@@ -199,8 +209,18 @@ export function subagentSidebar(
           clearTimeout(timer);
         });
         setRows([]);
+        // A reply that will not come, or one from a replaced client, is not a failure: ask again.
+        const abandon = (attempt: AbortController | undefined): void => {
+          if (attempt === undefined || attempt !== request || attempt.signal.aborted) return;
+          attempt.abort();
+          cursor = undefined;
+          void refresh();
+        };
         const refresh = async (): Promise<void> => {
           while (!signal.aborted) {
+            const attempt = new AbortController();
+            request = attempt;
+            const stop = AbortSignal.any([signal, attempt.signal]);
             try {
               const current = context.client;
               if (client !== current) {
@@ -210,22 +230,32 @@ export function subagentSidebar(
               }
               const subagents = current.rpc(subagentsRpc);
               if (listOnly) {
-                const next = await subagents.list({ sessionID }, { signal });
-                if (signal.aborted) return;
+                const next = await subagents.list({ sessionID }, { signal: stop });
+                if (stop.aborted) return;
                 setRows(next);
                 warned = false;
                 break;
               }
+              const deadline = setTimeout(() => {
+                abandon(attempt);
+              }, deadlineMs);
+              stop.addEventListener(
+                "abort",
+                () => {
+                  clearTimeout(deadline);
+                },
+                { once: true },
+              );
               const next = await subagents.watch(
                 cursor === undefined ? { sessionID } : { sessionID, cursor },
-                { signal },
+                { signal: stop },
               );
-              if (signal.aborted) return;
+              if (stop.aborted) return;
               cursor = next.cursor;
               setRows(next.rows);
               warned = false;
             } catch (error) {
-              if (signal.aborted) return;
+              if (stop.aborted) return;
               if (!listOnly && hasRpcType(error, RpcErrorKind.MethodNotFound)) {
                 listOnly = true;
                 continue;
@@ -241,6 +271,10 @@ export function subagentSidebar(
                 });
               }
               break;
+            } finally {
+              // Release the request's listeners and its deadline, whichever way it ended.
+              attempt.abort();
+              if (request === attempt) request = undefined;
             }
           }
           if (signal.aborted) return;
@@ -248,6 +282,16 @@ export function subagentSidebar(
             void refresh();
           }, refreshMs);
         };
+        // A replaced client reaches another server, so a request on the old one is stale.
+        createEffect(
+          on(
+            () => context.client,
+            () => {
+              abandon(request);
+            },
+            { defer: true },
+          ),
+        );
         void refresh();
       },
     ),
