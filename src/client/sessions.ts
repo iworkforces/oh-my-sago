@@ -159,7 +159,7 @@ export interface IdleHoldBounds {
   readonly pollMs: number;
 }
 
-const defaultIdleHoldBounds: IdleHoldBounds = {
+export const defaultIdleHoldBounds: IdleHoldBounds = {
   claimMs: 1_000,
   notifyMs: 6_000,
   minTaskMs: 5_000,
@@ -266,6 +266,11 @@ export class IdleHolds {
   readonly #adopted = new Map<string, Adoption>();
   /** The background tasks OmO reported an adopted child runs, which its notices name by id. */
   readonly #tasks = new Map<string, Set<string>>();
+  /**
+   * The tasks OmO reported a session runs before this bridge adopted it, as a closed bridge's tool
+   * call reports them ahead of the hand-off; they link once the bridge adopts the session.
+   */
+  readonly #unadoptedTasks = new Map<string, Set<string>>();
   /** The tasks OmO launched from a session but could not start yet, oldest first. */
   readonly #launches = new Map<string, Launch[]>();
   /** The launch each adopted child took, until OmO reports the task the child runs. */
@@ -299,18 +304,27 @@ export class IdleHolds {
   adopt(sessionID: string, parentID: string, title: string | undefined): void {
     if (this.#stopped) return;
     this.#adopted.set(sessionID, { parentID, created: Date.now(), title });
+    this.#linkReported(sessionID);
   }
   parentOf(sessionID: string): string | undefined {
     return this.#adopted.get(sessionID)?.parentID;
   }
   /**
-   * Records that an adopted child runs OmO's background task, as OmO reported. A launch the child
-   * took for another task goes back with the launches its parent's children took after it, each of
-   * which the child before it may have started.
+   * Records that an adopted child runs OmO's background task, as OmO reported, or that a session
+   * this bridge adopts later does. A launch the child took for another task goes back with the
+   * launches its parent's children took after it, each of which the child before it may have
+   * started.
    */
   link(sessionID: string, taskID: string): void {
     const parentID = this.#adopted.get(sessionID)?.parentID;
-    if (parentID === undefined) return;
+    if (parentID === undefined) {
+      if (!this.#stopped)
+        this.#unadoptedTasks.set(
+          sessionID,
+          (this.#unadoptedTasks.get(sessionID) ?? new Set<string>()).add(taskID),
+        );
+      return;
+    }
     if (this.#assigned.get(sessionID)?.launch.taskID === taskID) this.#assigned.delete(sessionID);
     else this.#giveBack(sessionID);
     this.#tasks.set(sessionID, (this.#tasks.get(sessionID) ?? new Set<string>()).add(taskID));
@@ -510,6 +524,7 @@ export class IdleHolds {
     this.#announced.delete(sessionID);
     this.#adopted.delete(sessionID);
     this.#tasks.delete(sessionID);
+    this.#unadoptedTasks.delete(sessionID);
     this.#assigned.delete(sessionID);
     this.#firstPrompts.delete(sessionID);
     this.#launches.delete(sessionID);
@@ -531,6 +546,7 @@ export class IdleHolds {
     this.#announced.clear();
     this.#adopted.clear();
     this.#tasks.clear();
+    this.#unadoptedTasks.clear();
     this.#launches.clear();
     this.#assigned.clear();
     this.#firstPrompts.clear();
@@ -582,8 +598,9 @@ export class IdleHolds {
   /**
    * Takes over what a closed bridge handed on, for the sessions in `kept`, which the caller found
    * still here under the same parents. Children this bridge adopted itself stay as they are. The
-   * handed orders follow this bridge's own, and each wait keeps only the time it had left. Returns
-   * false, taking nothing, once this bridge stopped.
+   * handed orders follow this bridge's own, and each wait keeps only the time it had left. The
+   * tasks OmO reported a restored child runs before then link to it now. Returns false, taking
+   * nothing, once this bridge stopped.
    */
   restore(handOff: IdleHoldHandOff, kept: ReadonlySet<string>): boolean {
     if (this.#stopped) return false;
@@ -606,6 +623,7 @@ export class IdleHolds {
       recorded,
     });
     const parents = new Set<string>();
+    const restored: string[] = [];
     for (const child of handOff.children) {
       const { sessionID, parentID } = child;
       if (!kept.has(sessionID) || this.#adopted.has(sessionID)) continue;
@@ -623,6 +641,7 @@ export class IdleHolds {
       if (child.started) this.#firstPrompts.set(sessionID, child.firstPrompt ?? undefined);
       if (child.runningSince !== null) this.#running.set(sessionID, child.runningSince);
       if (child.ranOnce) this.#ranOnce.add(sessionID);
+      restored.push(sessionID);
       parents.add(parentID);
     }
     const known = new Set([...this.#tasks.values()].flatMap((tasks) => [...tasks]));
@@ -649,6 +668,7 @@ export class IdleHolds {
       this.#awaitNotice(parentID, wait, Math.max(until, wait.until) - now);
     }
     if (handOff.checked !== null) this.#checked = Math.max(this.#checked, handOff.checked);
+    for (const sessionID of restored) this.#linkReported(sessionID);
     for (const parentID of parents) this.#pair(parentID);
     return true;
   }
@@ -660,6 +680,12 @@ export class IdleHolds {
     return this.#holds.has(session.id) || this.#notices.has(session.id)
       ? { type: SessionStatusKind.Idle }
       : status;
+  }
+  /** Links the tasks OmO reported a session runs before this bridge adopted it. */
+  #linkReported(sessionID: string): void {
+    const reported = this.#unadoptedTasks.get(sessionID);
+    this.#unadoptedTasks.delete(sessionID);
+    for (const taskID of reported ?? []) this.link(sessionID, taskID);
   }
   /** The claimed children of a parent that OmO's notice in this prompt concerns. */
   #notified(parentID: string, text: string): string[] {

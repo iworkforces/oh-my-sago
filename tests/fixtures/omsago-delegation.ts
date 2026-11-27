@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { PartKind, SessionOutcome, ToolStateStatus } from "../../src/enums.js";
+import { PartKind, RecordType, SessionOutcome, ToolStateStatus } from "../../src/enums.js";
 import type { CliHost } from "./cli-host.js";
 
 const session = z.object({
@@ -20,8 +20,69 @@ const content = z.object({
     .optional(),
 });
 const records = z.object({
-  data: z.array(z.object({ type: z.string(), content: z.array(content).optional() })),
+  data: z.array(
+    z.object({
+      type: z.string(),
+      text: z.string().optional(),
+      metadata: z.record(z.string(), z.json()).optional(),
+      content: z.array(content).optional(),
+    }),
+  ),
 });
+const agentResult =
+  /^Background agent task launched successfully\.\n\nTask ID: (\S+)\nSession ID: (\S+)\n/;
+
+/**
+ * Two background call_omo_agent tasks alike in description run in children of their own. Each
+ * result names its child, which finishes and reports to the parent exactly once.
+ */
+export async function verifyAgentTasks(host: CliHost, agent: string): Promise<"passed"> {
+  const parent = z.object({ data: session }).parse(
+    await host.request("/api/session", {
+      agent,
+      model: { providerID: "omsago-test", id: "scripted" },
+    }),
+  ).data;
+  await host.request(`/api/session/${parent.id}/prompt`, { text: "omsago_AGENTS" });
+  await host.request(`/api/session/${parent.id}/command`, {
+    name: "fixture-wait-reports",
+    text: "2",
+  });
+  const history = records.parse(await host.request(`/api/session/${parent.id}/context`)).data;
+  const launched = history
+    .flatMap((record) => record.content ?? [])
+    .flatMap((part) =>
+      part.type === PartKind.Tool && part.name === "call_omo_agent"
+        ? (part.state?.content ?? []).flatMap(({ text }) => {
+            const [, taskID, sessionID] = agentResult.exec(text ?? "") ?? [];
+            return taskID === undefined || sessionID === undefined ? [] : [{ taskID, sessionID }];
+          })
+        : [],
+    );
+  const children = z
+    .object({ data: z.array(session) })
+    .parse(await host.request("/api/session"))
+    .data.filter((child) => child.parentID === parent.id);
+  const dump = JSON.stringify({ launched, children, history });
+  assert.deepEqual(
+    launched.map(({ sessionID }) => sessionID).sort(),
+    children.map(({ id }) => id).sort(),
+    dump,
+  );
+  assert.equal(new Set(launched.map(({ taskID }) => taskID)).size, 2, dump);
+  for (const { taskID, sessionID } of launched) {
+    const child = children.find(({ id }) => id === sessionID);
+    assert.equal(child?.outcome, SessionOutcome.Succeeded, dump);
+    const reports = history.filter(
+      (record) =>
+        record.type === RecordType.Synthetic &&
+        record.metadata?.["source"] === "subagent" &&
+        record.metadata["childID"] === sessionID,
+    );
+    assert.equal(reports.length, 1, `${taskID}\n${dump}`);
+  }
+  return "passed";
+}
 
 export async function verifyDelegation(
   host: CliHost,

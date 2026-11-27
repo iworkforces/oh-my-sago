@@ -38,10 +38,11 @@ export type ClientBridge = {
   };
   readonly sessionState: ClientSessionState;
   /**
-   * Sees OmO's tools and commands: the metadata that pairs a background task with its session, or
-   * names a task OmO launched without starting it or runs in a session within the call, the tasks
-   * `background_cancel` cancelled, and continuation stopping in a session. A closed bridge passes
-   * what it sees to the open one.
+   * Sees OmO's tools and commands: the metadata or call_omo_agent result that pairs a background
+   * task with its session, or names a task OmO launched without starting it or runs in a session
+   * within the call, the tasks `background_cancel` cancelled, and continuation stopping in a
+   * session. A closed bridge passes what it sees to the open one, which links a session it has yet
+   * to adopt once it does.
    */
   readonly observer: LegacyObserver;
   /** A session's descendants doing work now, oldest first; empty for none. */
@@ -99,9 +100,13 @@ const launchedTask = z.object({
 const syncTask = z.object({ sync: z.literal(true), sessionId: z.string() });
 /** OmO's `skill` tool runs a command by its name, with or without the slash. */
 const skillCall = z.object({ name: z.string() });
-/** call_omo_agent has no task ID in its progress metadata, only in its result's fixed prefix. */
-const pendingAgentResult =
-  /^Background agent task launched successfully\.\n\nTask ID: (bg_[0-9a-f]{8})\nSession ID: pending\n/;
+/**
+ * call_omo_agent has no task ID in its progress metadata, only in its result's fixed prefix, which
+ * names the task's session, or `pending` for a task OmO has yet to start.
+ */
+const agentResult =
+  /^Background agent task launched successfully\.\n\nTask ID: (bg_[0-9a-f]{8})\nSession ID: (\S+)\n/;
+const pendingSession = "pending";
 
 /**
  * Open bridges by directory. The host closes a plugin before its reload finishes setup, and OmO work
@@ -578,8 +583,10 @@ export function createClientBridge(
     toolResult(sessionID, tool, output) {
       if (tool === "background_cancel") holds.cancelled(cancelledTasks(output));
       if (tool === "call_omo_agent") {
-        const taskID = pendingAgentResult.exec(output)?.[1];
-        if (taskID !== undefined) events.queued(sessionID, taskID);
+        const [, taskID, childID] = agentResult.exec(output) ?? [];
+        if (taskID === undefined || childID === undefined) return;
+        if (childID === pendingSession) events.queued(sessionID, taskID);
+        else holds.link(childID, taskID);
       }
     },
     command(sessionID, name, since) {
