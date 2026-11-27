@@ -13,7 +13,7 @@ export const toolValueText = (value: ResultValue): string =>
 
 /** OpenCode's report of a child's answer, without a note of work the child still runs. */
 const childReport =
-  /^<subagent sessionID="[^"]+" state="completed" description="([^\n]*)">\n([\s\S]*)\n<\/subagent>$/;
+  /^<background-result kind="subagent" sessionID="[^"]+" state="completed" description="([^\n]*)">\n([\s\S]*)\n<\/background-result>$/;
 const childReportKey = { Source: "source", ChildID: "childID" } as const;
 const childReportSource = "subagent";
 /** OmO titles a `look_at` child with this prefix, and OpenCode reports the title as its description. */
