@@ -582,10 +582,11 @@ export class IdleHolds {
   /**
    * Takes over what a closed bridge handed on, for the sessions in `kept`, which the caller found
    * still here under the same parents. Children this bridge adopted itself stay as they are. The
-   * handed orders follow this bridge's own, and each wait keeps only the time it had left.
+   * handed orders follow this bridge's own, and each wait keeps only the time it had left. Returns
+   * false, taking nothing, once this bridge stopped.
    */
-  restore(handOff: IdleHoldHandOff, kept: ReadonlySet<string>): void {
-    if (this.#stopped) return;
+  restore(handOff: IdleHoldHandOff, kept: ReadonlySet<string>): boolean {
+    if (this.#stopped) return false;
     const orders = new Map<number, number>();
     for (const order of new Set(
       [
@@ -649,6 +650,7 @@ export class IdleHolds {
     }
     if (handOff.checked !== null) this.#checked = Math.max(this.#checked, handOff.checked);
     for (const parentID of parents) this.#pair(parentID);
+    return true;
   }
   /**
    * A held session has finished its work, and a parent awaiting OmO's notice must look idle to

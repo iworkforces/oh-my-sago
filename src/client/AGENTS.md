@@ -19,7 +19,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   Clear session state only in `close()`.
 - `close()` parks the adopted children from `IdleHolds.handOff()` as plain data under the
   versioned hand-off key for `successorMs`; the next bridge in the same directory claims them in
-  `start()` and restores only children it finds under the same parent.
+  `start()` and restores only children it finds under the same parent. A bridge without OmO's
+  notices claims nothing, and one that fails to start or stops before it restores parks what it
+  claimed again for the time left.
 
 ## Requests and session status
 

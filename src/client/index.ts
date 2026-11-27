@@ -230,8 +230,10 @@ function park(directory: string, handOff: IdleHoldHandOff, ms: number): void {
   setTimeout(unpark, ms).unref();
 }
 
+type ParkedHandOff = { readonly handOff: IdleHoldHandOff; readonly expires: number };
+
 /** Takes what closed bridges in the directory handed on and did not let lapse. */
-function claimHandOffs(directory: string): IdleHoldHandOff[] {
+function claimHandOffs(directory: string): ParkedHandOff[] {
   const registry = sharedRegistry(handOffsKey);
   const entries = registry.get(directory);
   if (!isSet(entries)) return [];
@@ -239,8 +241,13 @@ function claimHandOffs(directory: string): IdleHoldHandOff[] {
   const now = Date.now();
   return [...entries].flatMap((entry) => {
     const parked = parkedHandOff.safeParse(entry);
-    return parked.success && parked.data.expires > now ? [parked.data.handOff] : [];
+    return parked.success && parked.data.expires > now ? [parked.data] : [];
   });
+}
+
+/** Leaves a claim this bridge cannot hold for the next bridge, for the time it had left. */
+function unclaim(directory: string, { handOff, expires }: ParkedHandOff): void {
+  park(directory, handOff, expires - Date.now());
 }
 
 /**
@@ -269,6 +276,8 @@ async function stillHere(
         )
           kept.add(sessionID);
       } catch (error) {
+        // A startup that failed put this child back for the next bridge to look up.
+        if (signal.aborted && error instanceof Error && error.name === ErrorName.Abort) return;
         if (!(error instanceof Error && error.name === ErrorName.SessionNotFound))
           console.warn("omsago: Could not take over a session a closed bridge handed on", {
             sessionID,
@@ -597,14 +606,29 @@ export function createClientBridge(
     start: async (hooks, omo = { notices: true }) => {
       if (!omo.notices) holds.stop();
       if (omo.taskTtlMs !== undefined) holds.expireLaunchesAfter(omo.taskTtlMs);
-      const handedOn = closed ? [] : claimHandOffs(directory);
-      const [, kept] = await Promise.all([
-        events.start(hooks, omo.notices),
-        handedOn.length === 0
-          ? new Set<string>()
-          : stillHere(context, handedOn, AbortSignal.timeout(takeOverMs)),
-      ]);
-      for (const handed of handedOn) holds.restore(handed, kept);
+      // Without OmO's notices this bridge holds no idle, so it leaves what was handed on alone.
+      const handedOn = closed || !omo.notices ? [] : claimHandOffs(directory);
+      const checks = new AbortController();
+      let kept: ReadonlySet<string>;
+      try {
+        [, kept] = await Promise.all([
+          events.start(hooks, omo.notices),
+          handedOn.length === 0
+            ? new Set<string>()
+            : stillHere(
+                context,
+                handedOn.map((handed) => handed.handOff),
+                AbortSignal.any([checks.signal, AbortSignal.timeout(takeOverMs)]),
+              ),
+        ]);
+      } catch (error) {
+        checks.abort();
+        for (const handed of handedOn) unclaim(directory, handed);
+        throw error;
+      }
+      // A stop or close during startup stopped the holds; the next bridge can still take these.
+      for (const handed of handedOn)
+        if (!holds.restore(handed.handOff, kept)) unclaim(directory, handed);
       started = true;
     },
     stop: async () => {

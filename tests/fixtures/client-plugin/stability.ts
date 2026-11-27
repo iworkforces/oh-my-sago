@@ -16,6 +16,7 @@ import {
   SessionRetries,
 } from "../../../src/client/sessions.js";
 import { sessionRoutes } from "../../../src/client/session-routes.js";
+import { raceAbort } from "../../../src/client/signal.js";
 import { ClientSessionState } from "../../../src/client/state.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
 import {
@@ -720,6 +721,65 @@ export async function verifyStop(
   await failing.close();
   assert.equal(failing.sessionState.noticeID(failingParent, "CLIENT_FAILED_NOTICE"), undefined);
   assert.ok(parkedChildren(context.location.directory).includes(failingChild.data.id));
+  // A bridge without OmO's notices holds no idle, one that fails to start holds nothing, and one
+  // stopped while it checks the children it claimed holds them no longer, so each leaves them for
+  // the next bridge that can hold them.
+  const quiet = createClientBridge(context, { emit: () => Promise.resolve() }, { successorMs: 0 });
+  cleanup.defer(() => quiet.close());
+  await quiet.start(new EventLog().sink, { notices: false });
+  await quiet.close();
+  const unstartable = createClientBridge(
+    context,
+    { emit: () => Promise.resolve() },
+    { successorMs: 0 },
+  );
+  cleanup.defer(() => unstartable.close());
+  await unstartable.stop();
+  await assert.rejects(unstartable.start(new EventLog().sink), bridgeError(409));
+  await unstartable.close();
+  const childID = failingChild.data.id;
+  const checking = Promise.withResolvers<void>();
+  const checked = Promise.withResolvers<void>();
+  cleanup.defer(() => {
+    checked.resolve();
+  });
+  // The seed reads no session by ID, so this holds only the check of the child handed on.
+  const racing = createClientBridge(
+    {
+      ...context,
+      session: {
+        ...context.session,
+        async get(input, options) {
+          if (input.sessionID === childID) {
+            checking.resolve();
+            await checked.promise;
+          }
+          return await context.session.get(input, options);
+        },
+      },
+    },
+    { emit: () => Promise.resolve() },
+    { successorMs: 0 },
+  );
+  cleanup.defer(() => racing.close());
+  const guard = AbortSignal.timeout(20_000);
+  const beforeSeed = await racing.watchSubagents({ sessionID: failingParent }, guard);
+  const racingStart = racing.start(new EventLog().sink);
+  await raceAbort(guard, checking.promise);
+  // Its seed lands, so only the check stands between startup and taking the child.
+  const seeded = await racing.watchSubagents(
+    { sessionID: failingParent, cursor: beforeSeed.cursor },
+    guard,
+  );
+  assert.notEqual(seeded.cursor, beforeSeed.cursor, "the seed lands while the child is checked");
+  await racing.stop();
+  checked.resolve();
+  await racingStart;
+  await racing.close();
+  assert.ok(
+    parkedChildren(context.location.directory).includes(failingChild.data.id),
+    "a bridge that cannot hold a hand-off leaves it for the next",
+  );
   const claiming = createClientBridge(
     context,
     { emit: () => Promise.resolve() },
