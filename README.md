@@ -330,7 +330,10 @@ does not distinguish rules added by the bridge from native rules.
 
 OpenCode supplies the Effect and plugin runtimes; do not bundle a second
 Effect. The [packed consumer check](.github/workflows/consumer-compat.yml)
-uses strict npm peer resolution with three profiles:
+uses strict npm peer resolution with a profile for each OpenCode release in the `qualified`
+list and one for development. A release profile takes Effect from that release's
+`@opencode/plugin`, OpenTUI from the `@opencode/theme` that SDK requires, and the oldest
+`solid-js` omsago accepts:
 
 | Profile        | Effect | `@opentui/core` and `@opentui/solid` | `solid-js` |
 | -------------- | ------ | ------------------------------------ | ---------- |
