@@ -35,15 +35,19 @@ export function observeTunedHook(sessionID: string, seen: Readonly<Record<string
 /**
  * Runs OmO agents that have their own model and tuning in sessions without a model, natively and
  * then through a body shaped like OmO's runtime fallback retry, and reports what the legacy hooks
- * and the provider saw of each request.
+ * and the provider saw of each request, and what a session without an agent shows OmO.
  */
 export async function verifyAgentTuning(
   context: Plugin.Context,
   bridge: ClientBridge,
 ): Promise<z.output<typeof fixtureJson>> {
   const location = { directory: context.location.directory };
-  const turn = async (agent: string, send: (sessionID: string) => Promise<void>) => {
-    const { id: sessionID } = await context.session.create({ location, agent, title: agent });
+  const turn = async (agent: string | undefined, send: (sessionID: string) => Promise<void>) => {
+    const { id: sessionID } = await context.session.create({
+      location,
+      ...(agent === undefined ? {} : { agent }),
+      title: agent ?? "client default agent",
+    });
     const requests: CallOptions[] = [];
     const hooks: unknown[] = [];
     paramsRequests.set(sessionID, requests);
@@ -55,8 +59,11 @@ export async function verifyAgentTuning(
       paramsRequests.delete(sessionID);
       tunedHooks.delete(sessionID);
     }
+    const session = await context.session.get({ sessionID });
+    // An unchanged inherited agent never becomes the session's own.
+    assert.equal(session.agent, agent);
     return {
-      sessionModel: (await context.session.get({ sessionID })).model,
+      sessionModel: session.model,
       hooks,
       provider: requests.map((request) => ({
         variant: request.headers?.[variantHeader],
@@ -100,6 +107,8 @@ export async function verifyAgentTuning(
       }),
     ),
   };
+  // Without a session agent, OmO's chat.message names the default agent the turn runs as.
+  const defaultAgent = (await turn(undefined, native("agent tuning as the default agent"))).hooks;
   // Other keys OmO doesn't send are still refused.
   const { id: refused } = await context.session.create({ location, agent: ClientAgent.Tuned });
   const unexpected = { parts: [], fallbackModel: testModel.id };
@@ -108,7 +117,7 @@ export async function verifyAgentTuning(
     body: unexpected,
   });
   assert.equal(unknown.response.status, 400, JSON.stringify(unknown.error));
-  return fixtureJson.parse(JSON.parse(JSON.stringify(reported)));
+  return fixtureJson.parse(JSON.parse(JSON.stringify({ ...reported, defaultAgent })));
 }
 
 export async function verifyChatParams(

@@ -137,6 +137,7 @@ test("the legacy client preserves discovery envelopes, session lifecycle, pagina
           },
         ],
       },
+      defaultAgent: [{ hook: "chat.message", agent: "build", model: scripted }],
     },
   });
 }, 90_000);

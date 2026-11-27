@@ -25,7 +25,8 @@ covers shared CLI startup and cleanup.
 - [variants.ts](variants.ts): native model variant selection before a prompt and during a held
   tool turn. Checks provider requests without reporting metadata. Its agent tuning probe reports
   the provider-side settings of an agent's turns, with and without a variant, under prompt
-  overrides, and for an admitted fallback-shaped prompt body.
+  overrides, and for an admitted fallback-shaped prompt body. It also reports the agent a session
+  without one shows `chat.message`.
 
 ## Probe support
 

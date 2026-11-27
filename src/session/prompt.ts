@@ -34,14 +34,18 @@ export async function transformPrompt(
     return readDraftFileProvenance(event.metadata?.[promptFilesMetadata], event.prompt.files ?? []);
   const session = await context.session.get({ sessionID: event.sessionID });
   const location = { directory: context.location.directory };
-  // Without a session model, the host runs the turn on the model of the session's agent, or of the
-  // default agent it lists first, if that model is available, and otherwise on the default model.
-  const listed = session.model === undefined ? (await context.agent.list({ location })).data : [];
-  const agentModel = (
+  // Without a session agent, the host runs the turn as its default agent, the first selectable one
+  // it lists. Without a session model, it runs on that agent's model if available, else the default.
+  const listed =
+    session.agent === undefined || session.model === undefined
+      ? (await context.agent.list({ location })).data
+      : [];
+  const runsAs =
     session.agent === undefined
-      ? listed.find((agent) => agent.mode !== AgentMode.Subagent && !agent.hidden)
-      : listed.find((agent) => agent.id === session.agent)
-  )?.model;
+      ? listed.find((entry) => entry.mode !== AgentMode.Subagent && !entry.hidden)
+      : listed.find((entry) => entry.id === session.agent);
+  const agentID = session.agent ?? runsAs?.id ?? "";
+  const agentModel = session.model === undefined ? runsAs?.model : undefined;
   const available =
     agentModel !== undefined &&
     (await context.model.list({ location })).data.some(
@@ -60,7 +64,7 @@ export async function transformPrompt(
     sessionID: event.sessionID,
     role: MessageRole.User,
     time: { created: Date.now() },
-    agent: session.agent ?? "",
+    agent: agentID,
     model,
     ...(variant === undefined ? {} : { variant }),
   };
@@ -167,7 +171,7 @@ export async function transformPrompt(
       : undefined;
   const updated = output.message;
   const switching = await resolveSwitch(context, event.sessionID, {
-    agent: updated.agent !== "" && updated.agent !== session.agent ? updated.agent : undefined,
+    agent: updated.agent !== "" && updated.agent !== agentID ? updated.agent : undefined,
     model:
       updated.model.providerID !== selected.providerID || updated.model.modelID !== selected.id
         ? { providerID: updated.model.providerID, id: updated.model.modelID }
