@@ -15,6 +15,7 @@ export const planningFixture = {
   momus: "Momus - Plan Critic",
   preflight: "[OMSAGO:PLAN-PREFLIGHT]",
   inlinePlan: "Fathos inline plan:",
+  questions: "[QUESTIONS]",
   parent: "Help me plan a safe migration for the queue index.",
   constraint: "Keep reads online and leave the existing job keys intact.",
   child: "Propose a safe migration for the queue index.",
@@ -32,6 +33,12 @@ export const planningFixture = {
   pathRequest: "Ask Momus to review the saved queue plan.",
   savedPlan: ".omo/plans/saved-queue-plan.md",
   pathReview: "The saved plan reached the normal Momus review.",
+  revise: "Revise the plan without starting work.",
+  question: "Should duplicate job keys be quarantined or merged before readers switch?",
+  choice: "Quarantine for review",
+  followUp: "Who owns the quarantined job keys?",
+  interviewDraft: "Quarantine duplicate job keys for owner review, then switch readers.",
+  interviewApproval: "[OKAY] The plan follows the user's quarantine decision.",
 } as const;
 
 export const planningModes = {
@@ -41,6 +48,8 @@ export const planningModes = {
   standalone: "Queue planning case: standalone consultancy.",
   quoted: "Queue planning case: ambiguous review.",
   second: "Queue planning case: repeated rejection.",
+  interview: "Queue planning case: interview.",
+  reask: "Queue planning case: repeated interview.",
 } as const;
 
 /** A prompt line whose next line names the file the scripted reply adds with the native `patch`. */
@@ -81,6 +90,32 @@ function task(
           subagent_type: step.agent,
           run_in_background: step.background ?? false,
           load_skills: [],
+        }),
+      },
+    ],
+    finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+  };
+}
+
+function ask(callId: string): Awaited<ReturnType<Script>> {
+  return {
+    ...answer(""),
+    content: [
+      {
+        type: ContentKind.ToolCall,
+        toolCallId: callId,
+        toolName: "question",
+        input: JSON.stringify({
+          questions: [
+            {
+              question: f.question,
+              header: "Duplicate keys",
+              options: [
+                { label: f.choice, description: "Hold them for an owner" },
+                { label: "Merge", description: "Keep the newest job" },
+              ],
+            },
+          ],
         }),
       },
     ],
@@ -152,6 +187,7 @@ export function planningScript(
     return undefined;
   if (agent === undefined) return answer("No native agent ID on the planning fixture request");
 
+  const interview = mode === "interview" || mode === "reask";
   const inlineReview = request.prompt.some(
     (message) => message.role === MessageRole.System && message.content.includes(f.inlinePlan),
   );
@@ -163,6 +199,12 @@ export function planningScript(
         return answer(inlineReview ? "Saved reviews must retain stock Momus" : f.pathReview);
       if (!inlineReview) return answer("Momus did not receive inline review instructions");
       if (mode === "quoted") return answer(f.quoted);
+      if (interview)
+        return answer(
+          input.includes(f.interviewDraft) && input.includes(f.choice)
+            ? f.interviewApproval
+            : "Momus received no interview answers",
+        );
       if (input.includes(f.revised))
         return answer(mode === "second" ? f.secondRejection : f.approval);
       if (input.includes(f.draft)) return answer("[REJECT] " + f.blocker);
@@ -177,6 +219,10 @@ export function planningScript(
       if (!tools.includes(NativeTool.Read))
         return answer("Read tool not available: " + tools.join(", "));
       if (input.includes(f.blocker)) return answer(f.revised);
+      if (interview && !input.includes(f.choice))
+        return answer([f.questions, f.question].join("\n"));
+      if (interview)
+        return answer(mode === "reask" ? [f.questions, f.followUp].join("\n") : f.interviewDraft);
       if (input.includes(f.advice)) return answer(f.draft);
       return answer(f.standalone);
     }
@@ -184,14 +230,17 @@ export function planningScript(
       break;
   }
 
-  const results = request.prompt
-    .slice(start + 1)
-    .flatMap((message) => (message.role === MessageRole.Tool ? message.content : []))
-    .flatMap((part) =>
-      part.type === ContentKind.ToolResult && part.toolName === "task"
-        ? [JSON.stringify(part.output)]
-        : [],
-    );
+  const outputs = (tool: string) =>
+    request.prompt
+      .slice(start + 1)
+      .flatMap((message) => (message.role === MessageRole.Tool ? message.content : []))
+      .flatMap((part) =>
+        part.type === ContentKind.ToolResult && part.toolName === tool
+          ? [JSON.stringify(part.output)]
+          : [],
+      );
+  const results = outputs("task");
+  const [answers] = outputs("question");
   const [first] = results;
   const plan = { agent: "Plan", prompt: f.child };
   const consult = { agent: f.metis, prompt: [f.preflight, input].join("\n") };
@@ -214,15 +263,13 @@ export function planningScript(
         ? [{ ...consult, background: true }]
         : mode === "standalone"
           ? [{ agent: f.metis, prompt: f.child }, plan]
-          : [
-              consult,
-              plan,
-              review,
-              { agent: "fathos", prompt: "Revise the plan without starting work." },
-              review,
-            ];
+          : interview
+            ? [consult, plan, { agent: "fathos", prompt: "The user answered: " + answers }, review]
+            : [consult, plan, review, { agent: "fathos", prompt: f.revise }, review];
   const next = stages[results.length];
   if (results.some((result) => result.includes("Plan not approved"))) return answer("Review ended");
+  if (interview && results.length === 2 && answers === undefined)
+    return ask(["planning", mode, "question"].join("-"));
   if (next !== undefined) return task(next, ["planning", mode, results.length].join("-"));
   const last = results.at(-1);
   return answer(
