@@ -76,9 +76,8 @@ when the stored bytes match. The fixtures read the list through
 [qualification.ts](../../src/qualification.ts), as the plugin does, and the packed scenario checks
 that the installed `dist` finds it. The cancellation probe checks caller abandonment before and during native
 work. It checks that aborting during a prerequisite prevents the following permission write or
-prompt, without rolling back a permission write that already completed. It verifies the known
-ignored native signals on 2.4.1 and requires other candidates to interrupt the native calls
-themselves before treating their signal support as qualified.
+prompt, without rolling back a permission write that already completed. It requires every
+candidate to interrupt the native calls themselves when their signal aborts.
 
 ## Upstream OmO canary
 
@@ -105,7 +104,7 @@ The [joint compatibility workflow](../../.github/workflows/joint-compat.yml) exe
 queued delegation and managed planning with both candidate packages. Its weekly run skips
 installation only when both npm stable tags are already in the manifest's `qualified` list.
 `bash scripts/joint-compat.sh listed` checks every listed host with every listed OmO. To rerun a
-known pair, use `bash scripts/joint-compat.sh exact 2.4.1 5.1.84`. Each scenario reports the actual CLI
+known pair, use `bash scripts/joint-compat.sh exact 2.4.2 5.1.84`. Each scenario reports the actual CLI
 executable and the OmO entry resolved from the plugin source inside that CLI.
 
 ## Timeouts and cleanup

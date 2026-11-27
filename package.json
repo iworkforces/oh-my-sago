@@ -79,8 +79,8 @@
     "typescript": "7.0.2"
   },
   "peerDependencies": {
-    "@opentui/core": "0.9.4 || 0.9.9",
-    "@opentui/solid": "0.9.4 || 0.9.9",
+    "@opentui/core": "0.9.9",
+    "@opentui/solid": "0.9.9",
     "effect": "4.1.0 || 4.1.7",
     "solid-js": "1.9.17 || 1.9.20"
   },
@@ -98,7 +98,6 @@
   "packageManager": "bun@1.4.5",
   "qualified": {
     "@opencode/cli": [
-      "2.4.1",
       "2.4.2"
     ],
     "oh-my-openagent": [
