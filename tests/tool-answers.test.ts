@@ -97,5 +97,7 @@ test("report retention agrees with a direct scan of earlier raw outputs and whol
       if (!returned) retained.push(message.id);
     }
   }
-  expect(cleanInternalPrompts(history).map((message) => message.id)).toEqual(retained);
+  expect(cleanInternalPrompts("ses_answers", history).map((message) => message.id)).toEqual(
+    retained,
+  );
 });

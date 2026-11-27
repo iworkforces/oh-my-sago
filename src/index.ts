@@ -64,6 +64,8 @@ const plugin: Plugin.Plugin = Plugin.define({
       console.warn(
         "omsago: OmO hashline_edit is unsupported on OpenCode v2. Keeping the host's native edit tool when available; set hashline_edit to false to stop this warning.",
       );
+    // OmO read its config as it set up, once it had moved older config files into place.
+    const omo = readOmoConfig(context.location.directory, process.env);
     stack.defer(
       await registerDomains(
         context,
@@ -72,9 +74,15 @@ const plugin: Plugin.Plugin = Plugin.define({
         bridge.observer,
       ),
     );
-    stack.defer(await registerSessions(context, hooks, bridge.sessionState, bridge.observer));
-    // OmO read its config as it set up, once it had moved older config files into place.
-    const omo = readOmoConfig(context.location.directory, process.env);
+    stack.defer(
+      await registerSessions(
+        context,
+        hooks,
+        bridge.sessionState,
+        bridge.observer,
+        omo.disabledHooks,
+      ),
+    );
     await bridge.start(hooks, {
       notices: !omo.disabledHooks.has(backgroundNotificationHook),
       taskTtlMs: omo.taskTtlMs,

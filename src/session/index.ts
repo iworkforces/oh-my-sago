@@ -2,9 +2,11 @@ import type { GenerationOptionsFields } from "@opencode/ai/effect";
 import { Model, type Plugin } from "@opencode/plugin";
 import type { SessionContext, SessionRequest } from "@opencode/plugin/promise/session";
 import type { Hooks } from "@opencode-ai/plugin";
+import type { HookName } from "oh-my-openagent";
 import type { ClientSessionState, Turn } from "../client/state.js";
 import type { LegacyObserver } from "../domains/tools.js";
 import { forSession } from "../client/toast-session.js";
+import { driftedContract } from "../drift.js";
 import { ContentKind, NativeTool, SessionRequestKind } from "../enums.js";
 import { LegacyHook, NativeSessionHook } from "../hooks.js";
 import { offersVariant, requestContext, requestModel } from "./model.js";
@@ -32,6 +34,21 @@ const generationKeys = new Set<string>(Object.values(generationKey));
 const slashCommand = /^\/([a-zA-Z@][\w.:@/-]*)/;
 const codeBlock = /```[\s\S]*?```/g;
 
+/** OmO's hook that replaces todowrite's description with its own pinned text. */
+export const todoDescriptionHook: HookName = "todo-description-override";
+/** Corrections to OmO's pinned todowrite description, each replacing a passage of that text. */
+const todoCorrections = [
+  [
+    "\n- `priority`: string, one of `high`, `medium`, `low`\n\n" +
+      "`priority` is a string field. Never send numeric priorities such as `0`, `1`, `2`, or labels such as `P0`, `P1`, `P2`.",
+    "",
+  ],
+  [
+    "One in_progress at a time. Complete it before starting the next.",
+    "Send the full list on every call. Mark items in_progress only when they start. Independent work may have multiple in_progress items; keep queued or blocked items pending.",
+  ],
+] as const;
+
 const parallelTodoPolicy = [
   "For parallel work, this Todo policy supersedes OmO's generic one-in-progress rule in agent, ultrawork, and task-tool guidance. Follow explicit user instructions about Todo tracking.",
   "At parallel launch, publish one full todowrite snapshot. Mark only items that actually start as in_progress; multiple independently started items may be in_progress. Keep queued or blocked items pending. Publish the full list immediately at each later actual start and each known completion, without waiting for siblings. Preserve all other items and their statuses.",
@@ -53,7 +70,10 @@ export async function registerSessions(
   hooks: Hooks,
   state: ClientSessionState,
   observer: LegacyObserver,
+  disabledHooks: ReadonlySet<string>,
 ): Promise<() => Promise<void>> {
+  // A passage missing from OmO's own description means OmO changed it; nothing replaced it otherwise.
+  const pinnedTodo = !disabledHooks.has(todoDescriptionHook);
   await using stack = new AsyncDisposableStack();
   const request = async (event: SessionRequest) => {
     let selection: Awaited<ReturnType<typeof requestModel>> | undefined;
@@ -71,7 +91,7 @@ export async function registerSessions(
     // transformMessages assigns event.messages only after its hook and repair succeed, so a failure
     // in either transform leaves the request as the host built it.
     await transformMessages(event, hooks);
-    event.messages = cleanInternalPrompts(event.messages);
+    event.messages = cleanInternalPrompts(event.sessionID, event.messages);
     event.system = system;
     return selection;
   };
@@ -156,16 +176,11 @@ export async function registerSessions(
           const todo = event.tools[NativeTool.TodoWrite];
           if (todo === undefined) return;
           // Correct the pinned OmO description on this request only; compaction also sees the tool.
-          todo.description = todo.description
-            .replace(
-              "\n- `priority`: string, one of `high`, `medium`, `low`\n\n" +
-                "`priority` is a string field. Never send numeric priorities such as `0`, `1`, `2`, or labels such as `P0`, `P1`, `P2`.",
-              "",
-            )
-            .replace(
-              "One in_progress at a time. Complete it before starting the next.",
-              "Send the full list on every call. Mark items in_progress only when they start. Independent work may have multiple in_progress items; keep queued or blocked items pending.",
-            );
+          for (const [passage, correction] of todoCorrections) {
+            if (todo.description.includes(passage))
+              todo.description = todo.description.replace(passage, correction);
+            else if (pinnedTodo) driftedContract("todowrite description", { missing: passage });
+          }
           event.system.push({ type: ContentKind.Text, text: parallelTodoPolicy });
         }),
       )

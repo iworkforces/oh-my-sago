@@ -271,6 +271,7 @@ function restoreTurns(
 
 export const reminderBlock: RegExp = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 function cleanTurn(
+  sessionID: string,
   turn: readonly RequestMessage[],
   shown: ReadonlySet<string>,
   returned?: ReturnedAnswers,
@@ -284,7 +285,7 @@ function cleanTurn(
     if (native.role !== MessageRole.User) return [native];
     if (returned?.alreadyReturned(native) === true) return [];
     const fromOmO =
-      storedMarkers(native.metadata).length > 0 ||
+      storedMarkers(sessionID, native.metadata).length > 0 ||
       native.content.some(
         (part) => part.type === ContentKind.Text && hideMarkers(part.text).markers.length > 0,
       );
@@ -336,14 +337,17 @@ const prompting = (native: RequestMessage): boolean => native.role !== MessageRo
  * dropped too. A message left empty is dropped, unless that leaves its turn with nothing to answer:
  * the repeat alone is then asking, and the turn keeps it.
  */
-export function cleanInternalPrompts(messages: readonly RequestMessage[]): RequestMessage[] {
+export function cleanInternalPrompts(
+  sessionID: string,
+  messages: readonly RequestMessage[],
+): RequestMessage[] {
   const shown = new Set<string>();
   const returned = new ReturnedAnswers(messages);
   return splitTurns(messages).flatMap((turn) => {
-    let cleaned = cleanTurn(turn, shown, returned);
+    let cleaned = cleanTurn(sessionID, turn, shown, returned);
     if (turn.some(prompting) && !cleaned.messages.some(prompting))
       // Tool messages are never removed, so a repeat-only turn has no local results.
-      cleaned = cleanTurn(turn, new Set());
+      cleaned = cleanTurn(sessionID, turn, new Set());
     for (const block of cleaned.kept) shown.add(block);
     return cleaned.messages;
   });
@@ -398,7 +402,7 @@ export async function transformMessages(event: SessionRequest, hooks: Hooks): Pr
             result,
           );
           if (partIndex === marked && projected.type === PartKind.Text)
-            projected.text = showMarkers(projected.text, native.metadata);
+            projected.text = showMarkers(event.sessionID, projected.text, native.metadata);
           parts.set(projected.id, {
             native: part,
             before: structuredClone(projected),

@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin";
 import { z } from "zod";
+import { driftedContract } from "../drift.js";
 import { NativeTool, TodoStatus } from "../enums.js";
 import { stoppedSince } from "./omo-files.js";
 import { isBusy } from "./sessions.js";
@@ -29,22 +30,47 @@ function isReader(value: unknown): value is Reader {
   return typeof value === "function";
 }
 
-const OmoBackgroundStatus = { Pending: "pending", Running: "running" } as const;
+const OmoBackgroundStatus = {
+  Pending: "pending",
+  Running: "running",
+  Completed: "completed",
+  Error: "error",
+  Cancelled: "cancelled",
+  Interrupt: "interrupt",
+} as const;
 
-const firstAttempt = z.object({
+/** A registered task as OmO 5.1.84 shapes it, in any state, after any number of attempts. */
+const registryTask = z.object({
   id: z.string(),
   parentSessionId: z.string(),
   queuedAt: z.date(),
   sessionId: z.string().optional(),
+  status: z.enum(OmoBackgroundStatus),
+  attempts: z.array(z.object({ attemptNumber: z.number().int().positive() })).nonempty(),
+});
+/** A task on its first attempt that OmO has yet to start or still runs. */
+const firstAttempt = registryTask.extend({
   status: z.enum([OmoBackgroundStatus.Pending, OmoBackgroundStatus.Running]),
   attempts: z.tuple([z.object({ attemptNumber: z.literal(1) })]),
 });
 
+/**
+ * A task on its first attempt that OmO has yet to start or still runs. A retried or finished task
+ * is left out as such; one OmO no longer shapes as it did is left out and reported once.
+ */
 function binding(read: Reader, taskID: string, parentID: string) {
-  const task = firstAttempt.safeParse(read());
-  return task.success && task.data.id === taskID && task.data.parentSessionId === parentID
-    ? task.data
-    : undefined;
+  const snapshot = read();
+  const task = firstAttempt.safeParse(snapshot);
+  if (!task.success) {
+    const registered = registryTask.safeParse(snapshot);
+    if (!registered.success)
+      driftedContract("background task registry", {
+        taskID,
+        fields: [...new Set(registered.error.issues.map(({ path }) => path.join(".")))],
+      });
+    return undefined;
+  }
+  return task.data.id === taskID && task.data.parentSessionId === parentID ? task.data : undefined;
 }
 
 type Launch = {

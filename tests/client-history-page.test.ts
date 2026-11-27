@@ -1,13 +1,15 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
 import {
   latestUserInfo,
+  legacyMessage,
   legacyMessagePage,
   legacyMessages,
   parseMessageCursor,
 } from "../src/client/messages.js";
 import { RecordType, SessionOutcome } from "../src/enums.js";
-import { historyRecords } from "./fixtures/client-plugin/history-records.js";
+import { markerMetadata } from "../src/session/markers.js";
+import { historyRecords, hostRecords } from "./fixtures/client-plugin/history-records.js";
 
 const session: SessionInfo = {
   id: "session",
@@ -255,5 +257,68 @@ test("pages and cursor bytes match full projection after edits to the active win
         expect(page()).toEqual(nextCursor === undefined ? { messages } : { messages, nextCursor });
       }
     }
+  }
+});
+
+test("a record type this build does not know is skipped, leaving the records around it as they were", () => {
+  const { rows } = historyRecords();
+  const drifted = { ...session, id: "drifted-history" };
+  const future = hostRecords([{ type: "future-record", id: "future", time: { created: 11 } }]);
+  const after = rows.findIndex((record) => record.id === "latest-user") + 1;
+  const records = rows.toSpliced(after, 0, ...future);
+  const warnings = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    for (let read = 0; read < 2; read++) {
+      expect(legacyMessages(drifted, records)).toEqual(legacyMessages(drifted, rows));
+      expect(legacyMessagePage(drifted, records, { limit: 2, before: undefined })).toEqual(
+        legacyMessagePage(drifted, rows, { limit: 2, before: undefined }),
+      );
+    }
+    expect(legacyMessage(drifted, records, "future")).toBeUndefined();
+    expect(legacyMessage(drifted, records, "middle-reply")?.info).toMatchObject({
+      parentID: "latest-user",
+    });
+    expect(warnings.mock.calls).toEqual([
+      [
+        "omsago: Skipping a native record type this build does not know",
+        { sessionID: "drifted-history", type: "future-record" },
+      ],
+    ]);
+  } finally {
+    warnings.mockRestore();
+  }
+});
+
+test("a stored prompt whose markers are not a string list reads as its text alone, said once", () => {
+  const marked = { ...session, id: "marked-history" };
+  const records: SessionMessageInfo[] = [
+    {
+      type: RecordType.User,
+      id: "marked",
+      time: { created: 1 },
+      text: "hello",
+      metadata: { [markerMetadata]: "oops" },
+    },
+  ];
+  const warnings = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    for (let read = 0; read < 2; read++)
+      expect(legacyMessages(marked, records)[0]?.parts).toEqual([
+        {
+          id: "marked:text",
+          sessionID: "marked-history",
+          messageID: "marked",
+          type: "text",
+          text: "hello",
+        },
+      ]);
+    expect(warnings.mock.calls).toEqual([
+      [
+        "omsago: Ignoring stored metadata of an unexpected shape",
+        { sessionID: "marked-history", key: markerMetadata },
+      ],
+    ]);
+  } finally {
+    warnings.mockRestore();
   }
 });

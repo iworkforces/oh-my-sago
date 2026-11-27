@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
 import {
   AssistantMessage,
@@ -829,7 +829,13 @@ test("the model gets OmO notices without markers or a reminder repeated within t
   });
   const assistant = assistantMessage({ id: "assistant", content: [textPart("ack")] });
   const repeated = userMessage({ id: "repeated", content: [textPart(done)] });
-  const messages = cleanInternalPrompts([deposit, reply, merged, assistant, repeated]);
+  const messages = cleanInternalPrompts("ses_history", [
+    deposit,
+    reply,
+    merged,
+    assistant,
+    repeated,
+  ]);
   const cleanedDeposit = userMessage({
     id: deposit.id,
     metadata,
@@ -862,7 +868,7 @@ test("the model gets an OmO notice it read in an earlier turn again only when Om
     id: "quoted",
     content: [textPart(`Why twice?\n${done}`)],
   });
-  const messages = cleanInternalPrompts([
+  const messages = cleanInternalPrompts("ses_history", [
     notice,
     read,
     merged,
@@ -924,7 +930,7 @@ test("the model gets a child's answer once when a tool of the parent already ret
       { ...taskResult("look", "The image shows\na cat."), name: "look_at" },
     ],
   });
-  const messages = cleanInternalPrompts([
+  const messages = cleanInternalPrompts("ses_history", [
     asked,
     calls,
     results,
@@ -994,7 +1000,7 @@ test("the model keeps a child's report no tool returned in full, and one that al
     answered,
     woken,
   ];
-  const messages = cleanInternalPrompts(history);
+  const messages = cleanInternalPrompts("ses_history", history);
   expect(messages).toEqual(history);
   expect(messages[12]).toBe(woken);
 });
@@ -1011,7 +1017,7 @@ test("a child report needs one earlier output with both the child ID and all ans
     content: [taskResult("three", "prefix:ses_child:suffix\nsecond\nfirst")],
   });
   const after = childReport("after", "ses_child", "first\nsecond");
-  expect(cleanInternalPrompts([before, split, partial, complete, after])).toEqual([
+  expect(cleanInternalPrompts("ses_history", [before, split, partial, complete, after])).toEqual([
     before,
     split,
     partial,
@@ -1035,8 +1041,41 @@ test("OmO reads back the markers a stored prompt was saved without", async () =>
         if (part.type === PartKind.Text) shown.push(part.text);
     },
   });
-  expect(shown).toEqual([showMarkers(hidden.text, stored.metadata)]);
+  expect(shown).toEqual([showMarkers(event.sessionID, hidden.text, stored.metadata)]);
   expect(shown[0]).toContain(initiator);
   expect(shown[0]).toContain(noReply);
   expect(event.messages[0]).toBe(stored);
+});
+
+test("a stored prompt whose markers are not a string list reads as having none, said once", async () => {
+  const stored = userMessage({
+    id: "poisoned",
+    metadata: { [markerMetadata]: "oops" },
+    content: [textPart(`${done}\nplain prompt`)],
+  });
+  const event = { ...request([stored]), sessionID: Session.ID.make("ses_poisoned_markers") };
+  const warnings = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const shown: string[] = [];
+    for (let read = 0; read < 2; read++)
+      await transformMessages(event, {
+        async "experimental.chat.messages.transform"(_input, output) {
+          for (const part of output.messages.flatMap((message) => message.parts))
+            if (part.type === PartKind.Text) shown.push(part.text);
+        },
+      });
+    expect(shown).toEqual([`${done}\nplain prompt`, `${done}\nplain prompt`]);
+    expect(event.messages[0]).toBe(stored);
+    // Without markers the prompt is the user's own, which keeps the reminder it quotes.
+    expect(cleanInternalPrompts(event.sessionID, event.messages)[0]).toBe(stored);
+    expect(showMarkers(event.sessionID, "text", { [markerMetadata]: [1] })).toBe("text");
+    expect(warnings.mock.calls).toEqual([
+      [
+        "omsago: Ignoring stored metadata of an unexpected shape",
+        { sessionID: "ses_poisoned_markers", key: markerMetadata },
+      ],
+    ]);
+  } finally {
+    warnings.mockRestore();
+  }
 });

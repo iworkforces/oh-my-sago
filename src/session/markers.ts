@@ -1,11 +1,13 @@
 import type { SessionPrompt } from "@opencode/plugin/promise/session";
 import type { PromptMention } from "@opencode/schema/prompt";
 import { z } from "zod";
+import { ignoredMetadata } from "../drift.js";
 import { checkedMention, offsetMention, withMention } from "../prompt-mentions.js";
 
 /** Prompt metadata listing the OmO markers taken out of a stored user prompt's text. */
 export const markerMetadata = "omsago.markers";
 const markerEditsMetadata = "omsago.markerEdits";
+const storedList = z.array(z.string());
 const storedEdits = z.array(z.object({ offset: z.number().int().nonnegative(), text: z.string() }));
 
 // OmO reads these comments from legacy history to recognize its notices.
@@ -68,26 +70,36 @@ export function stripPromptMarkers(event: SessionPrompt): void {
   event.metadata = { ...event.metadata, [markerMetadata]: markers, [markerEditsMetadata]: edits };
 }
 
-export function storedMarkers(metadata: Readonly<Record<string, unknown>> | undefined): string[] {
+/** The markers a stored prompt was saved without; a value that is not a string list reads as none. */
+export function storedMarkers(
+  sessionID: string,
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): string[] {
   const stored = metadata?.[markerMetadata];
-  return stored === undefined ? [] : z.array(z.string()).parse(stored);
+  if (stored === undefined) return [];
+  const parsed = storedList.safeParse(stored);
+  if (parsed.success) return parsed.data;
+  ignoredMetadata(sessionID, markerMetadata);
+  return [];
 }
 
 export function showMarkers(
+  sessionID: string,
   text: string,
   metadata: Readonly<Record<string, unknown>> | undefined,
 ): string {
-  return restoreMarkers(text, metadata).text;
+  return restoreMarkers(sessionID, text, metadata).text;
 }
 
 export function restoreMarkers(
+  sessionID: string,
   text: string,
   metadata: Readonly<Record<string, unknown>> | undefined,
 ): {
   readonly text: string;
   readonly mention: (candidate: PromptMention | undefined) => PromptMention | undefined;
 } {
-  const markers = storedMarkers(metadata);
+  const markers = storedMarkers(sessionID, metadata);
   const parsed = storedEdits.safeParse(metadata?.[markerEditsMetadata]);
   const edits =
     markers.length > 0 &&

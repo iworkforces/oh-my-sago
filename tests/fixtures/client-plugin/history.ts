@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { SessionInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
+import { Agent } from "@opencode/schema/agent";
 import { Model } from "@opencode/schema/model";
 import { Provider } from "@opencode/schema/provider";
 import { Session } from "@opencode/schema/session";
@@ -14,7 +15,7 @@ export async function verifySelectiveHistory(
   native: Plugin.Context,
   session: SessionInfo,
 ): Promise<void> {
-  const { assertReads, model, user, oldReply, middle, reply, extraUsers, earlier, rows, appended } =
+  const { assertReads, user, oldReply, middle, reply, extraUsers, earlier, rows, appended } =
     historyRecords();
   const sessionID = Session.ID.make(session.id);
   const path = { id: sessionID };
@@ -208,10 +209,16 @@ export async function verifySelectiveHistory(
 
   const request = {
     sessionID,
+    agent: Agent.ID.make("request-agent"),
     model: {
       id: Model.ID.make(testModel.id),
       providerID: Provider.ID.make(testModel.providerID),
     },
+  };
+  // The message names the request's agent and model, which the history may not record.
+  const requested = {
+    agent: request.agent,
+    model: { providerID: testModel.providerID, modelID: testModel.id },
   };
   for (const latest of [...extraUsers, user]) {
     visible = latest === user ? rows : rows.slice(0, rows.indexOf(latest) + 1);
@@ -222,10 +229,9 @@ export async function verifySelectiveHistory(
       sessionID,
       role: "user",
       time: latest.time,
-      agent: "switched-agent",
-      model: { providerID: model.providerID, modelID: model.id },
+      ...requested,
     });
-    assert.deepEqual(message, find(latest.id).info);
+    assert.deepEqual(message, { ...find(latest.id).info, ...requested });
   }
   visible = [oldReply];
   const { message: fallback } = await requestContext(context, request);
@@ -235,8 +241,7 @@ export async function verifySelectiveHistory(
     sessionID,
     role: "user",
     time: { created: session.time.created },
-    agent: nativeSession.agent,
-    model: { providerID: testModel.providerID, modelID: testModel.id },
+    ...requested,
   });
 
   // The newly admitted user and its replies are visible only after the native wait.

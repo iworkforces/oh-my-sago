@@ -6,10 +6,12 @@ import type { Plugin } from "@opencode/plugin";
 import type { Rpc } from "@opencode/schema/rpc";
 import type { LegacyEvent } from "../../../src/client/events.js";
 import { createClientBridge } from "../../../src/client/index.js";
-import { taskTitles } from "../../../src/client/notices.js";
+import { finishedTasks, taskTitles } from "../../../src/client/notices.js";
+import { stoppedSince } from "../../../src/client/omo-files.js";
 import { IdleHolds, isBusy } from "../../../src/client/sessions.js";
 import { ClientSessionState, clientMetadata } from "../../../src/client/state.js";
 import { forSession } from "../../../src/client/toast-session.js";
+import { markerMetadata } from "../../../src/session/markers.js";
 import {
   CompactionStatus,
   ContentKind,
@@ -29,6 +31,7 @@ import {
 } from "../../../src/enums.js";
 import { EventLog, compactionOf, idleOf } from "./events.js";
 import { backgroundRelease, type ClientModel } from "./model.js";
+import { contractWarnings } from "./warnings.js";
 
 /** Notes a stop in a session's continuation marker, as OmO's stop guard does before it cancels. */
 export function stopContinuation(directory: string, sessionID: string): void {
@@ -73,7 +76,12 @@ type Scenario =
   | "noticePace"
   | "queuedTask"
   | "retiredLink"
-  | "reloadedChild";
+  | "reloadedChild"
+  | "agentResult"
+  | "agentHandOff"
+  | "retryNotice"
+  | "contractDrift"
+  | "poisonedHistory";
 
 /**
  * Relays a subscription, slipping in a `session.compaction.ended` that no compaction of ours
@@ -1651,6 +1659,310 @@ export async function verifyTurns(
   for (const memory of [remembering, forgetting]) memory.noticed("parent", [notice], "admission");
   assert.equal(remembering.noticeID("parent", notice), "admission");
   assert.equal(forgetting.noticeID("parent", notice), undefined);
+
+  // A call_omo_agent result names the task's session once OmO started it, which links the two, so
+  // each of two children alike in title waits for the notice naming its own task.
+  const agentTitle = "twin agent task (@explore subagent)";
+  const agentResult = (taskID: string, sessionID: string) =>
+    `Background agent task launched successfully.\n\nTask ID: ${taskID}\nSession ID: ${sessionID}\nDescription: twin agent task\nAgent: explore (subagent)\nStatus: running\n\nDo NOT call background_output now.`;
+  type Owner = { readonly bridge: ReturnType<typeof createClientBridge>; readonly log: EventLog };
+  const children = async (by: Owner, parentID: string, titled: string[]) =>
+    await Promise.all(
+      titled.map(async (title) => {
+        const created = await by.bridge.input.client.session.create({ body: { parentID, title } });
+        assert.ok(created.data, JSON.stringify(created.error));
+        return created.data.id;
+      }),
+    );
+  /** Holds each child's idle and claims it, as OmO does as it completes the child's task. */
+  const claimAll = async (by: Owner, childIDs: readonly string[]) => {
+    const holdingAll = by.log.mark();
+    await Promise.all(
+      childIDs.map(async (childID) => {
+        await by.bridge.input.client.session.promptAsync({
+          path: { id: childID },
+          body: { parts: text("CLIENT_IDLE_HOLD") },
+        });
+        await by.log.until(idleOf(childID), "a child's held idle", holdingAll);
+        assert.equal(
+          (await by.bridge.input.client.session.abort({ path: { id: childID } })).data,
+          false,
+        );
+      }),
+    );
+  };
+  const sendNotice = async (by: Owner, parentID: string, noticeText: string) => {
+    const sent = await by.bridge.input.client.session.promptAsync({
+      path: { id: parentID },
+      body: { noReply: true, parts: text(noticeText) },
+    });
+    assert.equal(sent.response.status, 204);
+  };
+  /** Sends OmO's notice, and waits for the parent's turn on the report of the child it released. */
+  const releaseBy = async (by: Owner, parentID: string, noticeText: string) => {
+    const released = by.log.mark();
+    await sendNotice(by, parentID, noticeText);
+    await by.log.until(idleOf(parentID), "the parent's turn on a released child", released);
+  };
+  const stillHeld = async (parentID: string, childID: string) => {
+    assert.ok(isBusy(await context.session.get({ sessionID: childID })), `${childID} is held`);
+    assert.deepEqual(await reports({ parent: parentID, child: childID }), []);
+  };
+  const reportCounts = async (parentID: string, childIDs: readonly string[]) =>
+    await Promise.all(
+      childIDs.map(async (child) => (await reports({ parent: parentID, child })).length),
+    );
+  const main: Owner = { bridge, log };
+  const twinParent = await create();
+  const agentTwins = await children(main, twinParent.id, [agentTitle, agentTitle]);
+  const [twinOne = "", twinTwo = ""] = agentTwins;
+  bridge.observer.toolResult(twinParent.id, "call_omo_agent", agentResult("bg_0000a001", twinOne));
+  bridge.observer.toolResult(twinParent.id, "call_omo_agent", agentResult("bg_0000a002", twinTwo));
+  await claimAll(main, agentTwins);
+  await releaseBy(main, twinParent.id, progress("twin agent task", "bg_0000a001"));
+  await stillHeld(twinParent.id, twinTwo);
+  await releaseBy(main, twinParent.id, progress("twin agent task", "bg_0000a002"));
+  assert.deepEqual(await reportCounts(twinParent.id, agentTwins), [1, 1]);
+
+  // A result a closed instance's tool call reports reaches the bridge that starts next in its
+  // directory before that bridge takes the child over, and links the child once it does. A link
+  // the closed instance made itself goes with the child.
+  const handing = createClientBridge(context, { emit: () => Promise.resolve() });
+  const handingParent = await handing.input.client.session.create({
+    body: { title: "client handed agent parent" },
+  });
+  assert.ok(handingParent.data, JSON.stringify(handingParent.error));
+  const handedParent = handingParent.data.id;
+  const handed = await children({ bridge: handing, log }, handedParent, [agentTitle, agentTitle]);
+  const [linkedBefore = "", linkedAfter = ""] = handed;
+  handing.observer.toolResult(
+    handedParent,
+    "call_omo_agent",
+    agentResult("bg_0000b001", linkedBefore),
+  );
+  await handing.close();
+  const takingOver = createClientBridge(
+    context,
+    { emit: () => Promise.resolve() },
+    { successorMs: 0, idleHold: { claimMs: 60_000, notifyMs: 60_000 } },
+  );
+  try {
+    handing.observer.toolResult(
+      handedParent,
+      "call_omo_agent",
+      agentResult("bg_0000b002", linkedAfter),
+    );
+    const successor: Owner = { bridge: takingOver, log: new EventLog() };
+    await takingOver.start(successor.log.sink);
+    await claimAll(successor, handed);
+    // A third task alike in title releases neither child.
+    await sendNotice(successor, handedParent, progress("twin agent task", "bg_0000b003"));
+    await releaseBy(successor, handedParent, progress("twin agent task", "bg_0000b001"));
+    await stillHeld(handedParent, linkedAfter);
+    await releaseBy(successor, handedParent, progress("twin agent task", "bg_0000b002"));
+    assert.deepEqual(await reportCounts(handedParent, handed), [1, 1]);
+  } finally {
+    await takingOver.close();
+  }
+
+  // OmO names a task it requeued by its description and the failure's source, which only that
+  // notice adds: another notice whose description reads the same concerns another task.
+  const retryParent = await create();
+  const retryChildren = await children(main, retryParent.id, [
+    "[quick] retried task (@explore subagent)",
+    "[quick] steady task (@explore subagent)",
+  ]);
+  const [requeued = "", steady = ""] = retryChildren;
+  await claimAll(main, retryChildren);
+  await sendNotice(
+    main,
+    retryParent.id,
+    progress("retried task via session.error", "bg_unretried"),
+  );
+  await releaseBy(main, retryParent.id, progress("steady task", "bg_steady"));
+  await stillHeld(retryParent.id, requeued);
+  await releaseBy(
+    main,
+    retryParent.id,
+    `<system-reminder>\n[BACKGROUND TASK RETRYING]\n**ID:** \`bg_retried\`\n**Description:** retried task via session.error\n- Failed session: \`${requeued}\`\n- Error: fixture overload\n\nThe task was re-queued on a fallback model after a retryable failure.\n</system-reminder>`,
+  );
+  assert.deepEqual(await reportCounts(retryParent.id, retryChildren), [1, 1]);
+  assert.ok(
+    !isBusy(await context.session.get({ sessionID: steady })),
+    "the steady child's turn ended",
+  );
+
+  // OmO's contract drifts: a notice header this build does not know, a registry task OmO shapes
+  // otherwise, and a continuation marker that does not parse. Each warns once, and changes nothing
+  // else: the notice still releases the child of the task it names, retried and finished tasks
+  // stay unremarked, and the marker notes no stop.
+  const superseded = (taskID: string) =>
+    `<system-reminder>\n[BACKGROUND TASK SUPERSEDED]\n**ID:** \`${taskID}\`\n**Description:** drifted task\n</system-reminder>`;
+  assert.deepEqual(finishedTasks(superseded("bg_0000c001")), ["bg_0000c001"]);
+  const driftParent = await create();
+  const [drifted = ""] = await children(main, driftParent.id, [
+    "[quick] drifted task (@explore subagent)",
+  ]);
+  bridge.observer.toolResult(driftParent.id, "call_omo_agent", agentResult("bg_0000c001", drifted));
+  await claimAll(main, [drifted]);
+  await sendNotice(main, driftParent.id, superseded("bg_0000c002"));
+  await stillHeld(driftParent.id, drifted);
+  await releaseBy(main, driftParent.id, superseded("bg_0000c001"));
+  assert.deepEqual(await reportCounts(driftParent.id, [drifted]), [1]);
+  const registryKey = "__omoBackgroundTaskRegistry";
+  assert.equal(Reflect.get(globalThis, registryKey), undefined);
+  const queuedAt = new Date();
+  const registered = (fields: Readonly<Record<string, unknown>>) => () => ({
+    parentSessionId: driftParent.id,
+    queuedAt,
+    status: "pending",
+    attempts: [{ attemptNumber: 1 }],
+    ...fields,
+  });
+  const activeTasks = new Map([
+    [
+      "bg_0000d001",
+      registered({
+        id: "bg_0000d001",
+        status: "running",
+        sessionId: drifted,
+        attempts: [{ attemptNumber: 1 }, { attemptNumber: 2 }],
+      }),
+    ],
+    ["bg_0000d002", registered({ id: "bg_0000d002", status: "completed" })],
+    ["bg_0000d003", registered({ id: "bg_0000d003", queuedAt: queuedAt.toISOString() })],
+    ["bg_0000d004", registered({ id: "bg_0000d004", attempts: [] })],
+  ]);
+  Reflect.set(globalThis, registryKey, { activeTasks });
+  try {
+    for (const taskID of activeTasks.keys())
+      bridge.observer.toolResult(driftParent.id, "call_omo_agent", agentResult(taskID, "pending"));
+  } finally {
+    Reflect.deleteProperty(globalThis, registryKey);
+  }
+  const markers = join(context.location.directory, ".omo", "run-continuation");
+  mkdirSync(markers, { recursive: true });
+  const unmarked = [driftParent.id, (await create()).id];
+  for (const sessionID of unmarked) {
+    writeFileSync(
+      join(markers, `${sessionID}.json`),
+      JSON.stringify({ sessionID, sources: { stop: "stopped" } }),
+    );
+    bridge.observer.command(sessionID, "stop-continuation", 0);
+    assert.equal(stoppedSince(context.location.directory, sessionID, 0), false);
+  }
+  assert.deepEqual(
+    contractWarnings.map(([message, details]) => [message, details]),
+    [
+      [
+        "omsago: OmO's background task notice header does not match what this build expects",
+        { contract: "background task notice header", header: "[BACKGROUND TASK SUPERSEDED]" },
+      ],
+      [
+        "omsago: OmO's background task registry does not match what this build expects",
+        {
+          contract: "background task registry",
+          taskID: "bg_0000d003",
+          fields: ["queuedAt"],
+        },
+      ],
+      [
+        "omsago: OmO's continuation marker does not match what this build expects",
+        {
+          contract: "continuation marker",
+          path: join(markers, `${driftParent.id}.json`),
+        },
+      ],
+    ],
+  );
+
+  // A stored prompt whose markers are not a string list reads as having none. Its session still
+  // reads and takes turns, and its title, generate and compaction requests run, warning once.
+  const ignoredMetadata = "omsago: Ignoring stored metadata of an unexpected shape";
+  const poisoned = await context.session.create({
+    location: { directory: context.location.directory },
+  });
+  const drift: unknown[][] = [];
+  const warn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    if (args[0] === ignoredMetadata) drift.push(args);
+    else warn(...args);
+  };
+  try {
+    const titled = log.mark();
+    await context.session.prompt({
+      sessionID: poisoned.id,
+      text: "CLIENT_POISONED",
+      resume: true,
+      metadata: { [markerMetadata]: "oops" },
+    });
+    await context.session.wait({ sessionID: poisoned.id });
+    await log.until(
+      (event) =>
+        event.type === LegacyEventType.SessionUpdated &&
+        event.properties.info.id === poisoned.id &&
+        event.properties.info.title === "omsago test",
+      "the poisoned session's title",
+      titled,
+    );
+    const userTexts = async () => {
+      const page = await client.session.messages({ path: { id: poisoned.id } });
+      assert.equal(page.response.status, 200, JSON.stringify(page.error));
+      return page.data?.flatMap(({ info, parts }) =>
+        info.role === MessageRole.User
+          ? parts.flatMap((part) => (part.type === PartKind.Text ? [part.text] : []))
+          : [],
+      );
+    };
+    assert.deepEqual(await userTexts(), ["CLIENT_POISONED chat hook"]);
+    const generated = await context.session.generate({
+      sessionID: poisoned.id,
+      prompt: "CLIENT_POISONED generate",
+    });
+    assert.equal(generated.text, "client boundary reply");
+    await context.session.compact({ sessionID: poisoned.id });
+    await context.session.wait({ sessionID: poisoned.id });
+    await context.session.prompt({
+      sessionID: poisoned.id,
+      text: "CLIENT_POISONED again",
+      resume: true,
+    });
+    await context.session.wait({ sessionID: poisoned.id });
+    assert.equal((await userTexts())?.at(-1), "CLIENT_POISONED again chat hook");
+    const records = await context.session.context({ sessionID: poisoned.id });
+    assert.ok(
+      records.some(
+        (record) =>
+          record.type === RecordType.Compaction && record.status === CompactionStatus.Completed,
+      ),
+      JSON.stringify(records),
+    );
+    const outcomes = records.flatMap((record) =>
+      record.type === RecordType.Idle ? [record.outcome] : [],
+    );
+    assert.ok(
+      outcomes.length > 0 && outcomes.every((outcome) => outcome === SessionOutcome.Succeeded),
+    );
+    // Stored overrides that no longer parse leave the turn and its requests without overrides.
+    const overriding = new ClientSessionState();
+    const stale = [
+      {
+        type: RecordType.User,
+        id: "stale",
+        time: { created: 1 },
+        text: "stale",
+        metadata: { [clientMetadata]: { variant: 1 } },
+      },
+    ] as const;
+    assert.equal(await overriding.variant(poisoned.id, async () => stale), undefined);
+    assert.deepEqual(overriding.take(poisoned.id), { overrides: undefined });
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual(drift, [
+    [ignoredMetadata, { sessionID: poisoned.id, key: markerMetadata }],
+    [ignoredMetadata, { sessionID: poisoned.id, key: clientMetadata }],
+  ]);
   return {
     turns: "passed",
     errors: "passed",
@@ -1684,5 +1996,10 @@ export async function verifyTurns(
     queuedTask: "passed",
     retiredLink: "passed",
     reloadedChild: "passed",
+    agentResult: "passed",
+    agentHandOff: "passed",
+    retryNotice: "passed",
+    contractDrift: "passed",
+    poisonedHistory: "passed",
   } as const;
 }

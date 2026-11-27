@@ -15,6 +15,7 @@ import {
   SessionOutcome,
   ToolStateStatus,
 } from "../enums.js";
+import { skippedVariant } from "../drift.js";
 import { assertNever } from "./errors.js";
 import { legacyToolState } from "./tool-parts.js";
 import { legacyName } from "../domains/value.js";
@@ -97,7 +98,7 @@ export function messageEntry(session: SessionInfo, entry: ProjectedMessage): Leg
   const partBase = { id: `${record.id}:text`, sessionID: session.id, messageID: record.id };
   const parts: Part[] = [];
   if (record.type === RecordType.User) {
-    const shown = restoreMarkers(record.text, record.metadata);
+    const shown = restoreMarkers(session.id, record.text, record.metadata);
     parts.push(
       ...(readPromptText(record.metadata?.[promptTextMetadata], shown.text, partBase) ?? [
         { ...partBase, type: PartKind.Text, text: shown.text },
@@ -199,7 +200,8 @@ export function assistantEntry(session: SessionInfo, entry: ProjectedAssistant):
         ...(record.error === undefined ? {} : { error: legacyError(record.error) }),
         ...(record.finish === undefined ? {} : { finish: record.finish }),
       };
-      const parts = record.content.map((content, index): Part => {
+      // Content this build can't project is left out; the rest keep the IDs of their native index.
+      const parts = record.content.flatMap((content, index): Part[] => {
         const identity = {
           id: `${record.id}:${index}`,
           sessionID: session.id,
@@ -207,19 +209,22 @@ export function assistantEntry(session: SessionInfo, entry: ProjectedAssistant):
         };
         switch (content.type) {
           case AssistantContentKind.Text:
-            return { ...identity, type: PartKind.Text, text: content.text };
+            return [{ ...identity, type: PartKind.Text, text: content.text }];
           case AssistantContentKind.Reasoning:
-            return {
-              ...identity,
-              type: PartKind.Reasoning,
-              text: content.text,
-              time: {
-                start: content.time?.created ?? record.time.created,
-                ...(content.time?.completed === undefined ? {} : { end: content.time.completed }),
+            return [
+              {
+                ...identity,
+                type: PartKind.Reasoning,
+                text: content.text,
+                time: {
+                  start: content.time?.created ?? record.time.created,
+                  ...(content.time?.completed === undefined ? {} : { end: content.time.completed }),
+                },
               },
-            };
+            ];
           case AssistantContentKind.Tool: {
-            const state = legacyToolState(content);
+            const state = legacyToolState(session.id, content);
+            if (state === undefined) return [];
             if (state.status === ToolStateStatus.Completed && state.attachments) {
               state.attachments = state.attachments.map((file) => ({
                 ...file,
@@ -227,17 +232,20 @@ export function assistantEntry(session: SessionInfo, entry: ProjectedAssistant):
                 messageID: record.id,
               }));
             }
-            return {
-              ...identity,
-              id: `${record.id}:tool:${content.id}`,
-              type: PartKind.Tool,
-              callID: content.id,
-              tool: legacyName(content.name),
-              state,
-            };
+            return [
+              {
+                ...identity,
+                id: `${record.id}:tool:${content.id}`,
+                type: PartKind.Tool,
+                callID: content.id,
+                tool: legacyName(content.name),
+                state,
+              },
+            ];
           }
           default:
-            return assertNever(content);
+            skippedVariant(session.id, "assistant content", content);
+            return [];
         }
       });
       if (info.error === undefined && idle !== undefined) info.error = idleError(idle);

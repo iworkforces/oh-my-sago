@@ -1,13 +1,13 @@
 import { plugin } from "bun";
 import { z } from "zod";
 
-// OmO's bundle keeps its config reader and its default task wait to itself, so the test exposes
-// them as Bun loads the bundle.
+// OmO's bundle keeps its config reader, its default task wait, its notice text and how long it
+// ignores a new task's idle to itself, so the test exposes them as Bun loads the bundle.
 plugin({
   name: "omo-config-reader",
   setup(build) {
     build.onLoad({ filter: /oh-my-openagent[\\/]dist[\\/]index\.js$/ }, async ({ path }) => ({
-      contents: `${await Bun.file(path).text()}\nexport { validatePluginConfig as omsagoReadConfig, TASK_TTL_MS as omsagoTaskTtlMs };`,
+      contents: `${await Bun.file(path).text()}\nexport { validatePluginConfig as omsagoReadConfig, TASK_TTL_MS as omsagoTaskTtlMs, buildBackgroundTaskNotificationText as omsagoNoticeText, MIN_IDLE_TIME_MS as omsagoMinIdleMs };`,
       loader: "js",
     }));
   },
@@ -21,6 +21,11 @@ const read: unknown = Reflect.get(Object(omo), "omsagoReadConfig");
 if (typeof read !== "function") throw new Error("OmO's bundle has no validatePluginConfig");
 const taskTtlMs: unknown = Reflect.get(Object(omo), "omsagoTaskTtlMs");
 if (typeof taskTtlMs !== "number") throw new Error("OmO's bundle has no TASK_TTL_MS");
+const noticeText: unknown = Reflect.get(Object(omo), "omsagoNoticeText");
+if (typeof noticeText !== "function")
+  throw new Error("OmO's bundle has no buildBackgroundTaskNotificationText");
+const minIdleMs: unknown = Reflect.get(Object(omo), "omsagoMinIdleMs");
+if (typeof minIdleMs !== "number") throw new Error("OmO's bundle has no MIN_IDLE_TIME_MS");
 const validated = z.object({
   config: z.object({
     disabled_hooks: z.array(z.string()).optional(),
@@ -34,4 +39,37 @@ const reads = cases.map(({ directory, env }) => {
     taskTtlMs: config.background_task?.taskTtlMs ?? null,
   };
 });
-console.log(JSON.stringify({ taskTtlMs, reads }));
+// Every notice OmO builds for a task that ended: alone, as the last of its parent's tasks, and as
+// the last when some failed, for each status OmO's notifier names.
+const statusTexts = {
+  completed: "COMPLETED",
+  error: "ERROR",
+  cancelled: "CANCELLED",
+  interrupt: "INTERRUPTED",
+} as const;
+const statuses = ["completed", "error", "cancelled", "interrupt"] as const;
+const task = (status: (typeof statuses)[number]) => ({
+  id: `bg_${status}`,
+  description: `omsago ${status} task`,
+  status,
+  ...(status === "completed" ? {} : { error: "omsago failure" }),
+});
+const notices = statuses.flatMap((status) => {
+  const ended = task(status);
+  const statusText = statusTexts[status];
+  const build = (allComplete: boolean, completedTasks: unknown[]) =>
+    z.string().parse(
+      Reflect.apply(noticeText, undefined, [
+        {
+          task: ended,
+          duration: "1s",
+          statusText,
+          allComplete,
+          remainingCount: 0,
+          completedTasks,
+        },
+      ]),
+    );
+  return [build(false, []), build(true, [ended]), build(true, [task("completed"), ended])];
+});
+console.log(JSON.stringify({ taskTtlMs, reads, notices, minIdleMs }));
