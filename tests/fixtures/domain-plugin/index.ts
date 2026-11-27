@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Hooks } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
@@ -376,6 +376,14 @@ export default Plugin.define({
         [DomainFixtureAgent.Main]: {
           prompt: "Fixture instructions",
           model: "omsago-test/scripted",
+          // OmO's tuning reaches requests through the returned tuning, not the native agent.
+          temperature: 0.4,
+          top_p: 0.6,
+          maxTokens: 1234,
+          thinking: { type: "enabled", budgetTokens: 2048 },
+          reasoningEffort: "low",
+          textVerbosity: "high",
+          options: { fixtureAgentOption: true, reasoningEffort: "medium" },
           permission: {
             edit: PermissionEffect.Deny,
             task: PermissionEffect.Deny,
@@ -393,6 +401,7 @@ export default Plugin.define({
         },
         [seededAgents.Unsupported]: { variant: "not-a-fixture-variant" },
         [seededAgents.Steps]: { prompt: "Broken steps", steps: 0 },
+        [seededAgents.Tuning]: { prompt: "Broken tuning", maxTokens: "lots" },
         [seededAgents.Permission]: {
           prompt: "Broken permission",
           permission: { edit: "sometimes" },
@@ -435,7 +444,7 @@ export default Plugin.define({
         `${JSON.stringify(entry)}\n`,
       );
     };
-    const dispose = await registerDomains(context, hooks, config, {
+    const domains = await registerDomains(context, hooks, config, {
       toolMetadata(sessionID, metadata) {
         if (metadata["seen"] === true) observed({ kind: "metadata", sessionID });
       },
@@ -455,7 +464,11 @@ export default Plugin.define({
         observed({ kind: "command", sessionID, name });
       },
     });
-    scope.defer(dispose);
+    scope.defer(domains.dispose);
+    writeFileSync(
+      join(context.location.directory, "tuning.json"),
+      JSON.stringify(Object.fromEntries(domains.tuning)),
+    );
     scope.defer(
       (
         await context.command.transform((editor) => {
@@ -471,7 +484,7 @@ export default Plugin.define({
           editor.add({
             name: "fixture-dispose",
             async execute() {
-              await dispose();
+              await domains.dispose();
             },
           });
         })

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Plugin } from "@opencode/plugin";
+import { z } from "zod";
 import { applySwitch } from "../../../src/session/model.js";
 import type { ClientBridge } from "../../../src/client/index.js";
 import {
@@ -10,7 +11,7 @@ import {
   ToolStateStatus,
 } from "../../../src/enums.js";
 import { type Script, testModel, variantHeader } from "../scripted-provider.js";
-import type { ClientModel } from "./model.js";
+import { ClientAgent, type ClientModel } from "./model.js";
 
 type CallOptions = Parameters<Script>[0];
 const paramsRequests = new Map<string, CallOptions[]>();
@@ -18,6 +19,96 @@ const paramsRequests = new Map<string, CallOptions[]>();
 export function observeChatParams(request: CallOptions): void {
   const sessionID = request.headers?.["x-opencode-session-id"];
   if (sessionID !== undefined) paramsRequests.get(sessionID)?.push(request);
+}
+
+export const fixtureJson: z.ZodRecord<z.ZodString, z.ZodJSONSchema> = z.record(
+  z.string(),
+  z.json(),
+);
+const tunedHooks = new Map<string, unknown[]>();
+
+/** Records what a legacy hook saw of a request in a session `verifyAgentTuning` runs. */
+export function observeTunedHook(sessionID: string, seen: Readonly<Record<string, unknown>>): void {
+  tunedHooks.get(sessionID)?.push(structuredClone(seen));
+}
+
+/**
+ * Runs OmO agents that have their own model and tuning in sessions without a model, natively and
+ * then through a body shaped like OmO's runtime fallback retry, and reports what the legacy hooks
+ * and the provider saw of each request.
+ */
+export async function verifyAgentTuning(
+  context: Plugin.Context,
+  bridge: ClientBridge,
+): Promise<z.output<typeof fixtureJson>> {
+  const location = { directory: context.location.directory };
+  const turn = async (agent: string, send: (sessionID: string) => Promise<void>) => {
+    const { id: sessionID } = await context.session.create({ location, agent, title: agent });
+    const requests: CallOptions[] = [];
+    const hooks: unknown[] = [];
+    paramsRequests.set(sessionID, requests);
+    tunedHooks.set(sessionID, hooks);
+    try {
+      await send(sessionID);
+      await context.session.wait({ sessionID });
+    } finally {
+      paramsRequests.delete(sessionID);
+      tunedHooks.delete(sessionID);
+    }
+    return {
+      sessionModel: (await context.session.get({ sessionID })).model,
+      hooks,
+      provider: requests.map((request) => ({
+        variant: request.headers?.[variantHeader],
+        temperature: request.temperature,
+        topP: request.topP,
+        maxOutputTokens: request.maxOutputTokens,
+        options: request.providerOptions?.[testModel.providerID],
+      })),
+    };
+  };
+  const native = (text: string) => async (sessionID: string) => {
+    await context.session.prompt({ sessionID, text, resume: true });
+  };
+  const legacy = (body: Record<string, unknown>) => async (sessionID: string) => {
+    const admitted = await bridge.input.client.session.promptAsync({
+      path: { id: sessionID },
+      body: { ...body, parts: [{ type: ContentKind.Text, text: "agent tuning from OmO" }] },
+    });
+    assert.equal(admitted.response.status, 204, JSON.stringify(admitted.error));
+  };
+  const reported = {
+    agent: await turn(ClientAgent.Tuned, native("agent tuning")),
+    variant: await turn(ClientAgent.TunedVariant, native("agent tuning with a variant")),
+    // A prompt's own settings win over the agent's, and its explicit provider option over its
+    // top-level effort.
+    override: await turn(
+      ClientAgent.Tuned,
+      legacy({
+        temperature: 0.45,
+        reasoningEffort: ReasoningEffort.Max,
+        options: { textVerbosity: "medium", reasoningEffort: ReasoningEffort.High },
+      }),
+    ),
+    // OmO's runtime fallback retries on the fallback model with its effort at the top level.
+    fallback: await turn(
+      ClientAgent.Tuned,
+      legacy({
+        model: { providerID: testModel.providerID, modelID: testModel.id },
+        variant: ReasoningEffort.High,
+        reasoningEffort: ReasoningEffort.ExtraHigh,
+      }),
+    ),
+  };
+  // Other keys OmO doesn't send are still refused.
+  const { id: refused } = await context.session.create({ location, agent: ClientAgent.Tuned });
+  const unexpected = { parts: [], fallbackModel: testModel.id };
+  const unknown = await bridge.input.client.session.promptAsync({
+    path: { id: refused },
+    body: unexpected,
+  });
+  assert.equal(unknown.response.status, 400, JSON.stringify(unknown.error));
+  return fixtureJson.parse(JSON.parse(JSON.stringify(reported)));
 }
 
 export async function verifyChatParams(

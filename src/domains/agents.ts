@@ -37,7 +37,34 @@ const agentSettings = z.object({
     .optional(),
   steps: z.number().int().positive().optional(),
   options: jsonRecord.optional(),
+  thinking: jsonRecord.optional(),
+  reasoningEffort: z.string().optional(),
+  maxTokens: z.number().int().positive().optional(),
+  textVerbosity: z.string().optional(),
 });
+
+/**
+ * The request options a valid legacy agent definition gives each request it runs, by agent name.
+ * Native agents carry no such settings, so session requests seed them; see `seedAgentOptions`.
+ * Typed keys are generation settings, and any other key is a provider option.
+ */
+export type AgentTuning = ReadonlyMap<string, Readonly<Record<string, unknown>>>;
+
+function agentOptions({
+  options,
+  thinking,
+  reasoningEffort,
+  textVerbosity,
+  temperature,
+  top_p: topP,
+  maxTokens,
+}: z.infer<typeof agentSettings>): Record<string, unknown> {
+  // OpenCode v1 gave unknown agent fields to the agent's options, so they win over `options`.
+  const fields = { thinking, reasoningEffort, textVerbosity, temperature, topP, maxTokens };
+  return Object.fromEntries(
+    Object.entries({ ...options, ...fields }).filter(([, value]) => value !== undefined),
+  );
+}
 
 const toolToggles = z.record(z.string(), z.boolean());
 
@@ -155,7 +182,7 @@ export async function registerAgents(
   context: Plugin.Context,
   config: Config,
   tools: readonly string[],
-): Promise<Registration> {
+): Promise<Registration & { readonly tuning: AgentTuning }> {
   const selection = z.object({ default_agent: z.string().optional() }).safeParse(config);
   const requested = selection.success ? selection.data.default_agent : undefined;
   if (!selection.success)
@@ -239,12 +266,6 @@ export async function registerAgents(
         if (settings.color !== undefined) agent.color = settings.color;
         const steps = settings.steps ?? settings.maxSteps;
         if (steps !== undefined) agent.steps = steps;
-        agent.request.body = {
-          ...agent.request.body,
-          ...settings.options,
-          ...(settings.temperature === undefined ? {} : { temperature: settings.temperature }),
-          ...(settings.top_p === undefined ? {} : { top_p: settings.top_p }),
-        };
         agent.permissions.push(...permissions);
       });
     }
@@ -269,6 +290,12 @@ export async function registerAgents(
       collaborators,
     })),
   );
+  const tuning = new Map(
+    overrides.flatMap(({ name, settings }) => {
+      const options = agentOptions(settings);
+      return Object.keys(options).length === 0 ? [] : [[name, options] as const];
+    }),
+  );
   const owned = scope.move();
-  return { dispose: () => owned.disposeAsync() };
+  return { dispose: () => owned.disposeAsync(), tuning };
 }

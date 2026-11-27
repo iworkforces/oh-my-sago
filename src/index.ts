@@ -66,20 +66,20 @@ const plugin: Plugin.Plugin = Plugin.define({
       );
     // OmO read its config as it set up, once it had moved older config files into place.
     const omo = readOmoConfig(context.location.directory, process.env);
-    stack.defer(
-      await registerDomains(
-        context,
-        hashline ? { ...hooks, tool: tools } : hooks,
-        config.data,
-        bridge.observer,
-      ),
+    const domains = await registerDomains(
+      context,
+      hashline ? { ...hooks, tool: tools } : hooks,
+      config.data,
+      bridge.observer,
     );
+    stack.defer(domains.dispose);
     stack.defer(
       await registerSessions(
         context,
         hooks,
         bridge.sessionState,
         bridge.observer,
+        domains.tuning,
         omo.disabledHooks,
       ),
     );

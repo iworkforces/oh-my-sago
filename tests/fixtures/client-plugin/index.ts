@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
+import type { Config } from "@opencode-ai/sdk";
 import { Plugin } from "@opencode/plugin";
+import { z } from "zod";
 import { createClientBridge } from "../../../src/client/index.js";
+import { registerAgents } from "../../../src/domains/agents.js";
 import { PartKind, ReasoningEffort } from "../../../src/enums.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
 import { toastRpc } from "../../../src/toast.js";
 import { scriptedProvider } from "../scripted-provider.js";
 import { verifyClient } from "./contracts.js";
-import { clientModel, clientVariants } from "./model.js";
+import {
+  ClientAgent,
+  clientAgents,
+  clientModel,
+  clientVariants,
+  tunedVariant,
+  tunedVariantSettings,
+} from "./model.js";
 import { verifyRetryRecovery } from "./retry-recovery.js";
 import {
   verifyLifecycle,
@@ -19,20 +29,34 @@ import { verifySubagents } from "./subagents.js";
 import { systemPrefix, systemProbe } from "./system.js";
 import { toastProbe, toastPrompt } from "./toasts.js";
 import { verifyRestoredTodos, verifyTodos } from "./todos.js";
+import { recordContractWarnings } from "./warnings.js";
 import { stopContinuation, verifyTurns } from "./turns.js";
-import { observeChatParams, verifyChatParams, verifyLiveVariants } from "./variants.js";
+import {
+  type fixtureJson,
+  observeChatParams,
+  observeTunedHook,
+  verifyAgentTuning,
+  verifyChatParams,
+  verifyLiveVariants,
+} from "./variants.js";
 import { registerSessions } from "../../../src/session/index.js";
 
 const model = clientModel();
-const provider = scriptedProvider((request) => {
-  observeChatParams(request);
-  return model.script(request);
-}, clientVariants);
+const provider = scriptedProvider(
+  (request) => {
+    observeChatParams(request);
+    return model.script(request);
+  },
+  [...clientVariants, tunedVariant],
+  { [tunedVariant]: tunedVariantSettings },
+);
+const tunedAgents: ReadonlySet<string> = new Set(Object.values(ClientAgent));
 
 export default Plugin.define({
   id: "client-fixture",
   async setup(context) {
     await using scope = new AsyncDisposableStack();
+    scope.defer(recordContractWarnings());
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
     const toasts = await context.rpc.register(toastRpc, {});
@@ -51,7 +75,14 @@ export default Plugin.define({
         })
       ).dispose,
     );
-    const report = (sessionID: string, result: Record<string, string>) =>
+    // The SDK types cannot express OmO's agent tuning fields.
+    const tuned = await registerAgents(
+      context,
+      z.custom<Config>().parse({ agent: clientAgents }),
+      [],
+    );
+    scope.defer(tuned.dispose);
+    const report = (sessionID: string, result: z.output<typeof fixtureJson>) =>
       context.session.update({ sessionID, metadata: { "omsago.fixture": result } });
     await Bun.write(`${context.location.directory}/client.txt`, "client fixture content");
     const probe = systemProbe(context);
@@ -61,6 +92,12 @@ export default Plugin.define({
         context,
         {
           async "chat.message"(input, output) {
+            observeTunedHook(input.sessionID, {
+              hook: "chat.message",
+              agent: input.agent,
+              model: input.model,
+              variant: input.variant,
+            });
             for (const part of output.parts) {
               if (part.type !== PartKind.Text) continue;
               if (part.text.startsWith("/stop-continuation")) {
@@ -94,8 +131,20 @@ export default Plugin.define({
               for (const part of message.parts)
                 if (part.type === PartKind.Text) part.text += " messages hook";
           },
-          async "chat.params"({ message, model: paramsModel }, output) {
+          async "chat.params"({ sessionID, agent, message, model: paramsModel }, output) {
             assert.equal(paramsModel.options["fixtureSystemOnly"], undefined);
+            if (tunedAgents.has(agent)) {
+              observeTunedHook(sessionID, {
+                hook: "chat.params",
+                agent,
+                model: message.model,
+                temperature: output.temperature,
+                topP: output.topP,
+                maxOutputTokens: output.maxOutputTokens,
+                options: output.options,
+              });
+              return;
+            }
             const paramsProbe: unknown = output.options["paramsProbe"];
             if (paramsProbe === "delete" || paramsProbe === "replace") {
               Reflect.deleteProperty(output, "temperature" satisfies keyof typeof output);
@@ -121,6 +170,9 @@ export default Plugin.define({
         },
         bridge.sessionState,
         bridge.observer,
+        tuned.tuning,
+        // OmO's rewrite counts as enabled, so the host's todowrite description reads as drift.
+        new Set(),
       ),
     );
     scope.defer((await probe.check()).dispose);
@@ -132,6 +184,7 @@ export default Plugin.define({
             async execute(event) {
               const session = await context.session.get({ sessionID: event.sessionID });
               await verifyChatParams(context, bridge, model);
+              const agentTuning = await verifyAgentTuning(context, bridge);
               const result = await verifyClient({ context, bridge, session });
               const toastSessions = await toastsProbe.verify(bridge.input.client);
               const turns = await verifyTurns(context, bridge, model);
@@ -153,6 +206,7 @@ export default Plugin.define({
                 retryRecovery,
                 subagents,
                 systemMetadata: probe.verify(),
+                agentTuning,
               });
             },
           });

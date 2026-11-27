@@ -6,7 +6,7 @@ import { createClientBridge } from "../../../src/client/index.js";
 import { registerDomains } from "../../../src/domains/index.js";
 import { AgentMode, ContentKind, MessageRole, PartKind } from "../../../src/enums.js";
 import { LegacyHook } from "../../../src/hooks.js";
-import { registerSessions } from "../../../src/session/index.js";
+import { registerSessions, todoDescriptionHook } from "../../../src/session/index.js";
 import { toastRpc } from "../../../src/toast.js";
 import {
   annotationCases,
@@ -139,19 +139,28 @@ export default Plugin.define({
         output.parts.pop();
       },
     };
+    const domains = await registerDomains(
+      context,
+      hooks,
+      {
+        command: { ...commandConfig, ...commandTextConfig("bridge") },
+        agent: { [expert]: { mode: AgentMode.Subagent, prompt: "Mention fixture subagent" } },
+      },
+      bridge.observer,
+    );
+    scope.defer(domains.dispose);
+    scope.defer((await context.session.hook("prompt", nativeSourceReview)).dispose);
+    // These hooks leave todowrite's description as the host's, as with OmO's rewrite disabled.
     scope.defer(
-      await registerDomains(
+      await registerSessions(
         context,
         hooks,
-        {
-          command: { ...commandConfig, ...commandTextConfig("bridge") },
-          agent: { [expert]: { mode: AgentMode.Subagent, prompt: "Mention fixture subagent" } },
-        },
+        bridge.sessionState,
         bridge.observer,
+        domains.tuning,
+        new Set([todoDescriptionHook]),
       ),
     );
-    scope.defer((await context.session.hook("prompt", nativeSourceReview)).dispose);
-    scope.defer(await registerSessions(context, hooks, bridge.sessionState, bridge.observer));
     scope.defer(
       (
         await context.session.hook("prompt", (event) => {

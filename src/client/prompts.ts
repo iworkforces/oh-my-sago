@@ -164,8 +164,13 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
         pending = events.next();
       }
     }
-    const input = await body(request, promptBody);
-    const overrides = promptOverrides.parse(input);
+    const { reasoningEffort, ...input } = await body(request, promptBody);
+    const parsed = promptOverrides.parse(input);
+    // An explicit provider option wins over the top-level effort.
+    const overrides =
+      reasoningEffort === undefined
+        ? parsed
+        : { ...parsed, options: { reasoningEffort, ...parsed.options } };
     if (input.noReply === true && operation !== SessionOperation.PromptAsync)
       unsupported("synchronous prompt.noReply response");
     const switching = await resolveSwitch(

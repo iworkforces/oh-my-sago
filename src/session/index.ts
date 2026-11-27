@@ -4,12 +4,13 @@ import type { SessionContext, SessionRequest } from "@opencode/plugin/promise/se
 import type { Hooks } from "@opencode-ai/plugin";
 import type { HookName } from "oh-my-openagent";
 import type { ClientSessionState, Turn } from "../client/state.js";
+import type { AgentTuning } from "../domains/agents.js";
 import type { LegacyObserver } from "../domains/tools.js";
 import { forSession } from "../client/toast-session.js";
 import { driftedContract } from "../drift.js";
 import { ContentKind, NativeTool, SessionRequestKind } from "../enums.js";
 import { LegacyHook, NativeSessionHook } from "../hooks.js";
-import { offersVariant, requestContext, requestModel } from "./model.js";
+import { offersVariant, requestContext, requestModel, seedAgentOptions } from "./model.js";
 import { stripPromptMarkers } from "./markers.js";
 import { cleanInternalPrompts, transformMessages } from "./messages.js";
 import { transformPrompt } from "./prompt.js";
@@ -70,6 +71,7 @@ export async function registerSessions(
   hooks: Hooks,
   state: ClientSessionState,
   observer: LegacyObserver,
+  tuning: AgentTuning,
   disabledHooks: ReadonlySet<string>,
 ): Promise<() => Promise<void>> {
   // A passage missing from OmO's own description means OmO changed it; nothing replaced it otherwise.
@@ -134,6 +136,7 @@ export async function registerSessions(
     ).dispose,
   );
   const primary = async (event: SessionContext, turn?: Turn): Promise<void> => {
+    await seedAgentOptions(context, event, tuning);
     state.apply(event, turn);
     const selection = await request(event);
     const chatParamsKey = LegacyHook.ChatParams;

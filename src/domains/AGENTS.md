@@ -16,7 +16,10 @@ to native OpenCode v2 registrations.
 
 - [agents.ts](agents.ts) applies overrides and defaults. Remove agents with disabled or invalid
   definitions rather than leaving a less restricted native agent. Keep the native default for
-  invalid choices. Prefer `steps` over `maxSteps` when both are set.
+  invalid choices. Prefer `steps` over `maxSteps` when both are set. Keep a valid agent's
+  `thinking`, `reasoningEffort`, `maxTokens`, `textVerbosity`, `temperature`, `top_p`, and
+  `options` as its tuning, which `registerDomains` returns for the session hooks. Never write
+  them to `agent.request`, which the host doesn't read.
   When registering a valid legacy agent definition, append rules in this order: global tool
   denials, global permissions, agent tool toggles, then explicit agent permissions. Don't apply
   the global rules separately to untouched native agents. Deny invalid global rules at the
