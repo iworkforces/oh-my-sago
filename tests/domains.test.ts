@@ -23,6 +23,7 @@ test("native domains execute legacy tools, hooks, commands and permission rules"
     },
     isolatedMcp: "passed",
     isolatedTools: "passed",
+    nativeToolNames: "passed",
     cleanup: "passed",
     runtime: cliVersion(),
   });

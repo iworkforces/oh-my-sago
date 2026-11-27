@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { APICallError } from "@ai-sdk/provider";
 import {
   ContentKind,
-  LegacyTool,
   MessageRole,
   NativeTool,
   ReasoningEffort,
@@ -175,7 +174,7 @@ export function clientModel(): ClientModel {
       );
     }
     if (text.includes("CLIENT_BACKGROUND") && !answered) {
-      const shell = request.tools?.find((tool) => tool.name === "shell");
+      const shell = request.tools?.find((tool) => tool.name === NativeTool.Shell);
       assert.ok(shell);
       return toolCall(shell.name, {
         command: `until [ -e ${backgroundRelease} ]; do sleep 0.05; done`,
@@ -203,9 +202,7 @@ export function clientModel(): ClientModel {
         ),
       );
       if (!answered) {
-        const read = request.tools?.find(
-          (tool) => tool.name === NativeTool.ReadFile || tool.name === LegacyTool.Read,
-        );
+        const read = request.tools?.find((tool) => tool.name === NativeTool.Read);
         assert.ok(read);
         return toolCall(read.name, { path: "client.txt" });
       }

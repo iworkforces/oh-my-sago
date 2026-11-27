@@ -47,9 +47,7 @@ const blockedTools = new Set<string>([
   LegacyTool.Write,
   LegacyTool.Edit,
   LegacyTool.Bash,
-  NativeTool.WriteFile,
-  NativeTool.EditFile,
-  NativeTool.RunShell,
+  NativeTool.Shell,
   "apply_patch",
   "plan_enter",
   "plan_exit",
@@ -140,7 +138,7 @@ export function planningScript(
       const blocked = tools.filter((name) => blockedTools.has(name));
       if (blocked.length > 0)
         return answer("Unexpected writable or handoff tools: " + blocked.join(", "));
-      if (!tools.includes(NativeTool.ReadFile) && !tools.includes(LegacyTool.Read))
+      if (!tools.includes(NativeTool.Read))
         return answer("Read tool not available: " + tools.join(", "));
       if (input.includes(f.blocker)) return answer(f.revised);
       if (input.includes(f.advice)) return answer(f.draft);

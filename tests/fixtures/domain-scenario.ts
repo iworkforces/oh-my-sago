@@ -67,6 +67,12 @@ assert.ok(
     (rule) => rule.action === NativeAction.Edit && rule.effect === PermissionEffect.Deny,
   ),
 );
+// A legacy `task` rule is the native `subagent` action.
+assert.ok(
+  agent.permissions.some(
+    (rule) => rule.action === NativeAction.Subagent && rule.effect === PermissionEffect.Deny,
+  ),
+);
 
 // Invalid global rules deny what they name instead of failing setup or widening access.
 for (const rule of [
@@ -260,24 +266,75 @@ const shell = z
 assert.equal(shell?.status, "exited", JSON.stringify(shell));
 assert.equal(shell.output?.output, "native");
 
-const listing = await session(PermissionEffect.Allow);
-await host.request(`/api/session/${listing.id}/prompt`, { text: "List the tools." });
-await host.request(`/api/session/${listing.id}/command`, { name: "fixture-wait", text: "" });
-const listed = z
-  .object({
-    data: z.array(
-      z.object({ content: z.array(z.object({ text: z.string().optional() })).optional() }),
-    ),
-  })
-  .parse(await host.request(`/api/session/${listing.id}/context`))
-  .data.flatMap((record) => record.content ?? [])
-  .flatMap((part) => (part.text?.startsWith("TOOLS ") === true ? [part.text.slice(6)] : []))[0];
-assert.ok(listed !== undefined, "The scripted provider did not report its tools");
-const toolDescriptions = z.record(z.string(), z.string()).parse(JSON.parse(listed));
+async function listTools(sessionID: string) {
+  await host.request(`/api/session/${sessionID}/prompt`, { text: "List the tools." });
+  await host.request(`/api/session/${sessionID}/command`, { name: "fixture-wait", text: "" });
+  const listed = z
+    .object({
+      data: z.array(
+        z.object({ content: z.array(z.object({ text: z.string().optional() })).optional() }),
+      ),
+    })
+    .parse(await host.request(`/api/session/${sessionID}/context`))
+    .data.flatMap((record) => record.content ?? [])
+    .flatMap((part) => (part.text?.startsWith("TOOLS ") === true ? [part.text.slice(6)] : []))[0];
+  assert.ok(listed !== undefined, "The scripted provider did not report its tools");
+  return z.record(z.string(), z.string()).parse(JSON.parse(listed));
+}
+const toolDescriptions = await listTools((await session(PermissionEffect.Allow)).id);
+const listed = JSON.stringify(toolDescriptions);
 assert.ok("bridge_echo" in toolDescriptions, listed);
 assert.equal("bridge_unrepresentable" in toolDescriptions, false, listed);
 assert.ok("question" in toolDescriptions, listed);
 assert.notEqual(toolDescriptions["question"], "reshaped before the hook failed");
+
+// A legacy `task` denial hides the legacy task tool as it hides the native `subagent` one.
+assert.equal("task" in toolDescriptions, false, listed);
+assert.equal(NativeAction.Subagent in toolDescriptions, false, listed);
+const control = await listTools(
+  sessionInfo.parse(
+    await host.request("/api/session", {
+      location: { directory },
+      agent: DomainFixtureAgent.ExplicitVariant,
+    }),
+  ).data.id,
+);
+assert.ok("task" in control, JSON.stringify(control));
+assert.ok(NativeAction.Subagent in control, JSON.stringify(control));
+
+// A native shell call reaches legacy hooks as `bash`, runs their edit, and asks as `bash`.
+const shelling = await session(PermissionEffect.Allow, NativeAction.Shell);
+await host.request(`/api/session/${shelling.id}/prompt`, { text: "Run the shell tool." });
+await host.request(`/api/session/${shelling.id}/command`, { name: "fixture-wait", text: "" });
+const ran = records
+  .parse(await host.request(`/api/session/${shelling.id}/context`))
+  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+  .find((part) => part.type === PartKind.Tool);
+assert.equal(ran?.state?.status, ToolStateStatus.Completed, JSON.stringify(ran));
+assert.ok(JSON.stringify(ran.state.content).includes("shell-edited"), JSON.stringify(ran));
+assert.deepEqual(
+  (await observed()).filter((entry) => entry.sessionID === shelling.id),
+  [
+    {
+      kind: "call",
+      sessionID: shelling.id,
+      args: { command: "printf shell-edited", timeout: 5000 },
+    },
+  ],
+);
+const reporting = await session(PermissionEffect.Allow);
+await host.request(`/api/session/${reporting.id}/prompt`, {
+  text: "Report the asked permission types.",
+});
+await host.request(`/api/session/${reporting.id}/command`, { name: "fixture-wait", text: "" });
+const askedText = records
+  .parse(await host.request(`/api/session/${reporting.id}/context`))
+  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+  .find((part) => part.type === PartKind.Text)?.text;
+assert.ok(askedText?.startsWith("ASKED ") === true, String(askedText));
+const askedTypes = z.array(z.string()).parse(JSON.parse(askedText.slice(6)));
+assert.ok(askedTypes.includes("bash"), askedText);
+assert.equal(askedTypes.includes(NativeAction.Shell), false, askedText);
 
 const subscription = new AbortController();
 const opencode = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });
@@ -426,6 +483,7 @@ console.log(
     agentVariants,
     isolatedMcp: "passed",
     isolatedTools: "passed",
+    nativeToolNames: "passed",
     cleanup: "passed",
     runtime: host.runtime,
   }),

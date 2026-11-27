@@ -125,7 +125,7 @@ export async function prepareTools(
       description: definition.description,
       input: described,
       output: { type: "string" },
-      options: { codemode: false },
+      options: { codemode: false, permission: nativeAction(name) },
       async execute(input: Json, call) {
         call.signal.throwIfAborted();
         const progress = new Map<Promise<void>, number>();

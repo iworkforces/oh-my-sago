@@ -60,13 +60,13 @@ test("a text edit and injected message retain native media, reasoning, tool resu
   const call: ContentPart = {
     type: ContentKind.ToolCall,
     id: "call-1",
-    name: NativeTool.ReadFile,
+    name: NativeTool.Read,
     input: { path: "/fixture" },
   };
   const result: ToolResultPart = {
     type: ContentKind.ToolResult,
     id: "call-1",
-    name: NativeTool.ReadFile,
+    name: NativeTool.Read,
     result: { type: ToolResultKind.Text, value: "original output" },
   };
   const user = userMessage({
@@ -117,14 +117,14 @@ test("cloned legacy messages can remove history and repair a tool result without
   const call: ContentPart = {
     type: ContentKind.ToolCall,
     id: "call-1",
-    name: NativeTool.ReadFile,
+    name: NativeTool.Read,
     input: { path: "/fixture" },
   };
   const file = { type: ToolContentKind.File, uri: "file:///fixture/image.png", mime: "image/png" };
   const result: ToolResultPart = {
     type: ContentKind.ToolResult,
     id: "call-1",
-    name: NativeTool.ReadFile,
+    name: NativeTool.Read,
     result: {
       type: ToolResultKind.Content,
       value: [{ type: ToolContentKind.Text, text: "old output" }, file],
@@ -198,13 +198,26 @@ const textPart = (value: string) => ({ type: ContentKind.Text, text: value });
 const readCall = (id: string, path: string): ToolCallPart => ({
   type: ContentKind.ToolCall,
   id,
-  name: NativeTool.ReadFile,
+  name: NativeTool.Read,
   input: { path },
 });
 const readResult = (id: string, value: string): ToolResultPart => ({
   type: ContentKind.ToolResult,
   id,
-  name: NativeTool.ReadFile,
+  name: NativeTool.Read,
+  result: { type: ToolResultKind.Text, value },
+});
+const shellInput = (command: string) => ({ command, workdir: "/fixture", timeout: 5000 });
+const shellCall = (id: string, command: string): ToolCallPart => ({
+  type: ContentKind.ToolCall,
+  id,
+  name: NativeTool.Shell,
+  input: shellInput(command),
+});
+const shellResult = (id: string, value: string): ToolResultPart => ({
+  type: ContentKind.ToolResult,
+  id,
+  name: NativeTool.Shell,
   result: { type: ToolResultKind.Text, value },
 });
 
@@ -258,6 +271,26 @@ test("a status edit on the separately projected tool result is restored", async 
     ...result,
     result: { type: ToolResultKind.Error, value: "read failed" },
   });
+});
+
+test("a native shell call is shown to legacy hooks as bash and restored as shell with its other input", async () => {
+  const result = shellResult("call-1", "listing");
+  const event = request([
+    assistantMessage({ content: [shellCall("call-1", "ls")] }),
+    toolMessage({ content: [result] }),
+  ]);
+  const projected: string[] = [];
+  await transformMessages(event, {
+    async "experimental.chat.messages.transform"(_input, output) {
+      for (const record of output.messages)
+        for (const part of record.parts) if (part.type === PartKind.Tool) projected.push(part.tool);
+      const part = output.messages[0]?.parts[0];
+      if (part?.type === PartKind.Tool) part.state.input = { ...part.state.input, command: "pwd" };
+    },
+  });
+  expect(projected).toEqual([LegacyTool.Bash, LegacyTool.Bash]);
+  expect(event.messages[0]?.content[0]).toEqual(shellCall("call-1", "pwd"));
+  expect(event.messages[1]?.content[0]).toBe(result);
 });
 
 /** Every call is answered exactly once by a tool message of its turn, and no result lacks a call. */
@@ -562,7 +595,7 @@ test("a hook that drops a tool message leaves every call answered", async () => 
     {
       type: ContentKind.ToolResult,
       id: "call-2",
-      name: "read_file",
+      name: NativeTool.Read,
       result: { type: ToolResultKind.Error },
     },
   ]);
@@ -632,16 +665,28 @@ test("hook-created tool parts restore to native names and arguments from either 
         },
       });
       record.parts.push(
-        created("legacy-name", LegacyTool.Read, { path: "/legacy-name" }),
-        created("native-name", NativeTool.ReadFile, { filePath: "/native-name" }),
+        created("native-shape", NativeTool.Read, { path: "/native-shape" }),
         created("legacy-shape", LegacyTool.Read, { filePath: "/legacy-shape" }),
+        created("legacy-name", LegacyTool.Bash, shellInput("ls")),
+        created("native-name", NativeTool.Shell, shellInput("ls")),
       );
     },
   });
-  const ids = ["legacy-name", "native-name", "legacy-shape"];
-  expect(event.messages[1]?.content.slice(1)).toEqual(ids.map((id) => readCall(id, `/${id}`)));
-  const tools = ids.map((id) => toolMessage({ content: [readResult(id, id)] }));
-  expect(event.messages.slice(2)).toEqual(tools);
+  expect(event.messages[1]?.content.slice(1)).toEqual([
+    readCall("native-shape", "/native-shape"),
+    readCall("legacy-shape", "/legacy-shape"),
+    shellCall("legacy-name", "ls"),
+    shellCall("native-name", "ls"),
+  ]);
+  const results = [
+    readResult("native-shape", "native-shape"),
+    readResult("legacy-shape", "legacy-shape"),
+    shellResult("legacy-name", "legacy-name"),
+    shellResult("native-name", "native-name"),
+  ];
+  expect(event.messages.slice(2)).toEqual(
+    results.map((result) => toolMessage({ content: [result] })),
+  );
   expectPaired(event.messages);
 });
 
@@ -768,7 +813,10 @@ test("the model gets an OmO notice it read in an earlier turn again only when Om
     metadata,
     content: [textPart(`${done}\n\n${next}`)],
   });
-  const woken = userMessage({ id: "woken", content: [textPart("<subagent />")] });
+  const woken = userMessage({
+    id: "woken",
+    content: [textPart('<background-result kind="subagent" />')],
+  });
   const idle = assistantMessage({ id: "idle", content: [textPart("waiting")] });
   const asked = userMessage({ id: "asked", metadata, content: [textPart(done)] });
   const answered = assistantMessage({ id: "answered", content: [textPart("again")] });
@@ -792,6 +840,12 @@ test("the model gets an OmO notice it read in an earlier turn again only when Om
   expect(messages[7]).toBe(quoted);
 });
 
+const reportMessage = (id: string, childID: string, text: string) =>
+  userMessage({
+    id,
+    metadata: { source: "subagent", childID, agent: OmoAgentName.Explore, state: "completed" },
+    content: [textPart(text)],
+  });
 const childReport = (
   id: string,
   childID: string,
@@ -799,15 +853,11 @@ const childReport = (
   state = "completed",
   description = "look around",
 ) =>
-  userMessage({
+  reportMessage(
     id,
-    metadata: { source: "subagent", childID, agent: OmoAgentName.Explore, state },
-    content: [
-      textPart(
-        `<subagent sessionID="${childID}" state="${state}" description="${description}">\n${answer}\n</subagent>`,
-      ),
-    ],
-  });
+    childID,
+    `<background-result kind="subagent" sessionID="${childID}" state="${state}" description="${description}">\n${answer}\n</background-result>`,
+  );
 const taskCall = (id: string): ToolCallPart => ({
   type: ContentKind.ToolCall,
   id,
@@ -879,6 +929,16 @@ test("the model keeps a child's report no tool returned in full, and one that al
     "First finding.\n\nBackground work still running:\n- shell (sh_1): sleep 9",
     "running",
   );
+  const shell = reportMessage(
+    "shell",
+    "ses_sync",
+    '<background-result kind="shell" id="sh_1" state="completed" command="sleep 9">\nFirst finding.\n</background-result>',
+  );
+  const retired = reportMessage(
+    "retired",
+    "ses_sync",
+    '<subagent sessionID="ses_sync" state="completed" description="look around">\nFirst finding.\n</subagent>',
+  );
   const answered = assistantMessage({ id: "answered", content: [textPart("done")] });
   const woken = childReport("woken", "ses_sync", "First finding.");
   const history = [
@@ -891,12 +951,14 @@ test("the model keeps a child's report no tool returned in full, and one that al
     zero,
     unlooked,
     running,
+    shell,
+    retired,
     answered,
     woken,
   ];
   const messages = cleanInternalPrompts(history);
   expect(messages).toEqual(history);
-  expect(messages[10]).toBe(woken);
+  expect(messages[12]).toBe(woken);
 });
 
 test("a child report needs one earlier output with both the child ID and all answer lines", () => {

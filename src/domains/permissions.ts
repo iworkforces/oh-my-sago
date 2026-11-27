@@ -35,6 +35,21 @@ export function nativeAction(action: string): string {
   }
 }
 
+export function legacyAction(action: string): string {
+  switch (action) {
+    case NativeAction.Subagent:
+      return LegacyAction.Task;
+    case NativeAction.Shell:
+      return LegacyAction.Bash;
+    case NativeAction.GenerateImage:
+      return LegacyAction.ExperimentalImageGenerate;
+    case NativeAction.GenerateVideo:
+      return LegacyAction.ExperimentalVideoGenerate;
+    default:
+      return action;
+  }
+}
+
 export function nativePermissions(value: z.input<typeof rules> | undefined): NativePermission[] {
   return Object.entries(rules.parse(value ?? {})).flatMap(([key, rule]) => {
     const action = nativeAction(key);

@@ -69,11 +69,9 @@ export function inputSchema(value: Info["input"]): JsonRecord {
   return jsonRecord.parse(value);
 }
 
+// Only the names that differ: native read, write, and edit already use the legacy names.
 const nativeNames: Readonly<Record<string, string>> = {
-  [NativeTool.ReadFile]: LegacyTool.Read,
-  [NativeTool.WriteFile]: LegacyTool.Write,
-  [NativeTool.EditFile]: LegacyTool.Edit,
-  [NativeTool.RunShell]: LegacyTool.Bash,
+  [NativeTool.Shell]: LegacyTool.Bash,
 };
 
 const legacyNames: ReadonlyMap<string, string> = new Map(
@@ -89,22 +87,20 @@ export function nativeName(name: string): string {
 }
 
 const fileTools: ReadonlySet<string> = new Set([
-  LegacyTool.Read,
-  LegacyTool.Write,
-  LegacyTool.Edit,
+  NativeTool.Read,
+  NativeTool.Write,
+  NativeTool.Edit,
 ]);
 
 export function legacyArguments(name: string, input: unknown): unknown {
-  const alias = legacyName(name);
-  if (!fileTools.has(alias)) return input;
+  if (!fileTools.has(name)) return input;
   const args = z.record(z.string(), z.unknown()).parse(input);
   const { path, ...rest } = args;
   return { ...rest, ...(path === undefined ? {} : { filePath: path }) };
 }
 
 export function nativeArguments(name: string, input: unknown): unknown {
-  const alias = legacyName(name);
-  if (!fileTools.has(alias)) return input;
+  if (!fileTools.has(name)) return input;
   const args = z.record(z.string(), z.unknown()).parse(input);
   const { filePath, ...rest } = args;
   return { ...rest, ...(filePath === undefined ? {} : { path: filePath }) };

@@ -499,10 +499,10 @@ export const LegacyEventType: {
 export type LegacyEventType = (typeof LegacyEventType)[keyof typeof LegacyEventType];
 
 export const NativeTool = {
-  ReadFile: "read_file",
-  WriteFile: "write_file",
-  EditFile: "edit_file",
-  RunShell: "run_shell",
+  Read: "read",
+  Write: "write",
+  Edit: "edit",
+  Shell: "shell",
   TodoWrite: "todowrite",
 } as const;
 export type NativeTool = (typeof NativeTool)[keyof typeof NativeTool];
@@ -636,6 +636,8 @@ export const ErrorName: {
   readonly BadRequest: "BadRequest";
   readonly NotFound: "NotFoundError";
   readonly Abort: "AbortError";
+  readonly Generic: "Error";
+  readonly Interrupt: "InterruptError";
   readonly Bridge: "BridgeError";
   readonly Compatibility: "CompatibilityError";
   readonly SessionNotFound: "Session.NotFoundError";
@@ -648,6 +650,10 @@ export const ErrorName: {
   BadRequest: "BadRequest",
   NotFound: "NotFoundError",
   Abort: "AbortError",
+  /** The name of an `Error` made without a subclass, as Effect squashes an interrupt-only cause to. */
+  Generic: "Error",
+  /** The name Effect gives that error in its pretty form. */
+  Interrupt: "InterruptError",
   Bridge: "BridgeError",
   Compatibility: "CompatibilityError",
   /** The runtime's name for a missing session; the generated client types say `SessionNotFoundError`. */
@@ -658,6 +664,8 @@ export const ErrorName: {
   | BadRequestError["name"]
   | NotFoundError["name"]
   | "AbortError"
+  | "Error"
+  | "InterruptError"
   | "BridgeError"
   | "CompatibilityError"
   | "Session.NotFoundError"

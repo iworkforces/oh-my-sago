@@ -8,8 +8,9 @@ import { LegacyHook, NativePermissionHook, NativeShellHook } from "../hooks.js";
 import { registerAgents } from "./agents.js";
 import { registerCommands } from "./commands.js";
 import { registerMcp } from "./mcp.js";
+import { legacyAction } from "./permissions.js";
 import { type LegacyObserver, prepareTools, registerTools } from "./tools.js";
-import { errorMessage, legacyName } from "./value.js";
+import { errorMessage } from "./value.js";
 
 const effect = z.enum(permissionEffects);
 const environment = z.record(z.string(), z.string());
@@ -77,7 +78,7 @@ export async function registerDomains(
             ask(
               {
                 id: event.source?.id ?? crypto.randomUUID(),
-                type: legacyName(event.action),
+                type: legacyAction(event.action),
                 sessionID: event.sessionID,
                 messageID: event.source?.messageID ?? "",
                 ...(event.source === undefined ? {} : { callID: event.source.id }),
