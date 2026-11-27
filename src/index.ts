@@ -86,6 +86,7 @@ const plugin: Plugin.Plugin = Plugin.define({
     await bridge.start(hooks, {
       notices: !omo.disabledHooks.has(backgroundNotificationHook),
       taskTtlMs: omo.taskTtlMs,
+      agentTuning: domains.tuning,
     });
     setupSkills = undefined;
     const owned = stack.move();

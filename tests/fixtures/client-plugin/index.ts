@@ -184,7 +184,7 @@ export default Plugin.define({
             async execute(event) {
               const session = await context.session.get({ sessionID: event.sessionID });
               await verifyChatParams(context, bridge, model);
-              const agentTuning = await verifyAgentTuning(context, bridge);
+              const agentTuning = await verifyAgentTuning(context, bridge, tuned.tuning);
               const result = await verifyClient({ context, bridge, session });
               const toastSessions = await toastsProbe.verify(bridge.input.client);
               const turns = await verifyTurns(context, bridge, model);

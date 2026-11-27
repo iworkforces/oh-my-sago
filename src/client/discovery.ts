@@ -4,6 +4,7 @@ import type { Plugin } from "@opencode/plugin";
 import type { AgentInfo, ModelInfo, SkillInfo } from "@opencode/client";
 import type { Agent, Config, Project, ProviderListResponse } from "@opencode-ai/sdk";
 import type { AppSkillsResponse } from "@opencode-ai/sdk/v2";
+import type { AgentTuning } from "../domains/agents.js";
 import { ModelCapabilityFormat, NativeAction, PermissionEffect } from "../enums.js";
 import { unsupported } from "./errors.js";
 import { LegacyMethod, LegacyPath, LegacyQuery } from "./http.js";
@@ -32,10 +33,25 @@ export function currentProject(context: Plugin.Context): Project {
   };
 }
 
-function legacyAgent(agent: AgentInfo): Agent & { hidden: boolean; variant?: string } {
+/** What the bridge knows of plugin setup when a discovery request arrives. */
+export type DiscoverySetup = {
+  /** Whether setup has finished, so the inventory is complete. */
+  readonly started: boolean;
+  /** The request options of OmO's agent definitions, by agent name. */
+  readonly agentTuning: AgentTuning;
+};
+
+const beforeSetup: DiscoverySetup = { started: false, agentTuning: new Map() };
+
+function legacyAgent(
+  agent: AgentInfo,
+  tuning: AgentTuning,
+): Agent & { hidden: boolean; variant?: string } {
   const effect = (name: string) =>
     agent.permissions.findLast((rule) => rule.action === name && rule.resource === "*")?.effect ??
     PermissionEffect.Ask;
+  // OpenCode v1 listed an agent's temperature and top_p apart and its other settings as options.
+  const { temperature, topP, ...options } = tuning.get(agent.id) ?? {};
   return {
     name: agent.id,
     mode: agent.mode,
@@ -54,7 +70,9 @@ function legacyAgent(agent: AgentInfo): Agent & { hidden: boolean; variant?: str
         .filter((rule) => rule.resource === "*")
         .map((rule) => [rule.action, rule.effect !== PermissionEffect.Deny]),
     ),
-    options: { ...agent.request.settings, ...agent.request.body },
+    options: { ...agent.request.settings, ...agent.request.body, ...options },
+    ...(typeof temperature === "number" ? { temperature } : {}),
+    ...(typeof topP === "number" ? { topP } : {}),
     ...(agent.description === undefined ? {} : { description: agent.description }),
     ...(agent.system === undefined ? {} : { prompt: agent.system }),
     ...(agent.steps === undefined ? {} : { maxSteps: agent.steps }),
@@ -111,7 +129,7 @@ function providerModel(model: ModelInfo) {
 export async function discoveryRoute(
   context: Plugin.Context,
   request: Request,
-  started = false,
+  setup: DiscoverySetup = beforeSetup,
 ): Promise<Response> {
   const url = new URL(request.url);
   const location = {
@@ -123,7 +141,11 @@ export async function discoveryRoute(
     case LegacyPath.CurrentProject:
       return Response.json(currentProject(context));
     case LegacyPath.Agent:
-      return Response.json((await context.agent.list({ location }, options)).data.map(legacyAgent));
+      return Response.json(
+        (await context.agent.list({ location }, options)).data.map((agent) =>
+          legacyAgent(agent, setup.agentTuning),
+        ),
+      );
     case LegacyPath.Skill:
       return Response.json((await context.skill.list({ location }, options)).data.map(legacySkill));
     case LegacyPath.Config: {
@@ -147,7 +169,7 @@ export async function discoveryRoute(
       };
       // Setup's config hook must not consume a partial inventory. The public list is local
       // to this plugin context even when a legacy caller requests a different directory.
-      if (!started || location.directory !== context.location.directory)
+      if (!setup.started || location.directory !== context.location.directory)
         return Response.json(config);
       const skills = (await context.skill.list({ location }, options)).data;
       const candidates = new Set(

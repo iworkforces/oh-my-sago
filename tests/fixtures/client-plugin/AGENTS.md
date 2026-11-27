@@ -26,7 +26,7 @@ covers shared CLI startup and cleanup.
   tool turn. Checks provider requests without reporting metadata. Its agent tuning probe reports
   the provider-side settings of an agent's turns, with and without a variant, under prompt
   overrides, and for an admitted fallback-shaped prompt body. It also reports the agent a session
-  without one shows `chat.message`.
+  without one shows `chat.message`, and how a started bridge lists the tuned agent.
 
 ## Probe support
 

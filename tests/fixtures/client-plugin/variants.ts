@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import type { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 import { applySwitch } from "../../../src/session/model.js";
-import type { ClientBridge } from "../../../src/client/index.js";
+import { type ClientBridge, createClientBridge } from "../../../src/client/index.js";
+import type { AgentTuning } from "../../../src/domains/agents.js";
 import {
   ContentKind,
   PartKind,
@@ -11,6 +12,7 @@ import {
   ToolStateStatus,
 } from "../../../src/enums.js";
 import { type Script, testModel, variantHeader } from "../scripted-provider.js";
+import { EventLog } from "./events.js";
 import { ClientAgent, type ClientModel } from "./model.js";
 
 type CallOptions = Parameters<Script>[0];
@@ -35,11 +37,13 @@ export function observeTunedHook(sessionID: string, seen: Readonly<Record<string
 /**
  * Runs OmO agents that have their own model and tuning in sessions without a model, natively and
  * then through a body shaped like OmO's runtime fallback retry, and reports what the legacy hooks
- * and the provider saw of each request, and what a session without an agent shows OmO.
+ * and the provider saw of each request, what a session without an agent shows OmO, and how a
+ * started bridge lists the tuned agent.
  */
 export async function verifyAgentTuning(
   context: Plugin.Context,
   bridge: ClientBridge,
+  tuning: AgentTuning,
 ): Promise<z.output<typeof fixtureJson>> {
   const location = { directory: context.location.directory };
   const turn = async (agent: string | undefined, send: (sessionID: string) => Promise<void>) => {
@@ -109,6 +113,18 @@ export async function verifyAgentTuning(
   };
   // Without a session agent, OmO's chat.message names the default agent the turn runs as.
   const defaultAgent = (await turn(undefined, native("agent tuning as the default agent"))).hooks;
+  // A started bridge lists an agent's temperature and top_p apart and its other tuning as options.
+  const listing = createClientBridge(context, { emit: () => Promise.resolve() });
+  let listed: unknown;
+  try {
+    await listing.start(new EventLog().sink, { notices: false, agentTuning: tuning });
+    const agents = await listing.input.client.app.agents();
+    const agent = agents.data?.find(({ name }) => name === ClientAgent.Tuned);
+    assert.ok(agent, JSON.stringify(agents.error ?? agents.data));
+    listed = { temperature: agent.temperature, topP: agent.topP, options: agent.options };
+  } finally {
+    await listing.close();
+  }
   // Other keys OmO doesn't send are still refused.
   const { id: refused } = await context.session.create({ location, agent: ClientAgent.Tuned });
   const unexpected = { parts: [], fallbackModel: testModel.id };
@@ -117,7 +133,7 @@ export async function verifyAgentTuning(
     body: unexpected,
   });
   assert.equal(unknown.response.status, 400, JSON.stringify(unknown.error));
-  return fixtureJson.parse(JSON.parse(JSON.stringify({ ...reported, defaultAgent })));
+  return fixtureJson.parse(JSON.parse(JSON.stringify({ ...reported, defaultAgent, listed })));
 }
 
 export async function verifyChatParams(
