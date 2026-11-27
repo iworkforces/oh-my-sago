@@ -8,6 +8,7 @@ import {
   NativeAgentName,
   OmoAgentName,
   PartKind,
+  PermissionEffect,
   RecordType,
   SessionOutcome,
   ToolStateStatus,
@@ -44,7 +45,10 @@ await writeConfig();
 const sources = ["./provider-plugin/", "./omsago-plugin/"].map((path) =>
   fileURLToPath(new URL(path, import.meta.url)),
 );
-await using host = await cliHost(directory, sources);
+// OmO denies `task` globally and allows it for its own primary agents, so native Build opts in.
+await using host = await cliHost(directory, sources, {
+  agent: { [NativeAgentName.Build]: { permission: { task: PermissionEffect.Allow } } },
+});
 const stateFiles = async () =>
   (
     await Array.fromAsync(
