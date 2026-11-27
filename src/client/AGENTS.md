@@ -13,6 +13,13 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   `stop()` ends event delivery but leaves requests routable. After `close()`, old clients
   forward later requests to an open bridge for that directory or fail with 503 after the
   handoff window. The loopback lease can outlive the closed bridge during that window.
+- OmO keeps every legacy client it was given, so build the transport and anything else in
+  `input` outside `createClientBridge`'s scope; after `close()` the transport reaches only the
+  hand-off route. `stop()` and `close()` run every teardown step and rethrow the first failure.
+  Clear session state only in `close()`.
+- `close()` parks the adopted children from `IdleHolds.handOff()` as plain data under the
+  versioned hand-off key for `successorMs`; the next bridge in the same directory claims them in
+  `start()` and restores only children it finds under the same parent.
 
 ## Requests and session status
 
@@ -39,6 +46,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 - A failed or slow seed doesn't fail startup. It retries from the queue, and until one succeeds a
   resync runs as a silent seed. One session's failed read or lookup retries that session alone,
   and a failed todo checkpoint removal is only logged; neither ends the resync or delivery.
+- A subagent watch never waits past `watchMs` and never rejects for a stop or an abort: it answers
+  the unchanged or current snapshot. Until a seed succeeds it answers like `subagents`, and the
+  seed's success changes the cursor of every watch held for it.
 - The host never stores text, reasoning or tool-progress fragments, so a batch of only fragments
   reads nothing. Relay text and reasoning as `message.part.delta` only to the part the latest
   snapshot shows open under the fragment's own ordinal, and progress as the running tool part

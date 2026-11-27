@@ -65,9 +65,9 @@ in an independent temporary directory with `--ignore-scripts`, temporary HOME an
 Only the host prefix is forwarded into the isolated scenario environment. The runner checks a
 missing child install cannot fall back to an ancestor and reports each validated child executable.
 
-The packed server/API/TUI and mention fixtures run on every candidate. Only 2.4.1 is qualified
-for private normalized-image identity; other hosts must preserve legacy ID/MIME only when the
-stored bytes match. The cancellation probe checks caller abandonment before and during native
+The packed server/API/TUI and mention fixtures run on every candidate. Only 2.4.1 and 2.4.2 are
+qualified for private normalized-image identity; other hosts must preserve legacy ID/MIME only
+when the stored bytes match. The cancellation probe checks caller abandonment before and during native
 work. It checks that aborting during a prerequisite prevents the following permission write or
 prompt, without rolling back a permission write that already completed. It verifies the known
 ignored native signals on 2.4.1 and requires other candidates to interrupt the native calls
