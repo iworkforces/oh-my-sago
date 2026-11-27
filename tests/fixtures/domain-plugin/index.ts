@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Hooks } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
 import type { Config } from "@opencode-ai/sdk";
-import { Mcp, Model, Plugin } from "@opencode/plugin";
+import { Mcp, Model, Plugin, Provider } from "@opencode/plugin";
 import { z } from "zod";
 import { registerDomains } from "../../../src/domains/index.js";
 import {
@@ -12,14 +12,21 @@ import {
   LegacyTool,
   MessageRole,
   McpServerType,
+  NativeAction,
   NativeTool,
   PartKind,
   PermissionEffect,
   ReasoningEffort,
   TodoStatus,
 } from "../../../src/enums.js";
-import { DomainFixtureAgent } from "../identities.js";
-import { answer, scriptedProvider, type Script, variantHeader } from "../scripted-provider.js";
+import { DomainFixtureAgent, DomainFixturePatch } from "../identities.js";
+import {
+  answer,
+  scriptedProvider,
+  type Script,
+  testModel,
+  variantHeader,
+} from "../scripted-provider.js";
 
 const seededAgents = DomainFixtureAgent.Seeded;
 const configuredServer = "bridge-configured";
@@ -131,6 +138,7 @@ const hooks: Hooks = {
   },
   async "permission.ask"(input, output) {
     askedTypes.add(input.type);
+    if (input.type === "task") output.status = PermissionEffect.Deny;
     if (input.type !== "bridge_probe") return;
     const [mode = ""] = [input.pattern ?? []].flat();
     probed.add(mode);
@@ -223,6 +231,36 @@ const script: Script = async (request) => {
       ],
       finishReason: { unified: "tool-calls", raw: "tool_calls" },
     };
+  if (asked(request, "Run the patch tool."))
+    return {
+      ...answer(""),
+      content: [
+        {
+          type: ContentKind.ToolCall,
+          toolCallId: "patch-1",
+          toolName: NativeTool.Patch,
+          input: JSON.stringify({ patchText: DomainFixturePatch.text }),
+        },
+      ],
+      finishReason: { unified: "tool-calls", raw: "tool_calls" },
+    };
+  if (asked(request, "Run the subagent tool."))
+    return {
+      ...answer(""),
+      content: [
+        {
+          type: ContentKind.ToolCall,
+          toolCallId: "subagent-1",
+          toolName: NativeAction.Subagent,
+          input: JSON.stringify({
+            agent: seededAgents.Control,
+            description: "fixture delegation",
+            prompt: "Reply done.",
+          }),
+        },
+      ],
+      finishReason: { unified: "tool-calls", raw: "tool_calls" },
+    };
   if (asked(request, "Report the asked permission types."))
     return answer(`ASKED ${JSON.stringify([...askedTypes])}`);
   if (asked(request, "List the tools."))
@@ -280,6 +318,21 @@ export default Plugin.define({
     await using scope = new AsyncDisposableStack();
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
+    // OpenCode offers `patch` instead of `edit` and `write` only to a GPT model.
+    scope.defer(
+      (
+        await context.provider.transform((editor) => {
+          const providerID = Provider.ID.make(testModel.providerID);
+          editor.models.set(providerID, [
+            ...(editor.get(providerID)?.models.values() ?? []),
+            {
+              ...Model.Info.default(providerID, Model.ID.make("gpt-scripted")),
+              package: "aisdk:omsago-test",
+            },
+          ]);
+        })
+      ).dispose,
+    );
     scope.defer(
       (
         await context.agent.transform((editor) => {
@@ -332,6 +385,10 @@ export default Plugin.define({
             task: PermissionEffect.Deny,
             experimental_video_generate: { "clips/*": PermissionEffect.Ask },
           },
+        },
+        [DomainFixtureAgent.NativeTools]: {
+          model: "omsago-test/gpt-scripted",
+          permission: { edit: PermissionEffect.Allow, task: PermissionEffect.Ask },
         },
         [seededAgents.Control]: { variant: ReasoningEffort.High },
         [DomainFixtureAgent.ExplicitVariant]: {
@@ -387,7 +444,12 @@ export default Plugin.define({
         if (metadata["seen"] === true) observed({ kind: "metadata", sessionID });
       },
       toolCall(sessionID, called, args) {
-        if (called === "bridge_echo" || called === "bridge_probe" || called === LegacyTool.Bash)
+        if (
+          called === "bridge_echo" ||
+          called === "bridge_probe" ||
+          called === LegacyTool.Bash ||
+          called === LegacyTool.ApplyPatch
+        )
           observed({ kind: "call", sessionID, args });
       },
       toolResult(sessionID, called, output) {

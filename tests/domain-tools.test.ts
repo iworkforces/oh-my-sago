@@ -206,10 +206,33 @@ test.each([
   expect(nativeAction(legacy)).toBe(native);
 });
 
-test("only the shell tool is renamed between native and legacy names", () => {
+test("tool definitions reach OmO under the names the model is offered", async () => {
+  const toolIDs: string[] = [];
+  const native = (id: string) => ({
+    id,
+    description: `Native ${id}.`,
+    input: { type: "object", properties: {} },
+  });
+  const host = {
+    location: { directory: process.cwd(), project: { directory: process.cwd() } },
+    tool: { list: async () => ["shell", "patch", "read"].map(native) },
+  };
+  const hooks: Hooks = {
+    tool: { report: tool({ description: "Report.", args: {}, execute: async () => "done" }) },
+    "tool.definition": async ({ toolID }) => {
+      toolIDs.push(toolID);
+    },
+  };
+  await Reflect.apply(prepareTools, undefined, [host, hooks, quietObserver()]);
+  expect(toolIDs).toEqual(["shell", "patch", "read", "report"]);
+});
+
+test("only the shell and patch tools are renamed between native and legacy names", () => {
   expect(legacyName("shell")).toBe("bash");
   expect(nativeName("bash")).toBe("shell");
-  for (const name of ["read", "write", "edit", "glob", "grep", "subagent", "task", "patch"]) {
+  expect(legacyName("patch")).toBe("apply_patch");
+  expect(nativeName("apply_patch")).toBe("patch");
+  for (const name of ["read", "write", "edit", "glob", "grep", "subagent", "task"]) {
     expect(legacyName(name)).toBe(name);
     expect(nativeName(name)).toBe(name);
   }
@@ -227,7 +250,7 @@ test.each(["read", "write", "edit"])(
   },
 );
 
-test.each(["shell", "bash", "task", "subagent", "patch"])(
+test.each(["shell", "bash", "task", "subagent", "patch", "apply_patch"])(
   "the %s tool arguments pass through unchanged",
   (name) => {
     const input = { command: "ls", path: "/a", filePath: "/b" };
@@ -235,6 +258,8 @@ test.each(["shell", "bash", "task", "subagent", "patch"])(
     expect(nativeArguments(name, input)).toBe(input);
   },
 );
+
+const addPatch = (file: string) => `*** Begin Patch\n*** Add File: ${file}\n+one\n*** End Patch`;
 
 const dispatched = [
   {
@@ -244,6 +269,14 @@ const dispatched = [
     args: { command: "sleep 1", workdir: "/fixture", timeout: 5000 },
     edit: { command: "echo edited" },
     expected: { command: "echo edited", workdir: "/fixture", timeout: 5000 },
+  },
+  {
+    name: "patch",
+    legacy: "apply_patch",
+    input: { patchText: addPatch("a.txt") },
+    args: { patchText: addPatch("a.txt") },
+    edit: { patchText: addPatch("b.txt") },
+    expected: { patchText: addPatch("b.txt") },
   },
   {
     name: "read",

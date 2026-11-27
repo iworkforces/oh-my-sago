@@ -12,7 +12,7 @@ import {
   ToolStateStatus,
 } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
-import { DomainFixtureAgent } from "./identities.js";
+import { DomainFixtureAgent, DomainFixturePatch } from "./identities.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 await using host = await cliHost(directory, undefined, { experimental: { todo: true } });
@@ -43,6 +43,7 @@ const records = z.object({
                 status: z.string(),
                 content: z.json().optional(),
                 metadata: z.record(z.string(), z.json()).optional(),
+                error: z.object({ message: z.string() }).optional(),
               })
               .optional(),
           }),
@@ -149,6 +150,14 @@ async function session(effect: PermissionEffect, action = "bridge_echo") {
       model: { providerID: "omsago-test", id: "scripted" },
       agent: DomainFixtureAgent.Main,
       permissions: [{ action, resource: "*", effect }],
+    }),
+  ).data;
+}
+async function nativeToolsSession() {
+  return sessionInfo.parse(
+    await host.request("/api/session", {
+      location: { directory },
+      agent: DomainFixtureAgent.NativeTools,
     }),
   ).data;
 }
@@ -322,6 +331,45 @@ assert.deepEqual(
     },
   ],
 );
+// A native patch call reaches legacy hooks as `apply_patch` with its patchText, and adds the file.
+const patching = await nativeToolsSession();
+await host.request(`/api/session/${patching.id}/prompt`, { text: "Run the patch tool." });
+await host.request(`/api/session/${patching.id}/command`, { name: "fixture-wait", text: "" });
+const patched = records
+  .parse(await host.request(`/api/session/${patching.id}/context`))
+  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+  .find((part) => part.type === PartKind.Tool);
+assert.equal(patched?.state?.status, ToolStateStatus.Completed, JSON.stringify(patched));
+assert.equal(
+  await Bun.file(join(directory, DomainFixturePatch.file)).text(),
+  "patched natively\n",
+  JSON.stringify(patched),
+);
+assert.deepEqual(
+  (await observed()).filter((entry) => entry.sessionID === patching.id),
+  [{ kind: "call", sessionID: patching.id, args: { patchText: DomainFixturePatch.text } }],
+);
+
+// A native subagent ask reaches the legacy permission.ask hook as `task`; its denial starts no child.
+const delegating = await nativeToolsSession();
+await host.request(`/api/session/${delegating.id}/prompt`, { text: "Run the subagent tool." });
+await host.request(`/api/session/${delegating.id}/command`, { name: "fixture-wait", text: "" });
+const delegated = records
+  .parse(await host.request(`/api/session/${delegating.id}/context`))
+  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+  .find((part) => part.type === PartKind.Tool);
+assert.equal(delegated?.state?.status, ToolStateStatus.Error, JSON.stringify(delegated));
+assert.equal(
+  delegated.state.error?.message,
+  `Permission denied: ${NativeAction.Subagent}`,
+  JSON.stringify(delegated),
+);
+const children = z
+  .object({ data: z.array(z.object({ id: z.string(), parentID: z.string().optional() })) })
+  .parse(await host.request("/api/session"))
+  .data.filter(({ parentID }) => parentID === delegating.id);
+assert.deepEqual(children, []);
+
 const reporting = await session(PermissionEffect.Allow);
 await host.request(`/api/session/${reporting.id}/prompt`, {
   text: "Report the asked permission types.",
@@ -335,6 +383,9 @@ assert.ok(askedText?.startsWith("ASKED ") === true, String(askedText));
 const askedTypes = z.array(z.string()).parse(JSON.parse(askedText.slice(6)));
 assert.ok(askedTypes.includes("bash"), askedText);
 assert.equal(askedTypes.includes(NativeAction.Shell), false, askedText);
+assert.ok(askedTypes.includes("task"), askedText);
+assert.equal(askedTypes.includes(NativeAction.Subagent), false, askedText);
+assert.ok(askedTypes.includes(NativeAction.Edit), askedText);
 
 const subscription = new AbortController();
 const opencode = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });
@@ -484,6 +535,8 @@ console.log(
     isolatedMcp: "passed",
     isolatedTools: "passed",
     nativeToolNames: "passed",
+    nativePatch: "passed",
+    nativeSubagentPermission: "passed",
     cleanup: "passed",
     runtime: host.runtime,
   }),

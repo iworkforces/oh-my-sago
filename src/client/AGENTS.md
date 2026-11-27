@@ -67,7 +67,8 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   A native model switch recorded after the latest user record supersedes only that record's
   variant override. Keep its other overrides for the same turn.
 - Use the same projection in [messages.ts](./messages.ts) for reads, sync replies, and event
-  diffs. Keep message and part IDs stable across snapshots.
+  diffs. Keep message and part IDs stable across snapshots. Name a tool part and its arguments
+  through `legacyName` and `legacyArguments`, since OmO matches history against legacy names.
 
 See [client.test.ts](../../tests/client.test.ts) for compatibility coverage of route contracts,
 reload handoff, location scoping, and event recovery.

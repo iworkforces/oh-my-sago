@@ -17,6 +17,7 @@ import {
 } from "../enums.js";
 import { assertNever } from "./errors.js";
 import { legacyToolState } from "./tool-parts.js";
+import { legacyName } from "../domains/value.js";
 import { legacyFileSource, legacyMention } from "../prompt-mentions.js";
 import { restoreMarkers } from "../session/markers.js";
 import { promptTextMetadata, readPromptText } from "../prompt-text.js";
@@ -231,7 +232,7 @@ export function assistantEntry(session: SessionInfo, entry: ProjectedAssistant):
               id: `${record.id}:tool:${content.id}`,
               type: PartKind.Tool,
               callID: content.id,
-              tool: content.name,
+              tool: legacyName(content.name),
               state,
             };
           }

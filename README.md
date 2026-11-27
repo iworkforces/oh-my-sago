@@ -78,10 +78,14 @@ did not select a named reasoning variant. No tmux configuration is needed.
 - Native domain registrations translate tool schemas, tool input/output hooks,
   permission checks, shell environment hooks, and legacy configuration changes.
   Tool execution still uses the original OmO validators. Legacy hooks and rules
-  see the native shell as `bash`, and OmO's own tools are hidden by the rules
-  for their legacy action, so OmO's global `task` denial hides its `task` tool
-  from every agent it does not allow, such as native Build. Edits from a legacy
-  TodoWrite after-hook reach the model without replacing the native todo list.
+  see the native shell as `bash` and the native `patch` as `apply_patch`, and
+  OmO's own tools are hidden by the rules for their legacy action, so OmO's
+  global `task` denial hides its `task` tool from every agent it does not
+  allow, such as native Build. The messages OmO reads use those legacy tool
+  names too. Tool definitions are the exception: OmO writes them into the
+  system prompt as the tools to call, so it gets the names the model is
+  offered. Edits from a legacy TodoWrite after-hook reach the model without
+  replacing the native todo list.
   [OpenCode](https://github.com/anomalyco/opencode) publishes the list when the tool completes, so a slow configured
   post-tool hook also delays the sidebar update.
 - Session hooks adapt prompts, message and system transformations, generation
@@ -268,10 +272,11 @@ settings natively:
 
 File edits use OpenCode's native `edit` tool and its configured formatter.
 If you enable OmO's `hashline_edit`, omsago warns and keeps the native editor:
-OpenCode 2.4.1 cannot supply the authorized file target that the replacement
-would need. Use the native `path`, `oldString`, and `newString` arguments;
-hashline operations are not supported. Formatter commands, environment values,
-and `file_edited` hooks are not copied into the legacy client.
+OpenCode 2.4.1 and 2.4.2 give a plugin tool no authorized file target, which
+the replacement would need. Use the native `path`, `oldString`, and
+`newString` arguments; hashline operations are not supported. Formatter
+commands, environment values, and `file_edited` hooks are not copied into the
+legacy client.
 
 OmO's toasts carry no session, so omsago names the session whose OmO hook
 requested one, and the TUI shows a toast that names a session only while that

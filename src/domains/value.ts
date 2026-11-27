@@ -71,6 +71,7 @@ export function inputSchema(value: Info["input"]): JsonRecord {
 
 // Only the names that differ: native read, write, and edit already use the legacy names.
 const nativeNames: Readonly<Record<string, string>> = {
+  [NativeTool.Patch]: LegacyTool.ApplyPatch,
   [NativeTool.Shell]: LegacyTool.Bash,
 };
 

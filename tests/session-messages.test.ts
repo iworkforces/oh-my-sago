@@ -220,6 +220,21 @@ const shellResult = (id: string, value: string): ToolResultPart => ({
   name: NativeTool.Shell,
   result: { type: ToolResultKind.Text, value },
 });
+const patchInput = (file: string) => ({
+  patchText: `*** Begin Patch\n*** Add File: ${file}\n+one\n*** End Patch`,
+});
+const patchCall = (id: string, file: string): ToolCallPart => ({
+  type: ContentKind.ToolCall,
+  id,
+  name: NativeTool.Patch,
+  input: patchInput(file),
+});
+const patchResult = (id: string): ToolResultPart => ({
+  type: ContentKind.ToolResult,
+  id,
+  name: NativeTool.Patch,
+  result: { type: ToolResultKind.Text, value: "Success. Updated the following files:" },
+});
 
 test.each([
   { type: ToolResultKind.Json, value: { matched: 2 } },
@@ -290,6 +305,29 @@ test("a native shell call is shown to legacy hooks as bash and restored as shell
   });
   expect(projected).toEqual([LegacyTool.Bash, LegacyTool.Bash]);
   expect(event.messages[0]?.content[0]).toEqual(shellCall("call-1", "pwd"));
+  expect(event.messages[1]?.content[0]).toBe(result);
+});
+
+test("a native patch call is shown to legacy hooks as apply_patch with its input and restored as patch", async () => {
+  const result = patchResult("call-1");
+  const event = request([
+    assistantMessage({ content: [patchCall("call-1", "a.txt")] }),
+    toolMessage({ content: [result] }),
+  ]);
+  const projected: { readonly tool: string; readonly input: unknown }[] = [];
+  await transformMessages(event, {
+    async "experimental.chat.messages.transform"(_input, output) {
+      for (const record of output.messages)
+        for (const part of record.parts)
+          if (part.type === PartKind.Tool)
+            projected.push({ tool: part.tool, input: structuredClone(part.state.input) });
+      const part = output.messages[0]?.parts[0];
+      if (part?.type === PartKind.Tool) part.state.input = patchInput("b.txt");
+    },
+  });
+  expect(projected.map(({ tool }) => tool)).toEqual([LegacyTool.ApplyPatch, LegacyTool.ApplyPatch]);
+  expect(projected[0]?.input).toEqual(patchInput("a.txt"));
+  expect(event.messages[0]?.content[0]).toEqual(patchCall("call-1", "b.txt"));
   expect(event.messages[1]?.content[0]).toBe(result);
 });
 

@@ -249,10 +249,9 @@ export async function prepareTools(
       const parameters = inputSchema(definition.input);
       schema = JSON.stringify(parameters);
       output = { description: definition.description, parameters };
-      await hooks[LegacyHook.ToolDefinition]?.(
-        { toolID: legacyName(id ?? definition.name) },
-        output,
-      );
+      // OmO turns each definition into prompt text that tells the model which tool to call, for
+      // every model, so it gets the name the model is offered, never the legacy alias.
+      await hooks[LegacyHook.ToolDefinition]?.({ toolID: id ?? definition.name }, output);
     } catch (error) {
       console.warn("omsago: Leaving tool as registered after a failed definition", {
         tool: id ?? definition.name,

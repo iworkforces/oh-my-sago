@@ -502,6 +502,7 @@ export const NativeTool = {
   Read: "read",
   Write: "write",
   Edit: "edit",
+  Patch: "patch",
   Shell: "shell",
   TodoWrite: "todowrite",
 } as const;
@@ -511,6 +512,7 @@ export const LegacyTool = {
   Read: "read",
   Write: "write",
   Edit: "edit",
+  ApplyPatch: "apply_patch",
   Glob: "glob",
   Grep: "grep",
   List: "list",

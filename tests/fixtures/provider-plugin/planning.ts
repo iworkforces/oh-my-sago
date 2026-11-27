@@ -47,6 +47,7 @@ const blockedTools = new Set<string>([
   LegacyTool.Write,
   LegacyTool.Edit,
   LegacyTool.Bash,
+  NativeTool.Patch,
   NativeTool.Shell,
   "apply_patch",
   "plan_enter",
