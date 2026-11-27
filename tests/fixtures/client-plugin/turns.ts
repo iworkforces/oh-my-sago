@@ -72,7 +72,8 @@ type Scenario =
   | "noticeWait"
   | "noticePace"
   | "queuedTask"
-  | "retiredLink";
+  | "retiredLink"
+  | "reloadedChild";
 
 /**
  * Relays a subscription, slipping in a `session.compaction.ended` that no compaction of ours
@@ -1014,6 +1015,63 @@ export async function verifyTurns(
   await log.until(idleOf(sibling.parent), "the parent's turn on its child's notice", siblingTurn);
   assert.equal((await reports(sibling)).length, 1);
 
+  // A child the closed instance adopted before a reload goes to the bridge that starts next in its
+  // directory. The closed instance's tool call links the child's task there, and the child's held
+  // idle then reports to its parent through that bridge.
+  const reloading = createClientBridge(context, { emit: () => Promise.resolve() });
+  const reloadingParent = await reloading.input.client.session.create({
+    body: { title: "client reloaded parent" },
+  });
+  assert.ok(reloadingParent.data, JSON.stringify(reloadingParent.error));
+  const reloadingChild = await reloading.input.client.session.create({
+    body: {
+      parentID: reloadingParent.data.id,
+      title: "[quick] reloaded task (@explore subagent)",
+    },
+  });
+  assert.ok(reloadingChild.data, JSON.stringify(reloadingChild.error));
+  const reloaded = { parent: reloadingParent.data.id, child: reloadingChild.data.id };
+  await reloading.close();
+  const taking = createClientBridge(
+    context,
+    { emit: () => Promise.resolve() },
+    { successorMs: 0, idleHold: { claimMs: 60_000, notifyMs: 60_000 } },
+  );
+  try {
+    const takingLog = new EventLog();
+    await taking.start(takingLog.sink);
+    reloading.observer.toolMetadata(reloaded.parent, {
+      sessionId: reloaded.child,
+      backgroundTaskId: "bg_reloaded",
+    });
+    const reloadTurn = takingLog.mark();
+    await taking.input.client.session.promptAsync({
+      path: { id: reloaded.child },
+      body: { parts: text("CLIENT_IDLE_HOLD") },
+    });
+    await takingLog.until(idleOf(reloaded.child), "a reloaded child's held idle", reloadTurn);
+    assert.ok(
+      isBusy(await context.session.get({ sessionID: reloaded.child })),
+      "held after reload",
+    );
+    assert.equal(
+      (await taking.input.client.session.abort({ path: { id: reloaded.child } })).data,
+      false,
+    );
+    await taking.input.client.session.promptAsync({
+      path: { id: reloaded.parent },
+      body: { noReply: true, parts: text(progress("reloaded task", "bg_reloaded")) },
+    });
+    await takingLog.until(
+      idleOf(reloaded.parent),
+      "the parent's turn on a reloaded child's notice",
+      reloadTurn,
+    );
+    assert.equal((await reports(reloaded)).length, 1);
+  } finally {
+    await taking.close();
+  }
+
   // A task OmO launched without starting it runs in the child OmO later titles and prompts for it.
   const launcher = await create();
   bridge.observer.toolMetadata(launcher.id, {
@@ -1625,5 +1683,6 @@ export async function verifyTurns(
     noticePace: "passed",
     queuedTask: "passed",
     retiredLink: "passed",
+    reloadedChild: "passed",
   } as const;
 }

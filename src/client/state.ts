@@ -79,6 +79,15 @@ export class ClientSessionState {
     this.#notices.delete(sessionID);
   }
 
+  /**
+   * Forgets every session, for a closed bridge. A stopped one still routes prompts, whose notices
+   * this keeps until the bridge closes.
+   */
+  clear(): void {
+    this.#resolved.clear();
+    this.#notices.clear();
+  }
+
   /** Records the id of the prompt that brought these notices to the session, forgetting old ones. */
   noticed(sessionID: string, notices: readonly string[], id: string): void {
     const at = Date.now();

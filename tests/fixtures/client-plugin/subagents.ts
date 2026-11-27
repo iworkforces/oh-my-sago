@@ -8,9 +8,16 @@ import type {
   SessionIdleBackground,
 } from "@opencode/plugin/promise/session";
 import { Session } from "@opencode/schema/session";
+import { clientEvents } from "../../../src/client/events.js";
 import { createClientBridge } from "../../../src/client/index.js";
-import { isBusy } from "../../../src/client/sessions.js";
+import {
+  BackgroundWaits,
+  IdleHolds,
+  isBusy,
+  SessionRetries,
+} from "../../../src/client/sessions.js";
 import { raceAbort } from "../../../src/client/signal.js";
+import { ClientSessionState } from "../../../src/client/state.js";
 import {
   ContentKind,
   ErrorName,
@@ -23,7 +30,7 @@ import {
   SessionStatusKind,
 } from "../../../src/enums.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
-import { subagentsRpc, type Subagent } from "../../../src/subagents.js";
+import { subagentsRpc, type Subagent, type SubagentWatchSnapshot } from "../../../src/subagents.js";
 import { testModel } from "../scripted-provider.js";
 import { EventLog, idleOf } from "./events.js";
 import { backgroundRelease, type ClientModel } from "./model.js";
@@ -88,17 +95,27 @@ export async function verifySubagents(
   );
   cleanup.defer(bridge.close);
   const awaitingChange = Promise.withResolvers<void>();
-  const callerAborted = Promise.withResolvers<void>();
+  const callerAborted = Promise.withResolvers<
+    { readonly snapshot: SubagentWatchSnapshot } | { readonly error: unknown }
+  >();
   let waits = 0;
+  // Each resolves when the handler next holds a watch for a change.
+  const heldWatches: PromiseWithResolvers<void>[] = [];
   const registration = await context.rpc.register(subagentsRpc, {
     list: async ({ sessionID }) => bridge.subagents(sessionID),
     async watch(input, { signal }) {
       const response = bridge.watchSubagents(input, signal);
-      if (input.cursor !== undefined && ++waits === 2) awaitingChange.resolve();
+      if (input.cursor !== undefined) {
+        if (++waits === 2) awaitingChange.resolve();
+        for (const held of heldWatches.splice(0)) held.resolve();
+      }
       try {
-        return await response;
-      } finally {
-        if (signal.aborted) callerAborted.resolve();
+        const snapshot = await response;
+        if (signal.aborted) callerAborted.resolve({ snapshot });
+        return snapshot;
+      } catch (error) {
+        if (signal.aborted) callerAborted.resolve({ error });
+        throw error;
       }
     },
   });
@@ -167,6 +184,8 @@ export async function verifySubagents(
   await caughtUp(second);
   const before = await watch(second);
   assert.deepEqual(before.rows, []);
+  const isUnchanged = (snapshot: SubagentWatchSnapshot): boolean =>
+    snapshot.cursor === before.cursor && snapshot.rows.length === 0;
   const caller = new AbortController();
   cleanup.defer(() => {
     caller.abort();
@@ -214,7 +233,11 @@ export async function verifySubagents(
       caller.abort();
       const result = await canceled;
       assert.ok("error" in result, "unrelated turns must not answer a matching cursor");
-      await raceAbort(AbortSignal.timeout(20_000), callerAborted.promise);
+      const aborted = await raceAbort(AbortSignal.timeout(20_000), callerAborted.promise);
+      assert.ok(
+        "snapshot" in aborted && isUnchanged(aborted.snapshot),
+        "an abort resolves the handler with the unchanged snapshot, not an error",
+      );
     } else if (id === grandchild) {
       const current = await changed;
       assert.notEqual(current.cursor, before.cursor);
@@ -277,23 +300,30 @@ export async function verifySubagents(
   };
   const seeded = createClientBridge(seeding, { emit: () => Promise.resolve() });
   try {
-    const replacement = seeded.watchSubagents(
-      { sessionID: quiet, cursor: empty.cursor },
-      AbortSignal.timeout(20_000),
-    );
-    const firstSeededRead = seeded.watchSubagents(
+    // Before its seed lands a bridge answers like a list, and holds that answer's cursor for the seed.
+    const unseeded = await seeded.watchSubagents(
       { sessionID: parent },
       AbortSignal.timeout(20_000),
     );
+    assert.deepEqual(unseeded.rows, [], "a watch before the seed answers like a list");
+    const firstSeededRead = seeded.watchSubagents(
+      { sessionID: parent, cursor: unseeded.cursor },
+      AbortSignal.timeout(20_000),
+    );
     await seeded.start(new EventLog().sink);
-    const seededEmpty = await replacement;
+    const seededEmpty = await seeded.watchSubagents(
+      { sessionID: quiet, cursor: empty.cursor },
+      AbortSignal.timeout(20_000),
+    );
     assert.notEqual(
       seededEmpty.cursor,
       empty.cursor,
       "identical rows on a replacement get a new cursor",
     );
     assert.deepEqual(seededEmpty.rows, []);
-    assert.deepEqual((await firstSeededRead).rows, direct);
+    const landed = await firstSeededRead;
+    assert.notEqual(landed.cursor, unseeded.cursor, "the seed changes the cursor it was held on");
+    assert.deepEqual(landed.rows, direct);
     assert.deepEqual(
       seeded.subagents(parent),
       direct,
@@ -305,6 +335,55 @@ export async function verifySubagents(
     assert.deepEqual(seeded.subagents(second), [], "seed skips a child deleted after listing");
   } finally {
     await seeded.close();
+  }
+
+  // A seed that never lands leaves a watch answering like a list, parks none past the bound, and
+  // changes the cursor a watch holds once it does.
+  const listing = Promise.withResolvers<void>();
+  cleanup.defer(() => {
+    listing.resolve();
+  });
+  const stalled = clientEvents(
+    {
+      ...context,
+      session: {
+        ...context.session,
+        async list(input, options) {
+          await listing.promise;
+          return await context.session.list(input, options);
+        },
+      },
+    },
+    new SessionRetries(),
+    new BackgroundWaits(),
+    new IdleHolds(),
+    new ClientSessionState(),
+    { startMs: 500, watchMs: 150 },
+  );
+  cleanup.defer(() => stalled.stop());
+  try {
+    await stalled.start(new EventLog().sink, false);
+    const guard = AbortSignal.timeout(20_000);
+    const early = await stalled.watchSubagents({ sessionID: parent }, guard);
+    assert.deepEqual(early.rows, [], "a stalled seed answers like a list");
+    assert.deepEqual(
+      await stalled.watchSubagents({ sessionID: parent, cursor: early.cursor }, guard),
+      early,
+      "a stalled seed answers the unchanged snapshot at the bound",
+    );
+    assert.equal(guard.aborted, false, "the bound ended the wait, not the caller");
+    listing.resolve();
+    let landed = early;
+    while (landed.cursor === early.cursor) {
+      landed = await stalled.watchSubagents({ sessionID: parent, cursor: landed.cursor }, guard);
+      assert.equal(guard.aborted, false, "the seed lands once its listing is released");
+    }
+    assert.deepEqual(
+      landed.rows.map(({ id }) => id),
+      descendants.map(({ id }) => id),
+    );
+  } finally {
+    await stalled.stop();
   }
 
   // No watcher is required when a title changes; retrying after a lost reply can reuse its cursor.
@@ -509,12 +588,12 @@ export async function verifySubagents(
   // A fresh bridge saw no idle, so it names no wait, even for the cursor of the bridge before it.
   const fresh = createClientBridge(context, { emit: () => Promise.resolve() });
   try {
-    const reread = fresh.watchSubagents(
+    await fresh.start(new EventLog().sink);
+    const reread = await fresh.watchSubagents(
       { sessionID: waitingParent, cursor: listedShells.cursor },
       AbortSignal.timeout(20_000),
     );
-    await fresh.start(new EventLog().sink);
-    assert.deepEqual((await reread).rows, []);
+    assert.deepEqual(reread.rows, [], "a fresh bridge names no wait");
     assert.deepEqual(fresh.subagents(waitingParent), []);
   } finally {
     await fresh.close();
@@ -662,15 +741,18 @@ export async function verifySubagents(
     parkedRows,
     "releasing a parked child is not new work",
   );
-  await Promise.all([
-    assert.rejects(
-      bridge.watchSubagents(
-        { sessionID: parkedParent, cursor: parkedRows.cursor },
-        new AbortController().signal,
-      ),
-      { name: ErrorName.Abort },
-    ),
-    bridge.stop(),
-  ]);
+  // Stopping the bridge answers the watches it holds with their snapshot, where the host's RPC
+  // reports a rejected handler to its caller as an internal failure.
+  const heldWatch = Promise.withResolvers<void>();
+  heldWatches.push(heldWatch);
+  const overRpc = watch(parkedParent, parkedRows.cursor);
+  const inProcess = bridge.watchSubagents(
+    { sessionID: parkedParent, cursor: parkedRows.cursor },
+    new AbortController().signal,
+  );
+  await raceAbort(AbortSignal.timeout(20_000), heldWatch.promise);
+  await bridge.stop();
+  assert.deepEqual(await inProcess, parkedRows);
+  assert.deepEqual(await overRpc, parkedRows);
   return "passed";
 }

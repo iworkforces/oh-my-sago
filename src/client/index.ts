@@ -5,7 +5,7 @@ import { createOpencodeClient } from "@opencode-ai/sdk";
 import { createOpencodeClient as createSkillClient } from "@opencode-ai/sdk/v2";
 import { z } from "zod";
 import type { LegacyObserver } from "../domains/tools.js";
-import { LegacyTool } from "../enums.js";
+import { ErrorName, LegacyTool } from "../enums.js";
 import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
 import { type ToastEmitter, toast, toastEvent } from "../toast.js";
 import { currentProject, discoveryRoute } from "./discovery.js";
@@ -18,6 +18,7 @@ import { body } from "./requests.js";
 import {
   BackgroundWaits,
   type IdleHoldBounds,
+  type IdleHoldHandOff,
   IdleHolds,
   SessionLookupUnavailable,
   SessionRetries,
@@ -50,12 +51,16 @@ export type ClientBridge = {
     signal: AbortSignal,
   ) => Promise<SubagentWatchSnapshot>;
   readonly start: (hooks: LegacyEventSink, omo?: OmoSetup) => Promise<void>;
-  /** Stops event delivery while the legacy client keeps answering requests. */
+  /**
+   * Stops event delivery while the legacy client keeps answering requests. Every part stops even
+   * when one fails, and the first failure is rethrown.
+   */
   readonly stop: () => Promise<void>;
   /**
-   * Stops event delivery and OmO's loopback listener; idempotent. Later legacy client requests go to
-   * an open bridge for the same directory, waiting for a reloaded one up to `successorMs`, and fail
-   * with 503 when none opens.
+   * Stops event delivery and OmO's loopback listener and forgets every session; idempotent. Later
+   * legacy client requests go to an open bridge for the same directory, waiting for a reloaded one
+   * up to `successorMs`, and fail with 503 when none opens. The children this bridge adopted go to
+   * the next bridge that starts in the directory within that window.
    */
   readonly close: () => Promise<void>;
 };
@@ -116,7 +121,15 @@ const routesKey = Symbol.for("omsago.bridge.routes.v1");
 const observersKey = Symbol.for("omsago.bridge.observers.v1");
 /** The session loopback each directory's bridges share; see `leaseLoopback`. */
 const loopbacksKey = Symbol.for("omsago.bridge.loopbacks.v1");
+/**
+ * What closed bridges handed on of the children they adopted, by directory, for the next bridge
+ * that starts there within their hand-off window. A version that hands on another shape uses
+ * another key.
+ */
+const handOffsKey = Symbol.for("omsago.bridge.handoffs.v1");
 const successorPollMs = 50;
+/** How long a starting bridge waits to look up the sessions a closed one handed on. */
+const takeOverMs = 5_000;
 
 function isMap(value: unknown): value is Map<unknown, unknown> {
   return value instanceof Map;
@@ -172,6 +185,99 @@ function successor<T>(
   let found: T | undefined;
   for (const entry of entries) if (entry !== own && isEntry(entry)) found = entry;
   return found;
+}
+
+const handedLaunch = z.object({
+  taskID: z.string(),
+  titles: z.array(z.string()),
+  prompt: z.string(),
+  order: z.number(),
+  recorded: z.number(),
+});
+const parkedHandOff = z.object({
+  expires: z.number(),
+  handOff: z.object({
+    children: z.array(
+      z.object({
+        sessionID: z.string(),
+        parentID: z.string(),
+        created: z.number(),
+        title: z.string().nullable(),
+        tasks: z.array(z.string()),
+        assigned: z.object({ launch: handedLaunch, order: z.number() }).nullable(),
+        started: z.boolean(),
+        firstPrompt: z.string().nullable(),
+        runningSince: z.number().nullable(),
+        ranOnce: z.boolean(),
+      }),
+    ),
+    launches: z.array(handedLaunch.extend({ parentID: z.string() })),
+    notices: z.array(
+      z.object({ parentID: z.string(), owed: z.array(z.string()), until: z.number() }),
+    ),
+    checked: z.number().nullable(),
+  }),
+});
+
+/** Leaves a closed bridge's adopted children for the next bridge that starts in its directory. */
+function park(directory: string, handOff: IdleHoldHandOff, ms: number): void {
+  if (
+    ms <= 0 ||
+    (handOff.children.length === 0 && handOff.launches.length === 0 && handOff.notices.length === 0)
+  )
+    return;
+  const unpark = register(handOffsKey, directory, { handOff, expires: Date.now() + ms });
+  setTimeout(unpark, ms).unref();
+}
+
+/** Takes what closed bridges in the directory handed on and did not let lapse. */
+function claimHandOffs(directory: string): IdleHoldHandOff[] {
+  const registry = sharedRegistry(handOffsKey);
+  const entries = registry.get(directory);
+  if (!isSet(entries)) return [];
+  registry.delete(directory);
+  const now = Date.now();
+  return [...entries].flatMap((entry) => {
+    const parked = parkedHandOff.safeParse(entry);
+    return parked.success && parked.data.expires > now ? [parked.data.handOff] : [];
+  });
+}
+
+/**
+ * The sessions of what was handed on that are still in this location, each child under the parent
+ * it had. A session that is gone or cannot be read within `signal` is left out.
+ */
+async function stillHere(
+  context: Plugin.Context,
+  handOffs: readonly IdleHoldHandOff[],
+  signal: AbortSignal,
+): Promise<Set<string>> {
+  const parents = new Map<string, string | undefined>();
+  for (const { children } of handOffs)
+    for (const { sessionID, parentID } of children) parents.set(sessionID, parentID);
+  for (const { launches, notices } of handOffs)
+    for (const { parentID } of [...launches, ...notices])
+      if (!parents.has(parentID)) parents.set(parentID, undefined);
+  const kept = new Set<string>();
+  await Promise.all(
+    [...parents].map(async ([sessionID, parentID]) => {
+      try {
+        const session = await raceAbort(signal, context.session.get({ sessionID }, { signal }));
+        if (
+          session.location.directory === context.location.directory &&
+          (parentID === undefined || session.parentID === parentID)
+        )
+          kept.add(sessionID);
+      } catch (error) {
+        if (!(error instanceof Error && error.name === ErrorName.SessionNotFound))
+          console.warn("omsago: Could not take over a session a closed bridge handed on", {
+            sessionID,
+            error,
+          });
+      }
+    }),
+  );
+  return kept;
 }
 
 function pause(ms: number): Promise<void> {
@@ -280,6 +386,73 @@ function leaseLoopback(directory: string, placeholder: URL): Lease {
   };
 }
 
+type Transport = {
+  readonly fetch: ((input: string | Request | URL, init?: RequestInit) => Promise<Response>) & {
+    readonly preconnect: () => void;
+  };
+  /** Where the bridge's clients and the route registry send requests; follows `retire`. */
+  readonly forward: Route;
+  /** Sends every later request to `next` alone, so the transport keeps nothing else of the bridge. */
+  readonly retire: (next: Route) => void;
+};
+
+/**
+ * OmO keeps each legacy client it was given, and so its transport, after the bridge closes. Built
+ * outside the bridge's scope, the transport reaches the bridge only through its current target.
+ */
+function bridgeTransport(internalUrl: URL, open: Route): Transport {
+  let target = open;
+  const forward: Route = (request) => target(request);
+  const fetch = async (input: string | Request | URL, init?: RequestInit): Promise<Response> => {
+    const request =
+      input instanceof Request
+        ? init === undefined
+          ? input
+          : new Request(input, init)
+        : new Request(input.toString(), init);
+    request.signal.throwIfAborted();
+    // Only this client's own requests carry an origin worth checking; see the route registry.
+    if (new URL(request.url).origin !== internalUrl.origin)
+      return errorResponse(new BridgeError(400, "The client bridge cannot route a foreign origin"));
+    return forward(request);
+  };
+  return {
+    fetch: Object.assign(fetch, {
+      preconnect() {
+        unsupported("fetch.preconnect");
+      },
+    }),
+    forward,
+    retire(next) {
+      target = next;
+    },
+  };
+}
+
+/**
+ * A closed bridge's route: the latest open bridge in its directory answers, waiting up to
+ * `successorMs` for a reloaded one, or 503. It holds only the directory and that window.
+ */
+function handOffRoute(directory: string, successorMs: number, own: Route): Route {
+  return async (request) => {
+    const deadline = Date.now() + successorMs;
+    for (;;) {
+      const next = successor(routesKey, directory, own, isRoute);
+      if (next !== undefined) return await next(request);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new BridgeError(503, "The client bridge is closed");
+      await raceAbort(request.signal, pause(Math.min(successorPollMs, remaining)));
+    }
+  };
+}
+
+/** OmO keeps this too, so it is shared rather than built in a bridge's scope. */
+const workspaces: PluginInput["experimental_workspace"] = {
+  register(_type: string, _adapter: WorkspaceAdapter) {
+    unsupported("experimental_workspace.register");
+  },
+};
+
 export function createClientBridge(
   context: Plugin.Context,
   toasts: ToastEmitter,
@@ -330,20 +503,11 @@ export function createClientBridge(
       return errorResponse(error);
     }
   };
-  const handOff = async (request: Request): Promise<Response> => {
-    const deadline = Date.now() + successorMs;
-    for (;;) {
-      const next = successor(routesKey, directory, forward, isRoute);
-      if (next !== undefined) return await next(request);
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new BridgeError(503, "The client bridge is closed");
-      await raceAbort(request.signal, pause(Math.min(successorPollMs, remaining)));
-    }
-  };
   // The bridge does not turn caller abandonment into a session interrupt.
-  const forward: Route = (request) =>
-    closed ? handOff(request) : raceAbort(request.signal, route(request));
-  const unregister = register(routesKey, directory, forward);
+  const transport = bridgeTransport(internalUrl, (request) =>
+    raceAbort(request.signal, route(request)),
+  );
+  const unregister = register(routesKey, directory, transport.forward);
   const observed: LegacyObserver = {
     toolMetadata(sessionID, metadata) {
       const task = backgroundTask.safeParse(metadata);
@@ -402,31 +566,7 @@ export function createClientBridge(
     },
   };
   const unobserve = register(observersKey, directory, observer);
-  const transport = async (
-    input: string | Request | URL,
-    init?: RequestInit,
-  ): Promise<Response> => {
-    const request =
-      input instanceof Request
-        ? init === undefined
-          ? input
-          : new Request(input, init)
-        : new Request(input.toString(), init);
-    request.signal.throwIfAborted();
-    // Only this client's own requests carry an origin worth checking; see the route registry.
-    if (new URL(request.url).origin !== internalUrl.origin)
-      return errorResponse(new BridgeError(400, "The client bridge cannot route a foreign origin"));
-    return forward(request);
-  };
-  const config = {
-    baseUrl: internalUrl.href,
-    directory,
-    fetch: Object.assign(transport, {
-      preconnect() {
-        unsupported("fetch.preconnect");
-      },
-    }),
-  };
+  const config = { baseUrl: internalUrl.href, directory, fetch: transport.fetch };
   const client = createOpencodeClient(config);
   const skillClient = createSkillClient(config);
   const app = Object.assign(client.app, { skills: skillClient.app.skills.bind(skillClient.app) });
@@ -437,12 +577,17 @@ export function createClientBridge(
     worktree: context.location.project.directory,
     serverUrl: loopback.url,
     $,
-    experimental_workspace: {
-      register(_type: string, _adapter: WorkspaceAdapter) {
-        unsupported("experimental_workspace.register");
-      },
-    },
+    experimental_workspace: workspaces,
   } satisfies PluginInput;
+  /** What this bridge adopted, taken once before stopping releases it, and parked once closed. */
+  let handOff: IdleHoldHandOff | undefined;
+  let parked = false;
+  const release = (): void => {
+    retries.stop();
+    waits.clear();
+    handOff ??= holds.handOff();
+    holds.stop();
+  };
   return {
     input,
     sessionState,
@@ -452,23 +597,38 @@ export function createClientBridge(
     start: async (hooks, omo = { notices: true }) => {
       if (!omo.notices) holds.stop();
       if (omo.taskTtlMs !== undefined) holds.expireLaunchesAfter(omo.taskTtlMs);
-      await events.start(hooks, omo.notices);
+      const handedOn = closed ? [] : claimHandOffs(directory);
+      const [, kept] = await Promise.all([
+        events.start(hooks, omo.notices),
+        handedOn.length === 0
+          ? new Set<string>()
+          : stillHere(context, handedOn, AbortSignal.timeout(takeOverMs)),
+      ]);
+      for (const handed of handedOn) holds.restore(handed, kept);
       started = true;
     },
     stop: async () => {
-      await events.stop();
-      retries.stop();
-      waits.clear();
-      holds.stop();
+      try {
+        await events.stop();
+      } finally {
+        release();
+      }
     },
     close: async () => {
+      if (!closed) transport.retire(handOffRoute(directory, successorMs, transport.forward));
       closed = true;
       unregister();
       unobserve();
-      await Promise.all([events.stop(), loopback.release(successorMs)]);
-      retries.stop();
-      waits.clear();
-      holds.stop();
+      const [stopped, released] = await Promise.allSettled([
+        events.close(),
+        loopback.release(successorMs),
+      ]);
+      release();
+      sessionState.clear();
+      if (handOff !== undefined && !parked) park(directory, handOff, successorMs);
+      parked = true;
+      if (stopped.status === "rejected") throw stopped.reason;
+      if (released.status === "rejected") throw released.reason;
     },
   };
 }

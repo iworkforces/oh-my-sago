@@ -190,10 +190,56 @@ interface Assignment {
   readonly order: number;
 }
 
-/** A parent awaiting OmO's notice of the children OmO claimed. */
+/** A parent awaiting OmO's notice of the children OmO claimed, until its bound ends. */
 interface NoticeWait {
   readonly owed: Set<string>;
   timer: ReturnType<typeof setTimeout> | undefined;
+  until: number;
+}
+
+/** A launch as a closed bridge hands it on, in the order that bridge learned of launches. */
+export interface HandedLaunch {
+  readonly taskID: string;
+  readonly titles: readonly string[];
+  readonly prompt: string;
+  readonly order: number;
+  readonly recorded: number;
+}
+
+/** A child a closed bridge adopted, with what that bridge learned of the child's task. */
+export interface HandedChild {
+  readonly sessionID: string;
+  readonly parentID: string;
+  readonly created: number;
+  readonly title: string | null;
+  /** The background tasks OmO reported the child runs, or the one its launch names. */
+  readonly tasks: readonly string[];
+  /** The launch the child took, and where that fell in the order children took launches. */
+  readonly assigned: { readonly launch: HandedLaunch; readonly order: number } | null;
+  /** Whether the child started, and then its first prompt; `null` once it can take no launch. */
+  readonly started: boolean;
+  readonly firstPrompt: string | null;
+  /** When the child's first execution started, while it runs. */
+  readonly runningSince: number | null;
+  readonly ranOnce: boolean;
+}
+
+/**
+ * What a closed bridge hands the next one in its directory of the children it adopted: plain data
+ * with deadlines as times, never its timers or closures.
+ */
+export interface IdleHoldHandOff {
+  readonly children: readonly HandedChild[];
+  /** The tasks OmO launched from a parent but did not start yet. */
+  readonly launches: readonly (HandedLaunch & { readonly parentID: string })[];
+  /** Parents awaiting OmO's notice, the children it owes them, and when each wait ends. */
+  readonly notices: readonly {
+    readonly parentID: string;
+    readonly owed: readonly string[];
+    readonly until: number;
+  }[];
+  /** A time OmO surely checked its queue at or after, if a run showed one. */
+  readonly checked: number | null;
 }
 
 interface Hold extends Adoption {
@@ -392,7 +438,11 @@ export class IdleHolds {
   /** Reports the parent idle until OmO's notice of this child reaches it, within the bound. */
   notice(parentID: string, childID: string): void {
     if (this.#stopped) return;
-    const wait = this.#notices.get(parentID) ?? { owed: new Set<string>(), timer: undefined };
+    const wait = this.#notices.get(parentID) ?? {
+      owed: new Set<string>(),
+      timer: undefined,
+      until: Date.now(),
+    };
     wait.owed.add(childID);
     this.#notices.set(parentID, wait);
     this.#awaitNotice(parentID, wait);
@@ -486,6 +536,119 @@ export class IdleHolds {
     this.#firstPrompts.clear();
     this.#running.clear();
     this.#ranOnce.clear();
+  }
+  /**
+   * What this bridge knows of the children it adopted, for the bridge that takes over after a
+   * reload. Held turns are not part of it: they end as this bridge stops.
+   */
+  handOff(): IdleHoldHandOff {
+    const handed = ({ taskID, titles, prompt, order, recorded }: Launch): HandedLaunch => ({
+      taskID,
+      titles: [...titles],
+      prompt,
+      order,
+      recorded,
+    });
+    return {
+      children: [...this.#adopted].map(([sessionID, { parentID, created, title }]) => {
+        const assigned = this.#assigned.get(sessionID);
+        return {
+          sessionID,
+          parentID,
+          created,
+          title: title ?? null,
+          tasks: [...(this.#tasks.get(sessionID) ?? [])],
+          assigned:
+            assigned === undefined
+              ? null
+              : { launch: handed(assigned.launch), order: assigned.order },
+          started: this.#firstPrompts.has(sessionID),
+          firstPrompt: this.#firstPrompts.get(sessionID) ?? null,
+          runningSince: this.#running.get(sessionID) ?? null,
+          ranOnce: this.#ranOnce.has(sessionID),
+        };
+      }),
+      launches: [...this.#launches].flatMap(([parentID, launches]) =>
+        launches.map((launch) => ({ parentID, ...handed(launch) })),
+      ),
+      notices: [...this.#notices].map(([parentID, wait]) => ({
+        parentID,
+        owed: [...wait.owed],
+        until: wait.until,
+      })),
+      checked: Number.isFinite(this.#checked) ? this.#checked : null,
+    };
+  }
+  /**
+   * Takes over what a closed bridge handed on, for the sessions in `kept`, which the caller found
+   * still here under the same parents. Children this bridge adopted itself stay as they are. The
+   * handed orders follow this bridge's own, and each wait keeps only the time it had left.
+   */
+  restore(handOff: IdleHoldHandOff, kept: ReadonlySet<string>): void {
+    if (this.#stopped) return;
+    const orders = new Map<number, number>();
+    for (const order of new Set(
+      [
+        ...handOff.launches.map((launch) => launch.order),
+        ...handOff.children.flatMap(({ assigned }) =>
+          assigned === null ? [] : [assigned.order, assigned.launch.order],
+        ),
+      ].sort((one, other) => one - other),
+    ))
+      orders.set(order, this.#next());
+    const reorder = (order: number): number => orders.get(order) ?? this.#next();
+    const launch = ({ taskID, titles, prompt, order, recorded }: HandedLaunch): Launch => ({
+      taskID,
+      titles: [...titles],
+      prompt,
+      order: reorder(order),
+      recorded,
+    });
+    const parents = new Set<string>();
+    for (const child of handOff.children) {
+      const { sessionID, parentID } = child;
+      if (!kept.has(sessionID) || this.#adopted.has(sessionID)) continue;
+      this.#adopted.set(sessionID, {
+        parentID,
+        created: child.created,
+        title: child.title ?? undefined,
+      });
+      if (child.tasks.length > 0) this.#tasks.set(sessionID, new Set(child.tasks));
+      if (child.assigned !== null)
+        this.#assigned.set(sessionID, {
+          launch: launch(child.assigned.launch),
+          order: reorder(child.assigned.order),
+        });
+      if (child.started) this.#firstPrompts.set(sessionID, child.firstPrompt ?? undefined);
+      if (child.runningSince !== null) this.#running.set(sessionID, child.runningSince);
+      if (child.ranOnce) this.#ranOnce.add(sessionID);
+      parents.add(parentID);
+    }
+    const known = new Set([...this.#tasks.values()].flatMap((tasks) => [...tasks]));
+    for (const { parentID, ...handed } of handOff.launches) {
+      if (!kept.has(parentID) || known.has(handed.taskID)) continue;
+      const launches = this.#launches.get(parentID) ?? [];
+      if (!launches.some(({ taskID }) => taskID === handed.taskID)) launches.push(launch(handed));
+      this.#store(
+        parentID,
+        launches.sort((one, other) => one.order - other.order),
+      );
+      parents.add(parentID);
+    }
+    const now = Date.now();
+    for (const { parentID, owed, until } of handOff.notices) {
+      if (!kept.has(parentID) || until <= now) continue;
+      const wait = this.#notices.get(parentID) ?? {
+        owed: new Set<string>(),
+        timer: undefined,
+        until: now,
+      };
+      for (const childID of owed) wait.owed.add(childID);
+      this.#notices.set(parentID, wait);
+      this.#awaitNotice(parentID, wait, Math.max(until, wait.until) - now);
+    }
+    if (handOff.checked !== null) this.#checked = Math.max(this.#checked, handOff.checked);
+    for (const parentID of parents) this.#pair(parentID);
   }
   /**
    * A held session has finished its work, and a parent awaiting OmO's notice must look idle to
@@ -602,11 +765,12 @@ export class IdleHolds {
     this.#order += 1;
     return this.#order;
   }
-  #awaitNotice(parentID: string, wait: NoticeWait): void {
+  #awaitNotice(parentID: string, wait: NoticeWait, ms: number = this.#bounds.notifyMs): void {
     clearTimeout(wait.timer);
+    wait.until = Date.now() + ms;
     wait.timer = setTimeout(() => {
       if (this.#notices.get(parentID) === wait) this.#notices.delete(parentID);
-    }, this.#bounds.notifyMs);
+    }, ms);
     wait.timer.unref();
   }
   #endWait(parentID: string): void {
