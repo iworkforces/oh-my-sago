@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { type ParseError, parse } from "jsonc-parser";
 import type { OhMyOpenCodeConfig } from "oh-my-openagent";
 import { z } from "zod";
+import { driftedContract } from "../drift.js";
 
 const omoConfigKey = {
   Profiles: "profiles",
@@ -150,6 +151,10 @@ export function stoppedSince(directory: string, sessionID: string, since: number
     return false;
   }
   const parsed = continuationMarker.safeParse(marker);
-  const stop = parsed.success ? parsed.data.sources.stop : undefined;
+  if (!parsed.success) {
+    driftedContract("continuation marker", { path });
+    return false;
+  }
+  const { stop } = parsed.data.sources;
   return stop?.state === "stopped" && Date.parse(stop.updatedAt) >= since;
 }

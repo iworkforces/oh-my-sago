@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { SessionInfo, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client";
-import { legacyMessages, streamedParts } from "../src/client/messages.js";
+import { legacyMessages, legacyReply, streamedParts } from "../src/client/messages.js";
+import { hostRecords } from "./fixtures/client-plugin/history-records.js";
 
 const session: SessionInfo = {
   id: "session",
@@ -112,4 +113,62 @@ test("legacy reads name native tools and their arguments the way OmO knows them"
     ["read", { filePath: "a.txt" }],
     ["task", { prompt: "go" }],
   ]);
+});
+
+test("content and tool states this build does not know are left out, and the rest keep their IDs", () => {
+  const drifted = { ...session, id: "drifted-stream" };
+  const records = hostRecords([
+    { type: "user", id: "u", time: { created: 1 }, text: "asked" },
+    {
+      ...assistant([]),
+      content: [
+        { type: "text", text: "before" },
+        { type: "future-content", payload: "unknown" },
+        {
+          type: "tool",
+          id: "future",
+          name: "bash",
+          time: { created: 2 },
+          state: { status: "held" },
+        },
+        {
+          type: "tool",
+          id: "running",
+          name: "bash",
+          time: { created: 2, ran: 3 },
+          state: { status: "running", input: {}, metadata: {} },
+        },
+        { type: "text", text: "" },
+      ],
+    },
+  ]);
+  const warnings = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const read = () => legacyMessages(drifted, records);
+    expect(read().map((message) => message.parts.map((part) => part.id))).toEqual([
+      ["u:text"],
+      ["a:0", "a:tool:running", "a:4"],
+    ]);
+    // A sync reply and a diff project the same parts as a read.
+    expect(legacyReply(drifted, records, "u")?.parts).toEqual(read()[1]?.parts);
+    expect(
+      read().flatMap((message) =>
+        Array.from(streamedParts(message), (open) =>
+          "ordinal" in open ? `${open.part.id} #${open.ordinal}` : open.part.id,
+        ),
+      ),
+    ).toEqual(["a:4 #1", "a:tool:running"]);
+    expect(warnings.mock.calls).toEqual([
+      [
+        "omsago: Skipping a native assistant content this build does not know",
+        { sessionID: "drifted-stream", type: "future-content" },
+      ],
+      [
+        "omsago: Skipping a native tool status this build does not know",
+        { sessionID: "drifted-stream", status: "held" },
+      ],
+    ]);
+  } finally {
+    warnings.mockRestore();
+  }
 });

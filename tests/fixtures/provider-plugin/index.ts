@@ -1,13 +1,16 @@
-import { ContentKind, MessageRole } from "../../../src/enums.js";
+import { ContentKind, MessageRole, RecordType, SessionEventType } from "../../../src/enums.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
 import {
   type Script,
   addGptModel,
+  addScriptedModel,
   answer,
+  highModel,
   scriptedProvider,
   testModel,
 } from "../scripted-provider.js";
 import { Plugin } from "@opencode/plugin";
+import { agentModelPrompt } from "../identities.js";
 import { delegationScript } from "./delegation.js";
 import { planningAgentHeader, planningScript } from "./planning.js";
 
@@ -39,6 +42,7 @@ const provider = scriptedProvider(async (request) => {
     };
   }
   if (prompted(request, "omsago_")) return delegationScript(request);
+  if (prompted(request, agentModelPrompt)) return answer("agent model");
   if (prompted(request, "List the sessions.")) {
     if (
       request.prompt.some(
@@ -86,6 +90,7 @@ export default Plugin.define({
     const cleanup = await provider.setup(context);
     if (cleanup) scope.defer(cleanup);
     scope.defer(await addGptModel(context));
+    scope.defer(await addScriptedModel(context, highModel.id));
     scope.defer(
       (
         await context.session.hook(NativeSessionHook.ModelRequest, (event) => {
@@ -104,6 +109,53 @@ export default Plugin.define({
                 { sessionID: event.sessionID },
                 { signal: AbortSignal.timeout(60_000) },
               );
+            },
+          });
+          // Waits until the session holds a report from each of that many children, then for the
+          // turn those reports wake.
+          editor.add({
+            name: "fixture-wait-reports",
+            async execute(event) {
+              const { sessionID } = event;
+              const expected = Number(event.prompt.text.trim());
+              const controller = new AbortController();
+              const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
+              const subscription = context.event.subscribe({
+                types: [
+                  SessionEventType.Synthetic,
+                  SessionEventType.ExecutionSucceeded,
+                  SessionEventType.ExecutionFailed,
+                  SessionEventType.ExecutionInterrupted,
+                ],
+                signal,
+              });
+              const events = subscription[Symbol.asyncIterator]();
+              let pending = events.next();
+              await using teardown = new AsyncDisposableStack();
+              teardown.defer(async () => {
+                controller.abort();
+                try {
+                  await pending;
+                } catch (error) {
+                  if (!signal.aborted) throw error;
+                }
+                await events.return?.();
+              });
+              const reported = async () =>
+                new Set(
+                  (await context.session.context({ sessionID })).flatMap((record) =>
+                    record.type === RecordType.Synthetic &&
+                    record.metadata?.["source"] === "subagent"
+                      ? [record.metadata["childID"]]
+                      : [],
+                  ),
+                ).size;
+              while ((await reported()) < expected) {
+                const next = await pending;
+                if (next.done === true) throw new Error("the session's events ended");
+                pending = events.next();
+              }
+              await context.session.wait({ sessionID }, { signal });
             },
           });
         })

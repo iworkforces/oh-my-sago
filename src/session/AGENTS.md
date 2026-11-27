@@ -8,6 +8,9 @@
   `title` runs the request transforms only. `model.request` adapts `chat.headers` separately.
 - Only `context` consumes the pending primary turn. Keep `generate` and `compaction`
   from taking it, even though they share the same request path.
+- `context` also corrects OmO's pinned todowrite description on that request only. While OmO's
+  `todo-description-override` hook is enabled, a passage the description no longer contains
+  reports drift once.
 - Stage transformed system text locally. The message hook and history repair must finish
   before committing request messages and system; don't expose a half-transformed request
   when either transform fails.
@@ -18,17 +21,28 @@
   file, and agent parts back. Other legacy part types raise `CompatibilityError`; don't
   silently drop them. Reuse original native file fields only when the part ID and file URI
   match, and original native agent fields only when the part ID and agent name match.
-- `chat.message` sees the stored `omsago.client` variant or, if absent, the session model's
-  variant. Don't save an unchanged inherited variant as a per-turn override.
+- `chat.message` sees the model the host will use: the session model, then the model of the
+  session's agent, or of the default agent the host lists first when the session has none, if
+  that model is available, then the location default. It sees the stored `omsago.client`
+  variant or, if absent, that model's variant. Don't save an unchanged inherited model or
+  variant as a per-turn override or a session switch.
 - In [`index.ts`](./index.ts), `experimental.model.resolve` applies a stored primary-turn
   variant only if the resolved model offers it.
 - [`model.ts`](./model.ts) projects the resolved request's variant into the legacy
   `chat.params` message. It validates the agent, target model, and any explicit variant in
   `resolveSwitch` before `applySwitch` changes session state. With no explicit variant,
-  keep the current one only if the target model offers it.
+  keep the current one only if the target model offers it. `requestContext` builds the legacy
+  input from the request's agent and resolved model.
+- `seedAgentOptions` merges the request agent's tuning from
+  [agents.ts](../domains/agents.ts) into `event.options` before `ClientSessionState.apply` adds
+  the turn's prompt overrides, so those always win. A key the selected variant defines keeps the
+  variant's value, `maxTokens` stays within the request's output limit (the host's, else a
+  positive model limit), and `textVerbosity` yields to one the model defines. Never pin the
+  agent's model with `switchModel`.
 - Strip OmO markers after the prompt hook, before the host stores the prompt. Keep them
   in `omsago.markers` metadata via [`markers.ts`](./markers.ts) so legacy readers can
   reconstruct the tagged text without exposing the markers in native history or to the model.
+  A stored value that isn't a string list reads as no markers and warns once per session.
 
 ## Request history
 

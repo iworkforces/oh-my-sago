@@ -14,6 +14,25 @@ export const clientVariants = [
   ReasoningEffort.High,
   ReasoningEffort.ExtraHigh,
 ] as const;
+/** A variant whose own settings an agent's tuning must not replace. */
+export const tunedVariant = "tuned";
+export const tunedVariantSettings = { textVerbosity: "low", reasoningEffort: "max" } as const;
+/** OmO agents with their own model and tuning, each run without a session model. */
+export const ClientAgent = { Tuned: "client-tuned", TunedVariant: "client-tuned-variant" } as const;
+const tuning = {
+  model: "omsago-test/scripted",
+  temperature: 0.4,
+  top_p: 0.6,
+  maxTokens: 10_000_000,
+  thinking: { type: "enabled", budgetTokens: 2048 },
+  reasoningEffort: "low",
+  textVerbosity: "high",
+  options: { fixtureAgentOption: true },
+};
+export const clientAgents = {
+  [ClientAgent.Tuned]: tuning,
+  [ClientAgent.TunedVariant]: { ...tuning, variant: tunedVariant },
+};
 /** The file, relative to the location, whose creation ends the `CLIENT_BACKGROUND` shell. */
 export const backgroundRelease = "client-background.release";
 const review = { content: "review the README", status: TodoStatus.InProgress } as const;

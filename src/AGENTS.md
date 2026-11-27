@@ -6,11 +6,16 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
 
 - In [index.ts](./index.ts), register toast RPC before creating the bridge so the bridge
   has a toast emitter. Register user discovery before initializing OmO.
+- Right after toast RPC registration, call `warnUnqualified` from
+  [qualification.ts](./qualification.ts). It warns once per process, across reloads and
+  locations, when the host or the installed OmO is not in the manifest's `qualified` list,
+  and never from a prompt hook.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
   before sessions, so a request's native tool definitions reach OmO before its system transform.
-- Read OmO config only after OmO has had a chance to migrate older config files. Start the bridge
-  last, after registration, with the background notification flag and task TTL from that config.
+- Read OmO config only after OmO has had a chance to migrate older config files. Pass sessions
+  the domains' agent tuning and OmO's disabled hooks. Start the bridge last, after registration,
+  with the background notification flag and task TTL from that config.
 - Defer each disposer as setup succeeds so a later failure unwinds earlier registrations.
   Move the async disposal stack to the host only after startup succeeds.
 - Preserve reverse disposal: sessions, domains, subagent RPC, event delivery, OmO (if it exposes

@@ -21,8 +21,10 @@ import type {
 import { EventQueue, type NativeEvent } from "../src/client/event-queue.js";
 import type { LegacyEvent } from "../src/client/events.js";
 import { LegacyEventType, SessionEventType } from "../src/enums.js";
+import { markerMetadata } from "../src/session/markers.js";
 import { EventSource, eventSession } from "./fixtures/client-plugin/event-source.js";
 import { idleOf } from "./fixtures/client-plugin/events.js";
+import { hostRecords } from "./fixtures/client-plugin/history-records.js";
 
 type Content = SessionMessageAssistant["content"][number];
 
@@ -741,6 +743,85 @@ test("a busy session whose seed read fails still sends its running turn, but not
     );
   } finally {
     warnings.mockRestore();
+  }
+});
+
+test("a busy session holding an unknown record and bad metadata still seeds, with the sessions after it", async () => {
+  const source = new EventSource();
+  const child = (id: string, created: number): SessionInfo => ({
+    ...eventSession(id),
+    parentID: "seed-root",
+    time: { created, updated: 4, busy: 3 },
+  });
+  source.sessions.push(
+    eventSession("seed-root"),
+    child("seed-poisoned", 1),
+    child("seed-later", 2),
+  );
+  // The first listing outlasts startMs, so a watch can ask before the seed that follows lands.
+  const stalled = Promise.withResolvers<SessionInfo[]>();
+  let first = true;
+  source.list = async (directory) => {
+    if (first) {
+      first = false;
+      return await stalled.promise;
+    }
+    return source.sessions.filter((session) => session.location.directory === directory);
+  };
+  const poisoned = hostRecords([
+    {
+      type: "user",
+      id: "asked",
+      time: { created: 3 },
+      text: "asked",
+      metadata: { [markerMetadata]: "oops" },
+    },
+    { type: "future-record", id: "future", time: { created: 3 } },
+    assistant("", "streaming"),
+  ]);
+  source.read = async (id) =>
+    id === "seed-poisoned" ? poisoned : [user("asked", 3), assistant("", "streaming")];
+  const warnings = spyOn(console, "warn").mockImplementation(() => {});
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await source.run(
+      async (events) => {
+        const signal = AbortSignal.timeout(10_000);
+        const unseeded = await events.watchSubagents({ sessionID: "seed-root" }, signal);
+        expect(unseeded.rows).toEqual([]);
+        const seeded = await events.watchSubagents(
+          { sessionID: "seed-root", cursor: unseeded.cursor },
+          signal,
+        );
+        expect(seeded.cursor).not.toBe(unseeded.cursor);
+        expect(seeded.rows.map((row) => row.id)).toEqual(["seed-poisoned", "seed-later"]);
+        expect(events.subagents("seed-root").map((row) => row.id)).toEqual([
+          "seed-poisoned",
+          "seed-later",
+        ]);
+        expect(source.contexts.toSorted()).toEqual(["seed-later", "seed-poisoned"]);
+        // A later batch reads and diffs the session again without saying it twice.
+        await source.send(renamed("seed-poisoned"));
+        await source.log.until(updatedOf("seed-poisoned"), "the poisoned session's rename");
+        expect(source.contexts.filter((id) => id === "seed-poisoned")).toHaveLength(2);
+      },
+      { startMs: 50 },
+    );
+    expect(firstArguments(errors)).toEqual(["Client bridge could not load sessions; retrying"]);
+    expect(warnings.mock.calls).toEqual([
+      [
+        "omsago: Ignoring stored metadata of an unexpected shape",
+        { sessionID: "seed-poisoned", key: markerMetadata },
+      ],
+      [
+        "omsago: Skipping a native record type this build does not know",
+        { sessionID: "seed-poisoned", type: "future-record" },
+      ],
+    ]);
+  } finally {
+    stalled.resolve([]);
+    warnings.mockRestore();
+    errors.mockRestore();
   }
 });
 

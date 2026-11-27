@@ -10,19 +10,49 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { finishedTasks, isNotice, unknownNoticeHeaders } from "../src/client/notices.js";
 import { omoTaskTtlMs, readOmoConfig, stoppedSince } from "../src/client/omo-files.js";
+import { defaultIdleHoldBounds } from "../src/client/sessions.js";
 
 interface ConfigCase {
   readonly directory: string;
   readonly env: Readonly<Record<string, string>>;
 }
 
-const omoReads = z.object({
+const omoBundle = z.object({
   taskTtlMs: z.number(),
   reads: z.array(
     z.object({ disabledHooks: z.array(z.string()), taskTtlMs: z.number().nullable() }),
   ),
+  notices: z.array(z.string()),
+  minIdleMs: z.number(),
 });
+
+/** Runs the installed OmO's own config reader over the cases, with what else its bundle exposes. */
+async function readWithOmo(root: string, cases: readonly ConfigCase[]) {
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "run",
+      fileURLToPath(new URL("./fixtures/omo-config-scenario.ts", import.meta.url)),
+    ],
+    {
+      cwd: fileURLToPath(new URL("../", import.meta.url)),
+      env: { PATH: process.env["PATH"] ?? "", HOME: root, TMPDIR: root },
+      stdin: new Blob([JSON.stringify(cases)]),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 60_000,
+    },
+  );
+  const [exitCode, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  expect(exitCode, stderr).toBe(0);
+  return omoBundle.parse(JSON.parse(stdout));
+}
 
 function writeConfig(directory: string, name: string, config: string): void {
   mkdirSync(join(directory, ".omo"), { recursive: true });
@@ -179,28 +209,7 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
     { directory: broken.deep, env: { HOME: broken.home } },
     { directory: mixed.project, env: { HOME: mixed.home, OMO_PROFILE: "work" } },
   ];
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "run",
-      fileURLToPath(new URL("./fixtures/omo-config-scenario.ts", import.meta.url)),
-    ],
-    {
-      cwd: fileURLToPath(new URL("../", import.meta.url)),
-      env: { PATH: process.env["PATH"] ?? "", HOME: root, TMPDIR: root },
-      stdin: new Blob([JSON.stringify(cases)]),
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 60_000,
-    },
-  );
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  expect(exitCode, stderr).toBe(0);
-  const { taskTtlMs: omoDefault, reads: theirs } = omoReads.parse(JSON.parse(stdout));
+  const { taskTtlMs: omoDefault, reads: theirs } = await readWithOmo(root, cases);
   const ours = cases.map(({ directory, env }) => readOmoConfig(directory, env));
 
   expect(ours.map((config) => [...config.disabledHooks].sort())).toEqual(
@@ -213,6 +222,18 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
     omo: theirs[index]?.taskTtlMs ?? omoDefault,
   }));
   expect(waits.filter((wait) => wait.ours < wait.omo)).toEqual([]);
+}, 60_000);
+
+test("omsago knows every header of the installed OmO's notices and waits as long for an idle", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-notices-"));
+  const { notices, minIdleMs } = await readWithOmo(realpathSync(fixture.path), []);
+
+  expect(notices.length).toBeGreaterThan(0);
+  expect(notices.filter((notice) => !isNotice(notice))).toEqual([]);
+  expect(notices.flatMap(unknownNoticeHeaders)).toEqual([]);
+  // Each notice names the task that ended by its id, which releases the child running it.
+  expect(notices.filter((notice) => finishedTasks(notice).length === 0)).toEqual([]);
+  expect(minIdleMs).toBe(defaultIdleHoldBounds.minTaskMs);
 }, 60_000);
 
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {

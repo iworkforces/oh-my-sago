@@ -15,6 +15,13 @@ import {
 } from "../../../src/enums.js";
 import { testModel } from "../scripted-provider.js";
 
+/** Records as a newer host could store them, with variants the pinned union does not name. */
+export function hostRecords(values: readonly unknown[]): SessionMessageInfo[] {
+  return values.filter(
+    (value): value is SessionMessageInfo => typeof value === "object" && value !== null,
+  );
+}
+
 export function historyRecords(): {
   readonly assertReads: (operation: string, expected: readonly string[]) => void;
   readonly model: { readonly providerID: string; readonly id: string };

@@ -17,6 +17,8 @@ export type Script = (
 
 export const testModel = { providerID: "omsago-test", id: "scripted" } as const;
 export const gptModel = { providerID: testModel.providerID, id: "gpt-scripted" } as const;
+/** OmO's think mode sets no variant for a model whose ID already ends in `-high`. */
+export const highModel = { providerID: testModel.providerID, id: "scripted-high" } as const;
 export const variantHeader = "x-omsago-variant";
 
 export function answer(text: string): LanguageModelV3GenerateResult {
@@ -43,22 +45,32 @@ export function aborted(signal: AbortSignal | undefined): Promise<never> {
   });
 }
 
-/** OpenCode offers `patch` instead of `edit` and `write` only to a GPT model. */
-export async function addGptModel(context: Plugin.Context): Promise<() => Promise<void>> {
-  const providerID = Provider.ID.make(gptModel.providerID);
+/** Adds another model the scripted provider answers for. */
+export async function addScriptedModel(
+  context: Plugin.Context,
+  id: string,
+): Promise<() => Promise<void>> {
+  const providerID = Provider.ID.make(testModel.providerID);
   const { dispose } = await context.provider.transform((editor) => {
     editor.models.set(providerID, [
       ...(editor.get(providerID)?.models.values() ?? []),
-      {
-        ...Model.Info.default(providerID, Model.ID.make(gptModel.id)),
-        package: "aisdk:omsago-test",
-      },
+      { ...Model.Info.default(providerID, Model.ID.make(id)), package: "aisdk:omsago-test" },
     ]);
   });
   return dispose;
 }
 
-export function scriptedProvider(script: Script, variants: readonly string[] = []): Plugin.Plugin {
+/** OpenCode offers `patch` instead of `edit` and `write` only to a GPT model. */
+export async function addGptModel(context: Plugin.Context): Promise<() => Promise<void>> {
+  return await addScriptedModel(context, gptModel.id);
+}
+
+/** A provider for the scripted model; `settings` gives named variants their own request settings. */
+export function scriptedProvider(
+  script: Script,
+  variants: readonly string[] = [],
+  settings: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {},
+): Plugin.Plugin {
   const providerID = Provider.ID.make(testModel.providerID);
   const modelID = Model.ID.make(testModel.id);
   const model: LanguageModelV3 = {
@@ -129,6 +141,7 @@ export function scriptedProvider(script: Script, variants: readonly string[] = [
               variants: variants.map((id) => ({
                 id: Model.VariantID.make(id),
                 headers: { [variantHeader]: id },
+                ...(settings[id] === undefined ? {} : { settings: { ...settings[id] } }),
               })),
             },
           ],

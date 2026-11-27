@@ -22,6 +22,7 @@ import {
 import { NativeSessionHook, NativeToolHook } from "../../../src/hooks.js";
 import { EventLog, idleOf } from "./events.js";
 import { todoStages } from "./model.js";
+import { contractWarnings } from "./warnings.js";
 
 type Bridge = ReturnType<typeof createClientBridge>;
 
@@ -248,6 +249,18 @@ export async function verifyTodos(context: Plugin.Context, bridge: Bridge): Prom
   await context.session.wait({ sessionID: stale });
   assert.deepEqual(await readTodos(bridge, stale), []);
   await verifyCoalescedWrites(context, await create());
+  // The host's description lacks the passages of OmO's pinned one that the bridge corrects, which
+  // every request offering todowrite shows and the bridge reports once.
+  assert.deepEqual(contractWarnings, [
+    [
+      "omsago: OmO's todowrite description does not match what this build expects",
+      {
+        contract: "todowrite description",
+        missing:
+          "\n- `priority`: string, one of `high`, `medium`, `low`\n\n`priority` is a string field. Never send numeric priorities such as `0`, `1`, `2`, or labels such as `P0`, `P1`, `P2`.",
+      },
+    ],
+  ]);
   return id;
 }
 

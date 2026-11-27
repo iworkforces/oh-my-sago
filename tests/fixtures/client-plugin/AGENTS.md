@@ -11,6 +11,8 @@ covers shared CLI startup and cleanup.
   conversion. Getters record which payloads the bridge reads.
 - [turns.ts](turns.ts): turn results and errors, cancellation and prompt abort, compaction,
   live retry events, legacy prompt variants and model overrides, background notices, and idle holds.
+  Also `call_omo_agent` results, twin children, a link handed on at reload, retrying notices,
+  OmO contract drift warnings, and a session whose stored metadata is malformed.
 - [stability.ts](stability.ts): event stream failure and recovery, location isolation,
   stop behavior, session deletion and lifecycle, and the todo failure path.
 - [retry-recovery.ts](retry-recovery.ts): retry state on startup and after event stream gaps,
@@ -21,7 +23,9 @@ covers shared CLI startup and cleanup.
 - [todos.ts](todos.ts): legacy todo reads and update events, child isolation, compaction,
   and restored reads after restart.
 - [variants.ts](variants.ts): native model variant selection before a prompt and during a held
-  tool turn. Checks provider requests without reporting metadata.
+  tool turn. Checks provider requests without reporting metadata. Its agent tuning probe reports
+  the provider-side settings of an agent's turns, with and without a variant, under prompt
+  overrides, and for an admitted fallback-shaped prompt body.
 
 ## Probe support
 
@@ -31,6 +35,8 @@ covers shared CLI startup and cleanup.
   captured variant and override requests, and the todo inputs.
 - [system.ts](system.ts): native hooks around the legacy system transform check that
   metadata and cache hints stay with the original parts.
+- [warnings.ts](warnings.ts): records omsago's OmO contract drift warnings from setup on, so
+  probes can check each fires once.
 - [toasts.ts](toasts.ts): distinguishes a session hook's scoped toast from the unscoped
   toast emitted by work that runs after the hook settles.
 

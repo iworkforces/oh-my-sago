@@ -1,5 +1,6 @@
 import { Media } from "@opencode/ai";
 import { Context, Effect, Fiber } from "effect";
+import { qualifiedVersions } from "../qualification.js";
 
 type ImageContent = {
   readonly uri: string;
@@ -16,12 +17,11 @@ type HostImage = {
 export type InlineImageNormalizer = (bytes: Buffer, name: string | undefined) => Promise<Buffer>;
 
 const imageService = Context.Service<HostImage>("@opencode/Image");
-const qualifiedHosts: ReadonlySet<string> = new Set(["2.4.1", "2.4.2"]);
 
 /** The qualified hosts run the Promise prompt hook in the materializer's Effect context. */
 export function promptImageNormalizer(version: string): InlineImageNormalizer | undefined {
   // This service is not a public plugin surface. Keep the exact-byte fallback on other hosts.
-  if (!qualifiedHosts.has(version)) return undefined;
+  if (!qualifiedVersions().hosts.has(version)) return undefined;
   const fiber = Fiber.getCurrent();
   if (fiber === undefined) return undefined;
   const service = Context.getOrUndefined(fiber.context, imageService);

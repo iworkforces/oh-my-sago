@@ -1,6 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client";
 import type { SessionContext } from "@opencode/plugin/promise/session";
 import type { z } from "zod";
+import { ignoredMetadata } from "../drift.js";
 import { type NativePermission, nativeAction } from "../domains/permissions.js";
 import { legacyName } from "../domains/value.js";
 import { ContentKind, MessageRole, RecordType } from "../enums.js";
@@ -44,9 +45,17 @@ export function permissionRules(rules: readonly z.infer<typeof permission>[]): N
   }));
 }
 
-function storedOverrides(metadata: Readonly<Record<string, unknown>> | undefined) {
+/** A user record's stored overrides; a value they don't parse from reads as none. */
+function storedOverrides(
+  sessionID: string,
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): PromptOverrides | undefined {
   const stored = metadata?.[clientMetadata];
-  return stored === undefined ? undefined : promptOverrides.parse(stored);
+  if (stored === undefined) return undefined;
+  const parsed = promptOverrides.safeParse(stored);
+  if (parsed.success) return parsed.data;
+  ignoredMetadata(sessionID, clientMetadata);
+  return undefined;
 }
 
 /** The prompt overrides one primary request resolved; `undefined` when its user record had none. */
@@ -118,7 +127,7 @@ export class ClientSessionState {
     this.#resolved.delete(sessionID);
     const history = await records();
     const userIndex = history.findLastIndex((record) => record.type === RecordType.User);
-    const turn = { overrides: storedOverrides(history[userIndex]?.metadata) };
+    const turn = { overrides: storedOverrides(sessionID, history[userIndex]?.metadata) };
     this.#resolved.set(sessionID, turn);
     // A later native model switch wins over the prompt's variant, not its other overrides.
     const switchIndex = history.findLastIndex((record) => record.type === RecordType.ModelSwitched);
@@ -140,6 +149,7 @@ export class ClientSessionState {
     const overrides =
       turn === undefined
         ? storedOverrides(
+            event.sessionID,
             event.messages.findLast((message) => message.role === MessageRole.User)?.metadata,
           )
         : turn.overrides;

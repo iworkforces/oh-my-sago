@@ -212,13 +212,16 @@ interruption, and replacement/unload/reload. Models are deterministic local
 fixtures; the tests do not use credentials or call a model service. A failed
 background model can take about 30 seconds to settle because OmO's existing
 manager confirms generic idle errors over multiple observations.
+The `qualified` field of `package.json` lists the exact OpenCode and OmO versions omsago
+is checked against. On startup omsago warns once per process if the running OpenCode or
+the installed OmO is not listed, and an unlisted OpenCode keeps prompt images as the original bytes.
 Two separate compatibility checks vary one dependency at a time: the
-[host check](.github/workflows/host-compat.yml) runs a candidate OpenCode CLI
-with the locked plugin dependencies; the [OmO check](.github/workflows/omo-compat.yml)
-runs a candidate OmO against the pinned CLI and checks real delegation and completion.
-The [joint check](.github/workflows/joint-compat.yml) runs queued delegation and
-managed planning with the two published stable versions when either moves. To
-reproduce an exact pair locally, run `bash scripts/joint-compat.sh exact 2.4.1 5.1.83`.
+[host check](.github/workflows/host-compat.yml) runs each listed OpenCode CLI and the
+latest one with the locked plugin dependencies; the [OmO check](.github/workflows/omo-compat.yml)
+runs each listed OmO and the latest one against the pinned CLI and checks real delegation
+and completion. The [joint check](.github/workflows/joint-compat.yml) runs queued delegation
+and managed planning with the two published stable versions unless both are listed. To
+reproduce an exact pair locally, run `bash scripts/joint-compat.sh exact 2.4.1 5.1.84`.
 
 ## Compatibility boundaries
 

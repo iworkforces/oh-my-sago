@@ -38,6 +38,12 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   work stays busy to OmO. Don't treat another session's work as a reason to keep it busy.
 - An abort of a held child claims the hold instead of interrupting the native turn.
   Keep the waits for the claim and the parent's notice bounded.
+- Link a background child to its OmO task before OmO claims it idle. Task metadata and a
+  `call_omo_agent` result that names a session link through `IdleHolds.link`, which keeps the
+  link until the bridge adopts that session and hands it on with the child; a `Session ID: pending`
+  result queues its task instead. Never link by description: twins share one. In
+  [notices.ts](./notices.ts), a retrying notice also matches a description followed by
+  ` via <source>`; other notices match it exactly or by `description [`.
 
 ## Events, prompts, and messages
 
@@ -67,10 +73,26 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 - Keep prompt overrides in the user record's `omsago.client` metadata. In [state.ts](./state.ts),
   resolve and consume them per primary turn so a queued prompt can't change an earlier request.
   A native model switch recorded after the latest user record supersedes only that record's
-  variant override. Keep its other overrides for the same turn.
+  variant override. Keep its other overrides for the same turn. A prompt body's top-level
+  `reasoningEffort`, which OmO's fallback retry sends, is stored as `options.reasoningEffort`
+  unless the body sets that option itself.
 - Use the same projection in [messages.ts](./messages.ts) for reads, sync replies, and event
   diffs. Keep message and part IDs stable across snapshots. Name a tool part and its arguments
   through `legacyName` and `legacyArguments`, since OmO matches history against legacy names.
+
+## Drift
+
+- Report drift only through [drift.ts](../drift.ts). It warns once per key, never throws, and
+  never changes what the bridge does.
+- History reads tolerate what this build doesn't know. Projection skips an unknown record type,
+  assistant content kind, or tool status with `skippedVariant` from a `never`-typed default, so
+  adding a union member still fails the typecheck, and every other part keeps its ID. Stored
+  `omsago.client` or `omsago.markers` of the wrong shape reads as absent through
+  `ignoredMetadata`. Both warn once per session and kind. Incoming prompts stay strict.
+- `driftedContract` warns once per process and kind when OmO's contracts change: an unknown
+  background task header (it still counts as a notice), a registry task that fails even the
+  general `registryTask` shape (later attempts are normal), or an unreadable continuation
+  marker (it still means no stop).
 
 See [client.test.ts](../../tests/client.test.ts) for compatibility coverage of route contracts,
 reload handoff, location scoping, and event recovery.

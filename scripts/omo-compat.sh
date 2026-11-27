@@ -21,33 +21,52 @@ shift 2
 mkdir -p "$HOME" "$TMPDIR" "$scratch/candidate" "$scratch/checkout"
 cd -- "$scratch"
 
-number='(0|[1-9][0-9]*)'
-stable="$number\.$number\.$number"
-id='(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)'
-exact="$stable(-$id(\.$id)*)?(\+[0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*)?"
-case "$#:${1:-}" in
+source "$repo/scripts/compat-versions.sh"
+mode=${1:-}
+case "$#:$mode" in
   1:latest)
-    version=$(npm view oh-my-openagent dist-tags.latest)
-    [[ "$version" =~ ^$stable$ ]] || { echo 'latest is not an exact stable OmO version' >&2; exit 1; }
+    versions=$(npm view oh-my-openagent dist-tags.latest)
+    [[ "$versions" =~ ^$stable$ ]] || { echo 'latest is not an exact stable OmO version' >&2; exit 1; }
     ;;
+  1:listed) versions= ;;
   2:exact)
-    version=$2
-    [[ "$version" =~ ^$exact$ ]] || { echo 'Expected an exact OmO version' >&2; exit 1; }
+    versions=$2
+    [[ "$versions" =~ ^$exact$ ]] || { echo 'Expected an exact OmO version' >&2; exit 1; }
     ;;
-  *) echo 'Usage: bash scripts/omo-compat.sh latest | exact VERSION' >&2; exit 1 ;;
+  *) echo 'Usage: bash scripts/omo-compat.sh latest | exact VERSION | listed' >&2; exit 1 ;;
 esac
-
-npm install --prefix "$scratch/candidate" --ignore-scripts --no-audit --no-fund \
-  --no-save --package-lock=false "oh-my-openagent@$version"
-candidate="$scratch/candidate/node_modules/oh-my-openagent"
-test -f "$candidate/package.json"
 
 cd -- "$scratch/checkout"
 cp -R "$repo/src" "$repo/tests" "$repo/package.json" "$repo/bun.lock" .
+# The copied manifest is the list of record, the same one the copied source reads.
+if [[ "$mode" == listed ]]; then
+  versions=$(qualified_versions package.json oh-my-openagent)
+fi
 bun install --frozen-lockfile --ignore-scripts
 # Only the OmO module is swapped; in particular, the host and its SDK stay frozen.
 mv node_modules/oh-my-openagent "$scratch/frozen-omo"
-ln -s "$candidate" node_modules/oh-my-openagent
-bun run tests/fixtures/omo-compat.ts "$version" "$candidate"
-bun test tests/omo-files.test.ts
+
+# Every command is checked: a failing command inside a function called from `||` does not stop it.
+check() {
+  local version=$1
+  local prefix="$scratch/candidate/$1"
+  local candidate="$prefix/node_modules/oh-my-openagent"
+  printf 'Checking oh-my-openagent@%s\n' "$version"
+  mkdir -p "$prefix" || return 1
+  npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
+    --no-save --package-lock=false "oh-my-openagent@$version" || return 1
+  test -f "$candidate/package.json" || return 1
+  ln -sfn "$candidate" node_modules/oh-my-openagent || return 1
+  bun run tests/fixtures/omo-compat.ts "$version" "$candidate" || return 1
+  bun test tests/omo-files.test.ts
+}
+
+failed=
+for version in $versions; do
+  check "$version" || failed="$failed $version"
+done
+if [[ -n "$failed" ]]; then
+  printf 'OmO compatibility failed for:%s\n' "$failed" >&2
+  exit 1
+fi
 ISOLATED

@@ -6,7 +6,7 @@ import type { Part, UserMessage } from "@opencode-ai/sdk";
 import { CompatibilityError, metadata } from "../domains/value.js";
 import { clientMetadata, promptOverrides } from "../client/state.js";
 import { BridgeError, assertNever } from "../client/errors.js";
-import { MessageRole, PartKind } from "../enums.js";
+import { AgentMode, MessageRole, PartKind } from "../enums.js";
 import { LegacyHook } from "../hooks.js";
 import {
   checkedMention,
@@ -33,15 +33,28 @@ export async function transformPrompt(
   if (hooks[chatMessageKey] === undefined)
     return readDraftFileProvenance(event.metadata?.[promptFilesMetadata], event.prompt.files ?? []);
   const session = await context.session.get({ sessionID: event.sessionID });
-  const selected =
-    session.model ??
-    (await context.model.default({ location: { directory: context.location.directory } })).data;
+  const location = { directory: context.location.directory };
+  // Without a session model, the host runs the turn on the model of the session's agent, or of the
+  // default agent it lists first, if that model is available, and otherwise on the default model.
+  const listed = session.model === undefined ? (await context.agent.list({ location })).data : [];
+  const agentModel = (
+    session.agent === undefined
+      ? listed.find((agent) => agent.mode !== AgentMode.Subagent && !agent.hidden)
+      : listed.find((agent) => agent.id === session.agent)
+  )?.model;
+  const available =
+    agentModel !== undefined &&
+    (await context.model.list({ location })).data.some(
+      (entry) => entry.providerID === agentModel.providerID && entry.id === agentModel.id,
+    );
+  const inherited = session.model ?? (available ? agentModel : undefined);
+  const selected = inherited ?? (await context.model.default({ location })).data;
   if (selected === null)
     throw new BridgeError(404, "No default model is available for this session");
   const model = { providerID: selected.providerID, modelID: selected.id };
   const identity = { sessionID: event.sessionID, messageID: event.messageID };
   const stored = promptOverrides.parse(event.metadata?.[clientMetadata] ?? {});
-  const variant = stored.variant ?? session.model?.variant;
+  const variant = stored.variant ?? inherited?.variant;
   const message: UserMessage & { variant?: unknown } = {
     id: event.messageID,
     sessionID: event.sessionID,

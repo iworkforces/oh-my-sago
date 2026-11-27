@@ -29,25 +29,43 @@ export const delegationScript: Script = async (request) => {
     return blocked;
   }
   if (text.includes("omsago_CHILD_OK")) return answer("child complete");
-  const mode = ["omsago_SYNC", "omsago_BACKGROUND", "omsago_FAILURE", "omsago_CANCEL"].find(
-    (name) => text.includes(name),
-  );
+  const mode = [
+    "omsago_SYNC",
+    "omsago_BACKGROUND",
+    "omsago_FAILURE",
+    "omsago_CANCEL",
+    "omsago_AGENTS",
+  ].find((name) => text.includes(name));
   assert.ok(mode !== undefined, text);
   const results = request.prompt
     .flatMap((message) => (message.role === MessageRole.Tool ? message.content : []))
     .filter((part) => part.type === ContentKind.ToolResult);
-  const call = (name: string, input: JsonRecord) => ({
+  const calls = (...called: [name: string, input: JsonRecord][]) => ({
     ...answer(""),
-    content: [
-      {
-        type: ContentKind.ToolCall,
-        toolCallId: `${mode}:${name}`,
-        toolName: name,
-        input: JSON.stringify(input),
-      },
-    ],
+    content: called.map(([name, input], index) => ({
+      type: ContentKind.ToolCall,
+      toolCallId: `${mode}:${name}:${index}`,
+      toolName: name,
+      input: JSON.stringify(input),
+    })),
     finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
   });
+  const call = (name: string, input: JsonRecord) => calls([name, input]);
+  // Two background agents alike in description, each released by OmO's notice of its own task.
+  if (mode === "omsago_AGENTS")
+    return results.length === 0
+      ? calls(
+          ...["one", "two"].map((twin): [string, JsonRecord] => [
+            "call_omo_agent",
+            {
+              description: "Twin research",
+              prompt: `omsago_CHILD_OK twin ${twin}`,
+              subagent_type: OmoAgentName.Explore,
+              run_in_background: true,
+            },
+          ]),
+        )
+      : answer("omsago ready");
   if (results.length === 0)
     return call("task", {
       description: "Verify delegated execution",

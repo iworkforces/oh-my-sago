@@ -8,7 +8,8 @@ import type {
 } from "@opencode-ai/sdk";
 import { z } from "zod";
 import { MessageRole, PartKind, RecordType, SessionOutcome, ToolStateStatus } from "../enums.js";
-import { assertNever, BridgeError } from "./errors.js";
+import { skippedVariant } from "../drift.js";
+import { BridgeError } from "./errors.js";
 import {
   assistantEntry,
   type LegacyAssistant,
@@ -88,7 +89,8 @@ function* projectedMessages(
       case RecordType.Compaction:
         break;
       default:
-        assertNever(record);
+        // A newer host's record: the records around it project as if it were absent.
+        skippedVariant(session.id, "record type", record);
     }
   }
   if (pending !== undefined) yield pending;

@@ -6,6 +6,7 @@ import { readOmoConfig } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
 import { LegacyTool } from "./enums.js";
 import { pluginID } from "./plugin-id.js";
+import { warnUnqualified } from "./qualification.js";
 import { registerSessions } from "./session/index.js";
 import { subagentsRpc } from "./subagents.js";
 import { toastRpc } from "./toast.js";
@@ -19,6 +20,7 @@ const plugin: Plugin.Plugin = Plugin.define({
     await using stack = new AsyncDisposableStack();
     const toasts = await context.rpc.register(toastRpc, {});
     stack.defer(toasts.dispose);
+    warnUnqualified(context.app.version);
     const bridge = createClientBridge(context, toasts.events);
     stack.defer(bridge.close);
     const discovery = await registerUserDiscovery(context);
@@ -62,17 +64,25 @@ const plugin: Plugin.Plugin = Plugin.define({
       console.warn(
         "omsago: OmO hashline_edit is unsupported on OpenCode v2. Keeping the host's native edit tool when available; set hashline_edit to false to stop this warning.",
       );
-    stack.defer(
-      await registerDomains(
-        context,
-        hashline ? { ...hooks, tool: tools } : hooks,
-        config.data,
-        bridge.observer,
-      ),
-    );
-    stack.defer(await registerSessions(context, hooks, bridge.sessionState, bridge.observer));
     // OmO read its config as it set up, once it had moved older config files into place.
     const omo = readOmoConfig(context.location.directory, process.env);
+    const domains = await registerDomains(
+      context,
+      hashline ? { ...hooks, tool: tools } : hooks,
+      config.data,
+      bridge.observer,
+    );
+    stack.defer(domains.dispose);
+    stack.defer(
+      await registerSessions(
+        context,
+        hooks,
+        bridge.sessionState,
+        bridge.observer,
+        domains.tuning,
+        omo.disabledHooks,
+      ),
+    );
     await bridge.start(hooks, {
       notices: !omo.disabledHooks.has(backgroundNotificationHook),
       taskTtlMs: omo.taskTtlMs,

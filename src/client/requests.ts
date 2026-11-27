@@ -127,6 +127,7 @@ export const promptBody: z.ZodObject<
     model: z.ZodOptional<ModelSchema>;
     agent: OptionalString;
     variant: OptionalString;
+    reasoningEffort: OptionalString;
     noReply: OptionalBoolean;
     system: OptionalString;
     tools: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodBoolean>>;
@@ -145,6 +146,8 @@ export const promptBody: z.ZodObject<
     model: model.optional(),
     agent: z.string().optional(),
     variant: z.string().optional(),
+    // OmO's runtime fallback retries with the fallback model's effort at the top level.
+    reasoningEffort: z.string().optional(),
     noReply: z.boolean().optional(),
     system: z.string().optional(),
     tools: z.record(z.string(), z.boolean()).optional(),

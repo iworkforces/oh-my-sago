@@ -8,6 +8,7 @@ export const DomainFixtureAgent = {
     Control: "bridge-seeded-control",
     Unsupported: "bridge-seeded-unsupported",
     Steps: "bridge-seeded-steps",
+    Tuning: "bridge-seeded-tuning",
     Permission: "bridge-seeded-permission",
     Disabled: "bridge-seeded-disabled",
   },
@@ -18,3 +19,6 @@ export const DomainFixturePatch = {
   file: "native-patch.txt",
   text: "*** Begin Patch\n*** Add File: native-patch.txt\n+patched natively\n*** End Patch",
 } as const;
+
+/** A prompt OmO's think mode reads, which the user's `-high` agent model leaves without a variant. */
+export const agentModelPrompt = "Think about the agent model.";

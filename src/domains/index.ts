@@ -5,7 +5,7 @@ import { z } from "zod";
 import { permissionEffects } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
 import { LegacyHook, NativePermissionHook, NativeShellHook } from "../hooks.js";
-import { registerAgents } from "./agents.js";
+import { type AgentTuning, registerAgents } from "./agents.js";
 import { registerCommands } from "./commands.js";
 import { registerMcp } from "./mcp.js";
 import { legacyAction } from "./permissions.js";
@@ -36,10 +36,11 @@ export async function registerDomains(
   hooks: Hooks,
   config: Config,
   observer: LegacyObserver,
-): Promise<() => Promise<void>> {
+): Promise<{ readonly dispose: () => Promise<void>; readonly tuning: AgentTuning }> {
   await using scope = new AsyncDisposableStack();
   await hooks.config?.(config);
-  scope.defer((await registerAgents(context, config, Object.keys(hooks.tool ?? {}))).dispose);
+  const agents = await registerAgents(context, config, Object.keys(hooks.tool ?? {}));
+  scope.defer(agents.dispose);
   scope.defer((await registerCommands(context, hooks, config, observer)).dispose);
   scope.defer((await registerMcp(context, config)).dispose);
   scope.defer(
@@ -102,5 +103,5 @@ export async function registerDomains(
     ).dispose,
   );
   const owned = scope.move();
-  return () => owned.disposeAsync();
+  return { dispose: () => owned.disposeAsync(), tuning: agents.tuning };
 }

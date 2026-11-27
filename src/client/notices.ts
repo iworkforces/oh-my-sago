@@ -1,8 +1,13 @@
+import { driftedContract } from "../drift.js";
 import { hideMarkers } from "../session/markers.js";
 import { reminderBlock } from "../session/messages.js";
 
 /** A header line of OmO's background task notice, such as `[BACKGROUND TASK RESULT READY]`. */
 const noticeHeader = /^\[(?:ALL )?BACKGROUND TASKS? [^\]\n]+\]$/m;
+const noticeHeaders = new RegExp(noticeHeader.source, "gm");
+/** The headers OmO 5.1.84 gives its notices, each a whole line. */
+const knownHeader =
+  /^\[(?:BACKGROUND TASK (?:RESULT READY|COMPLETED|ERROR|CANCELLED|INTERRUPTED|RETRYING|RETRY SESSION READY)|ALL BACKGROUND TASKS (?:COMPLETE|FINISHED - \d+ FAILED))\]$/;
 /** The header line of OmO's last notice to a parent, sent once none of its tasks still runs. */
 const lastNoticeHeader = /^\[ALL BACKGROUND TASKS (?:COMPLETE|FINISHED[^\]\n]*)\]$/m;
 /** A header line of a notice OmO wants the parent to answer: its last one, or a task's failure. */
@@ -10,6 +15,10 @@ const replyHeader =
   /^\[(?:ALL BACKGROUND TASKS (?:COMPLETE|FINISHED[^\]\n]*)|BACKGROUND TASK (?:ERROR|CANCELLED|INTERRUPTED))\]$/m;
 /** The header line of OmO's notices that it runs a task again, in a new session. */
 const rerunHeader = /^\[BACKGROUND TASK RETRY(?:ING| SESSION READY)\]$/m;
+/** The header of OmO's notice that it requeued a task, whose description it follows with a source. */
+const retryingHeader = /^\[BACKGROUND TASK RETRYING\]$/m;
+/** What that notice adds after the description: ` via <source>`, such as ` via session.error`. */
+const retrySource = /^ via [a-z][\w.:-]*$/;
 /** OmO's title for a background task's session: `[category] description (@agent subagent)`. */
 const taskTitle = /^(.+) \(@[^()\n]+ subagent\)$/;
 const taskCategory = /^\[[^\]\n]*\] (.+)$/;
@@ -29,8 +38,20 @@ const cancelledTask = /^(?:Pending task|Task) cancelled successfully\n\nTask ID:
 const cancelledSummary = /^Cancelled \d+ background task\(s\):\n/;
 const cancelledRow = /^\| `([^`\n]+)` \|/gm;
 
+/** The background task headers in a text that OmO's notices are not known to use. */
+export function unknownNoticeHeaders(text: string): string[] {
+  return (text.match(noticeHeaders) ?? []).filter((header) => !knownHeader.test(header));
+}
+
+/**
+ * Whether a text holds one of OmO's notices, by any background task header. A header this build
+ * does not know still counts, and is reported once as drift.
+ */
 export function isNotice(text: string): boolean {
-  return noticeHeader.test(text);
+  if (!noticeHeader.test(text)) return false;
+  const [header] = unknownNoticeHeaders(text);
+  if (header !== undefined) driftedContract("background task notice header", { header });
+  return true;
 }
 
 export function isLastNotice(text: string): boolean {
@@ -65,15 +86,23 @@ interface NoticeTask {
   readonly id: string | undefined;
   /** The task's description, which the last notice's summary follows with a status. */
   readonly named: string | undefined;
+  /** Whether the notice says OmO requeued the task, naming it with the source of the failure. */
+  readonly retrying: boolean;
 }
 
 /** The tasks OmO's notices name, each one `<system-reminder>` block. */
 function noticeTasks(text: string): NoticeTask[] {
   return (text.match(reminderBlock) ?? [text]).flatMap((block) => {
-    const listed = [...block.matchAll(listedTask)].map(([, id, named]) => ({ id, named }));
+    const listed = [...block.matchAll(listedTask)].map(([, id, named]) => ({
+      id,
+      named,
+      retrying: false,
+    }));
     const id = noticeTaskID.exec(block)?.[1];
     const named = noticeTaskDescription.exec(block)?.[1];
-    return id === undefined && named === undefined ? listed : [...listed, { id, named }];
+    return id === undefined && named === undefined
+      ? listed
+      : [...listed, { id, named, retrying: retryingHeader.test(block) }];
   });
 }
 
@@ -130,8 +159,9 @@ export function taskTitles(
 /**
  * Whether a notice may concern the background task of a session with this title, running one of
  * these tasks if OmO reported which. OmO names a task in its notices by its id and description,
- * which also titles the task's session. A session of unknown tasks goes by its description, or
- * with any notice if its title names none, but never with the tasks OmO reported others run.
+ * which also titles the task's session, and adds the failure's source to the description when it
+ * requeues the task. A session of unknown tasks goes by its description, or with any notice if its
+ * title names none, but never with the tasks OmO reported others run.
  */
 export function concerns(
   notice: string,
@@ -147,10 +177,15 @@ export function concerns(
   const uncategorized = taskCategory.exec(stem)?.[1];
   const descriptions = uncategorized === undefined ? [stem] : [stem, uncategorized];
   return open.some(
-    ({ named }) =>
+    ({ named, retrying }) =>
       named !== undefined &&
       descriptions.some(
-        (description) => named === description || named.startsWith(`${description} [`),
+        (description) =>
+          named === description ||
+          named.startsWith(`${description} [`) ||
+          (retrying &&
+            named.startsWith(description) &&
+            retrySource.test(named.slice(description.length))),
       ),
   );
 }

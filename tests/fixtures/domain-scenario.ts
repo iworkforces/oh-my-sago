@@ -24,6 +24,7 @@ const agents = z.object({
       permissions: z.array(
         z.object({ action: z.string(), resource: z.string().optional(), effect: z.string() }),
       ),
+      request: z.json().optional(),
     }),
   ),
 });
@@ -68,6 +69,8 @@ assert.ok(
     (rule) => rule.action === NativeAction.Edit && rule.effect === PermissionEffect.Deny,
   ),
 );
+// OmO's agent tuning stays off the native agent; the tuning registerDomains returns carries it.
+assert.deepEqual(agent.request, { settings: {}, headers: {}, body: {} });
 // A legacy `task` rule is the native `subagent` action.
 assert.ok(
   agent.permissions.some(
@@ -127,7 +130,12 @@ assert.equal(
 // Broken legacy overrides of native agents remove them instead of keeping their looser rules.
 const agentIds = new Set(inventory.map((item) => item.id));
 assert.ok(agentIds.has("bridge-seeded-control"), JSON.stringify(inventory));
-for (const id of ["bridge-seeded-steps", "bridge-seeded-permission", "bridge-seeded-disabled"])
+for (const id of [
+  "bridge-seeded-steps",
+  "bridge-seeded-tuning",
+  "bridge-seeded-permission",
+  "bridge-seeded-disabled",
+])
   assert.equal(agentIds.has(id), false, `${id} must be removed`);
 
 // Malformed MCP entries are skipped, but a malformed toggle with enabled: false still disables.
@@ -183,6 +191,21 @@ const observed = async () =>
     .trim()
     .split("\n")
     .map((line) => observation.parse(JSON.parse(line)));
+// Each valid agent's tuning comes back by name, its unknown fields over its options as in v1.
+assert.deepEqual(
+  z.record(z.string(), z.json()).parse(await Bun.file(join(directory, "tuning.json")).json()),
+  {
+    [DomainFixtureAgent.Main]: {
+      fixtureAgentOption: true,
+      reasoningEffort: "low",
+      thinking: { type: "enabled", budgetTokens: 2048 },
+      textVerbosity: "high",
+      temperature: 0.4,
+      topP: 0.6,
+      maxTokens: 1234,
+    },
+  },
+);
 // The observer sees the echo's call with the arguments the legacy hook left it, its progress, and
 // its output before the legacy hook changed it.
 assert.deepEqual(

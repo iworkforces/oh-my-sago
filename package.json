@@ -1,6 +1,6 @@
 {
   "name": "omsago",
-  "version": "1.1.100",
+  "version": "1.1.105",
   "description": "It codes like a SWEE would, another lobster way 🦞",
   "keywords": [
     "coding-agent",
@@ -95,5 +95,14 @@
       "optional": true
     }
   },
-  "packageManager": "bun@1.4.5"
+  "packageManager": "bun@1.4.5",
+  "qualified": {
+    "@opencode/cli": [
+      "2.4.1",
+      "2.4.2"
+    ],
+    "oh-my-openagent": [
+      "5.1.84"
+    ]
+  }
 }

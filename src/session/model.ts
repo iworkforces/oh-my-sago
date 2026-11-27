@@ -1,9 +1,10 @@
 import type { Plugin } from "@opencode/plugin";
-import type { SessionRequest } from "@opencode/plugin/promise/session";
+import type { SessionContext } from "@opencode/plugin/promise/session";
 import type { Model, UserMessage } from "@opencode-ai/sdk";
 import type { Hooks, ProviderContext } from "@opencode-ai/plugin";
 import { BridgeError } from "../client/errors.js";
 import { latestUserInfo } from "../client/messages.js";
+import type { AgentTuning } from "../domains/agents.js";
 import { errorMessage, metadata } from "../domains/value.js";
 import { ErrorName, MessageRole, ModelCapabilityFormat } from "../enums.js";
 import type { LegacyHook } from "../hooks.js";
@@ -193,9 +194,53 @@ export async function requestModel(
   return { model, provider };
 }
 
+const textVerbosity = "textVerbosity";
+const maxTokens = "maxTokens";
+const isSettings = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null;
+
+/**
+ * Merges the request agent's legacy options into a request's options before the prompt overrides,
+ * which win over them. As in OpenCode v1 they sit above the model's settings and below the selected
+ * variant's, so a key the variant sets keeps its value. An agent's `textVerbosity` replaces the
+ * host's default unless the model or variant sets one. Its `maxTokens` stays within the output
+ * limit the host already set for the request, or else the model's, when the model reports one.
+ */
+export async function seedAgentOptions(
+  context: Plugin.Context,
+  request: Pick<SessionContext, "agent" | "model" | "options">,
+  tuning: AgentTuning,
+): Promise<void> {
+  const options = tuning.get(request.agent);
+  if (options === undefined) return;
+  const models = await context.model.list({ location: { directory: context.location.directory } });
+  const model = models.data.find(
+    (entry) => entry.providerID === request.model.providerID && entry.id === request.model.id,
+  );
+  if (model === undefined) return;
+  const selected = model.variants.find((entry) => entry.id === request.model.variant);
+  const sets = (settings: unknown, key: string) =>
+    isSettings(settings) && settings[key] !== undefined;
+  const hostLimit = request.options.maxTokens;
+  const outputLimit = hostLimit ?? (model.limit.output > 0 ? model.limit.output : undefined);
+  for (const [key, value] of Object.entries(options)) {
+    if (sets(selected?.settings, key)) continue;
+    if (key === textVerbosity && sets(model.settings, key)) continue;
+    request.options[key] =
+      key === maxTokens && typeof value === "number" && outputLimit !== undefined
+        ? Math.min(value, outputLimit)
+        : value;
+  }
+}
+
+/**
+ * The legacy `chat.params` and `chat.headers` input for a request: its agent and the model it runs
+ * on, which may be the agent's when the session selected none, with the latest user message's
+ * identity.
+ */
 export async function requestContext(
   context: Plugin.Context,
-  request: Pick<SessionRequest, "sessionID" | "model"> & { readonly agent?: string },
+  request: Pick<SessionContext, "sessionID" | "model" | "agent">,
   selection?: Awaited<ReturnType<typeof requestModel>>,
 ): Promise<Parameters<NonNullable<Hooks[typeof LegacyHook.ChatParams]>>[0]> {
   const [{ model, provider }, session, records] = await Promise.all([
@@ -203,20 +248,26 @@ export async function requestContext(
     context.session.get({ sessionID: request.sessionID }),
     context.session.context({ sessionID: request.sessionID }),
   ]);
+  const { agent } = request;
   const message: UserMessage = latestUserInfo(session, records) ?? {
     id: `${request.sessionID}:request`,
     sessionID: request.sessionID,
     role: MessageRole.User,
     time: { created: session.time.created },
-    agent: session.agent ?? "",
+    agent,
     model: { providerID: model.providerID, modelID: model.id },
   };
   const { variant } = request.model;
   return {
     sessionID: request.sessionID,
-    agent: request.agent ?? session.agent ?? "",
+    agent,
     model,
     provider,
-    message: { ...message, ...(variant === undefined ? {} : { variant }) },
+    message: {
+      ...message,
+      agent,
+      model: { providerID: model.providerID, modelID: model.id },
+      ...(variant === undefined ? {} : { variant }),
+    },
   };
 }
