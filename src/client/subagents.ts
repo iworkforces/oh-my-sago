@@ -17,22 +17,27 @@ export function subagentSnapshot(
 ): SubagentSnapshot {
   const { busy, idle } = session.time;
   if (session.parentID === undefined || busy === undefined) return { session };
+  const busyNow = isBusy(session);
 
   // Context is in native message order. A waiting child has one terminal marker to skip:
   // the model belongs to the execution that parked it, not one before that execution.
   const end =
-    idle === undefined || isBusy(session)
+    idle === undefined || busyNow
       ? records.length
       : records.findLastIndex(
           (record) => record.type === RecordType.Idle && record.time.created <= idle,
         );
+  // Context is read after the session, so a session still reported busy can already have this
+  // execution's own idle marker. Only an earlier execution's marker means this one ran no step.
   const latest = records.findLast(
     (record, index) =>
-      index < end && (record.type === RecordType.Assistant || record.type === RecordType.Idle),
+      index < end &&
+      (record.type === RecordType.Assistant ||
+        (record.type === RecordType.Idle && !(busyNow && record.time.created >= busy))),
   );
   const resolved =
     latest?.type === RecordType.Assistant && latest.time.created >= busy ? latest.model : undefined;
-  if (resolved !== undefined || session.model !== undefined || isBusy(session))
+  if (resolved !== undefined || session.model !== undefined || busyNow)
     return { session, model: resolved ?? session.model };
   // A move records its own idle without a step, so the execution that parked a moved session ran
   // no model: the session keeps the one its last step ran on.
