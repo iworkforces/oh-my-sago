@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { OpenCode } from "@opencode/client";
 import { z } from "zod";
 import {
   AgentMode,
@@ -64,6 +65,7 @@ const stateFiles = async () =>
     .filter((path) => !/^\.omo\/run-continuation\/ses_[\w-]+\.json$/.test(path))
     .sort();
 const filesAtStartup = await stateFiles();
+const opencode = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });
 
 const session = z.object({
   id: z.string(),
@@ -107,9 +109,49 @@ const assistantParts = (messages: z.infer<typeof records>["data"]) =>
   );
 const goal = (mode: string) => [mode, f.parent, f.constraint].join("\n");
 
-async function turn(id: string, text: string) {
+// Answers the turn's one question form, if `choice` is given, with the option labelled `choice`.
+async function send(id: string, text: string, choice: string | undefined) {
+  if (choice === undefined) {
+    await host.request("/api/session/" + id + "/prompt", { text });
+    return;
+  }
+  const subscription = new AbortController();
+  const stream = opencode.event.subscribe({
+    types: ["form.created"],
+    signal: subscription.signal,
+  });
+  const forms = stream[Symbol.asyncIterator]();
+  try {
+    const connected = await forms.next();
+    assert.ok(connected.done !== true && connected.value.type === "server.connected");
+    const pending = forms.next();
+    await host.request("/api/session/" + id + "/prompt", { text });
+    const timer = setTimeout(() => {
+      subscription.abort(new Error("No question form reached the scenario"));
+    }, 20_000);
+    const created = await pending.finally(() => {
+      clearTimeout(timer);
+    });
+    assert.ok(created.done !== true && created.value.type === "form.created");
+    const { form } = created.value.data;
+    const [field] = form.fields;
+    const options = field !== undefined && "options" in field ? (field.options ?? []) : [];
+    const option = options.find(({ label }) => label === choice);
+    assert.ok(form.sessionID === id && field !== undefined && option, JSON.stringify(form));
+    await opencode.session.form.reply({
+      sessionID: id,
+      formID: form.id,
+      answer: { [field.key]: field.type === "multiselect" ? [option.value] : option.value },
+    });
+  } finally {
+    subscription.abort();
+    await forms.return?.();
+  }
+}
+
+async function turn(id: string, text: string, choice?: string) {
   const priorChildren = new Set((await childrenOf(id)).map((child) => child.id));
-  await host.request("/api/session/" + id + "/prompt", { text });
+  await send(id, text, choice);
   await host.request("/api/session/" + id + "/command", { name: "fixture-wait", text: "" });
   const messages = await history(id);
   const latest = messages.slice(
@@ -213,7 +255,7 @@ const preflight = (mode: string): Stage => ({
   firstLine: f.preflight,
   includes: [goal(mode)],
 });
-const initial: Stage = { agent: "fathos", result: f.draft, includes: [f.advice] };
+const initial: Stage = { agent: "fathos", result: f.draft, includes: [f.advice, f.child] };
 const review = (draft: string, result: string): Stage => ({
   agent: f.momus,
   result,
@@ -225,7 +267,13 @@ const rejected = review(f.draft, "[REJECT] " + f.blocker);
 const revision: Stage = {
   agent: "fathos",
   result: f.revised,
-  includes: [f.advice, f.draft, f.blocker],
+  includes: [f.advice, f.child, f.draft, f.blocker, f.revise],
+};
+const asking: Stage = {
+  agent: "fathos",
+  result: [f.questions, f.question].join("\n"),
+  includes: [f.advice, f.child],
+  excludes: [f.choice],
 };
 
 await verify(await turn(await create(), goal(modes.skip)), [], "denied");
@@ -251,6 +299,43 @@ await verify(
 await verify(
   await turn(await create(), goal(modes.second)),
   [preflight(modes.second), initial, rejected, revision, review(f.revised, f.secondRejection)],
+  "not-approved",
+);
+// Fathos interviews the user once, through Sisyphus's question tool, before its first draft.
+const interviewed = await turn(await create(), goal(modes.interview), f.choice);
+await verify(interviewed, [
+  preflight(modes.interview),
+  asking,
+  {
+    agent: "fathos",
+    result: f.interviewDraft,
+    includes: [f.advice, f.child, f.question, f.choice],
+  },
+  {
+    agent: f.momus,
+    result: f.interviewApproval,
+    firstLine: f.inlinePlan,
+    includes: [f.interviewDraft, f.question, f.choice, f.parent, f.constraint],
+    excludes: [f.decoy],
+  },
+]);
+assert.match(interviewed.tasks.at(-1)?.state?.content?.[0]?.text ?? "", /^Plan approved:/);
+assert.ok(
+  assistantParts(interviewed.messages).some(
+    (part) =>
+      part.type === PartKind.Tool &&
+      part.name === "question" &&
+      part.state?.status === ToolStateStatus.Completed,
+  ),
+  JSON.stringify(interviewed.messages),
+);
+await verify(
+  await turn(await create(), goal(modes.reask), f.choice),
+  [
+    preflight(modes.reask),
+    asking,
+    { agent: "fathos", result: [f.questions, f.followUp].join("\n"), includes: [f.choice] },
+  ],
   "not-approved",
 );
 await verify(await turn(await create(), goal(modes.background)), [], "denied");

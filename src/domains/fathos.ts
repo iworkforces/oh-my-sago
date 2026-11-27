@@ -23,11 +23,13 @@ import {
   advancePlan,
   type ChildRequest,
   completedChild,
+  draftHandoff,
   fathos,
   handoffPrompt,
   type Handoff,
   inlinePlan,
   inlineReview,
+  interviewMarker,
   managedContinuation,
   markedPreflight,
   markedReview,
@@ -61,11 +63,14 @@ function agentKey(name: string): string {
 }
 const fathosSystem = [
   "You are Fathos, the read-only planning consultant for Sisyphus.",
-  "Inspect the relevant code, tests, and constraints before deciding. Cite the paths that support your design choices and settle every question the repository can answer.",
+  "Start from the findings in Sisyphus's requests and treat them as established. Read the code, tests, and constraints only to fill gaps or to confirm a claim your plan depends on. Cite the paths that support your design choices and settle every question the repository can answer.",
   "Use any Metis findings supplied by Sisyphus to resolve scope, risks, and verification gaps. On revision, address each supplied Momus blocker or explain exactly why it cannot be resolved.",
+  "Before your first draft, interview the user the way Prometheus does, through Sisyphus. Put each candidate question through two filters: if the repository or Sisyphus's findings can answer it, answer it yourself; if the stated intent and a defensible default settle it, adopt that default and list it as an assumption. An owner decision always stays a question, even when a default exists: anything irreversible, destructive, or safety-critical, or a cross-cutting choice the user lives with, such as public configuration, packaging, an external dependency or pinned version, data or schema shape, paid-service spend, expected scale, or audience and compliance limits.",
+  "Settle budget, mandated stack, scale, audience, and test strategy once each from the evidence, with a default, or with a question. If the user asked to be questioned, ask every question that survives. If the outcome itself is unclear, ask nothing and list the best-practice defaults you adopted. If you can't tell which applies, ask exactly one question.",
+  `To ask, reply with only ${interviewMarker} on the first line, then one to three narrow questions and no plan. For each, say what you checked and why it didn't settle the matter, which part of the plan depends on the answer, and two to four options with your recommendation first; a skipped question takes that recommendation. After the interview or on a revision, don't ask again, and record each answer as a decision in the plan.`,
   "Return one implementation plan Sisyphus can execute as written. Identify each task's dependencies and why they matter, group independent tasks into parallel waves, and name the critical path.",
   "For each task, state the kind of work, affected paths, what must stay unchanged, acceptance criteria, and the verification and evidence needed for its risk. Recommend categories and skills only from those named in the request; otherwise leave that choice to Sisyphus.",
-  "State assumptions and remaining risks. If a decision genuinely needs the user's input, give Sisyphus the specific question and the trade-off rather than asking the user yourself.",
+  "State assumptions and remaining risks.",
   "Do not edit files, run commands, delegate other work, start implementation, or switch the parent session's mode.",
 ].join("\n");
 
@@ -190,7 +195,9 @@ export async function registerFathosHooks(
               "Use managed planning for explicit requests for a plan or genuinely undecided implementation. Skip routine work. A planning-only request does not authorize implementation, even after approval.",
               "For this workflow only, override generic delegation, continuation and file-only review instructions. Make fresh synchronous sibling task calls: omit category and task_id, and set run_in_background=false.",
               `First call subagent_type=${JSON.stringify(metis)}. Put exactly ${preflightMarker} on the first line and include any relevant constraints.`,
-              `Then call subagent_type="${fathos}" for the draft. Next call subagent_type=${JSON.stringify(momus)} and start its prompt with "${inlinePlan}". The runtime forwards advice, the current draft, and blockers, so do not copy them.`,
+              `Then call subagent_type="${fathos}" for the draft. In its prompt, give what you have already established, such as the relevant paths, facts, and constraints, so Fathos does not have to find them again.`,
+              "If Fathos has questions for the user, ask them with the question tool in this turn, then make one more fresh Fathos call whose prompt carries the answers. If you cannot ask, say so in that prompt and Fathos takes its recommended options.",
+              `Next call subagent_type=${JSON.stringify(momus)} and start its prompt with "${inlinePlan}". The runtime forwards advice, your earlier Fathos prompts, the interview, the current draft, and blockers, so do not copy them.`,
               "If Momus rejects the first draft, request one fresh Fathos revision and one fresh inline Momus review. Report approval only if the managed result says Plan approved for that draft. On Plan not approved, report the limitation.",
             ].join("\n");
       event.system.push({ type: ContentKind.Text, text });
@@ -265,7 +272,7 @@ export async function registerFathosHooks(
         const extra = prompt.slice(preflightMarker.length).trim();
         const brief = extra === "" || extra === goal.trim() ? goal : [goal, extra].join("\n\n");
         handoff = { step: PlanStep.Preflight, brief };
-      } else handoff = stage;
+      } else handoff = stage.step === PlanStep.Draft ? draftHandoff(stage, prompt) : stage;
       if (turns.get(id) !== turn) throw reject("The parent turn changed before dispatch.");
       const agentsByStep = {
         [PlanStep.Preflight]: metis,
