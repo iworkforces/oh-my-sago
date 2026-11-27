@@ -16,11 +16,12 @@ type HostImage = {
 export type InlineImageNormalizer = (bytes: Buffer, name: string | undefined) => Promise<Buffer>;
 
 const imageService = Context.Service<HostImage>("@opencode/Image");
+const qualifiedHosts: ReadonlySet<string> = new Set(["2.4.1", "2.4.2"]);
 
-/** The pinned host runs the Promise prompt hook in the materializer's Effect context. */
+/** The qualified hosts run the Promise prompt hook in the materializer's Effect context. */
 export function promptImageNormalizer(version: string): InlineImageNormalizer | undefined {
   // This service is not a public plugin surface. Keep the exact-byte fallback on other hosts.
-  if (version !== "2.4.1") return undefined;
+  if (!qualifiedHosts.has(version)) return undefined;
   const fiber = Fiber.getCurrent();
   if (fiber === undefined) return undefined;
   const service = Context.getOrUndefined(fiber.context, imageService);
