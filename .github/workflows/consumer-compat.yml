@@ -8,13 +8,14 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: Both profiles, or an individual exact peer profile
+        description: All profiles, or an individual exact peer profile
         type: choice
         required: true
         default: all
         options:
           - all
           - host-release-2.4.1
+          - host-release-2.4.2
           - dev
 
 permissions:
@@ -38,6 +39,12 @@ jobs:
           inputs.profile == 'host-release-2.4.1'
         shell: bash
         run: bash tests/fixtures/qualify-consumer.sh 4.1.0 0.9.4 1.9.17
+      - name: Qualify the OpenCode 2.4.2 release peers
+        if: >-
+          ${{ !cancelled() && steps.bun.outcome == 'success' &&
+          (github.event_name != 'workflow_dispatch' || inputs.profile == 'all' || inputs.profile == 'host-release-2.4.2') }}
+        shell: bash
+        run: bash tests/fixtures/qualify-consumer.sh 4.1.0 0.9.9 1.9.17
       - name: Qualify the pinned development peers
         if: >-
           ${{ !cancelled() && steps.bun.outcome == 'success' &&

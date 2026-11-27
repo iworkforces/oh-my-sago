@@ -75,18 +75,23 @@
     "oxfmt": "0.80.0",
     "oxlint": "1.95.0",
     "oxlint-tsgolint": "7.0.2009",
+    "solid-js": "1.9.20",
     "typescript": "7.0.2"
   },
   "peerDependencies": {
     "@opentui/core": "0.9.4 || 0.9.9",
     "@opentui/solid": "0.9.4 || 0.9.9",
-    "effect": "4.1.0 || 4.1.5"
+    "effect": "4.1.0 || 4.1.6",
+    "solid-js": "1.9.17 || 1.9.20"
   },
   "peerDependenciesMeta": {
     "@opentui/core": {
       "optional": true
     },
     "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
       "optional": true
     }
   },
