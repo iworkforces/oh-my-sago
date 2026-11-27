@@ -57,7 +57,9 @@ to native OpenCode v2 registrations.
   `skill://<id>` as the base directory of an OpenCode skill without a file.
 - [value.ts](value.ts) owns tool aliases and the `path` / `filePath` round trip for
   read, write, and edit. Alias only names that differ: native `shell` is legacy `bash`, and native
-  `patch` is legacy `apply_patch`, which takes the same `patchText`.
+  `patch` is legacy `apply_patch`, which takes the same `patchText`. `nativeArguments` restores
+  the space native `patch` requires after a header's colon, which OmO drops when it rewrites a
+  header's path.
   Never alias `subagent` and `task`: OmO registers its own `task`, and restoring history would
   rewrite its calls. `degradedMetadata` warns and drops incompatible top-level keys
   while keeping compatible keys.

@@ -100,7 +100,20 @@ export function legacyArguments(name: string, input: unknown): unknown {
   return { ...rest, ...(path === undefined ? {} : { filePath: path }) };
 }
 
+/**
+ * OmO writes the path of a patch header it checks right after the colon, while OpenCode's patch
+ * parser requires a space there. Only header lines of a patch start with `***`.
+ */
+const unspacedPatchHeader = /^(\*\*\* (?:Add File|Delete File|Update File|Move to):)(?=\S)/gm;
+
 export function nativeArguments(name: string, input: unknown): unknown {
+  if (name === NativeTool.Patch) {
+    const args = z.record(z.string(), z.unknown()).safeParse(input);
+    const patchText = args.success ? args.data["patchText"] : undefined;
+    if (!args.success || typeof patchText !== "string") return input;
+    const spaced = patchText.replace(unspacedPatchHeader, "$1 ");
+    return spaced === patchText ? input : { ...args.data, patchText: spaced };
+  }
   if (!fileTools.has(name)) return input;
   const args = z.record(z.string(), z.unknown()).parse(input);
   const { filePath, ...rest } = args;

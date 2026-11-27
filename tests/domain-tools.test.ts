@@ -291,6 +291,26 @@ test.each(["shell", "bash", "task", "subagent", "patch", "apply_patch"])(
   },
 );
 
+test("a patch header OmO rewrote without its space reaches the native patch with it", () => {
+  const rewritten = [
+    "*** Begin Patch",
+    "*** Add File:/abs/plan.md",
+    "+*** Add File:kept",
+    "*** Update File:a.md",
+    "*** Move to:b.md",
+    "@@",
+    "-x",
+    "*** Delete File:c.md",
+    "*** End Patch",
+  ].join("\n");
+  const spaced = rewritten.replace(/^(\*\*\* [A-Za-z ]+:)/gm, "$1 ");
+  expect(spaced).toContain("+*** Add File:kept");
+  expect(nativeArguments("patch", { patchText: rewritten })).toEqual({ patchText: spaced });
+  const input = { patchText: spaced };
+  expect(nativeArguments("patch", input)).toBe(input);
+  expect(legacyArguments("patch", { patchText: rewritten })).toEqual({ patchText: rewritten });
+});
+
 const addPatch = (file: string) => `*** Begin Patch\n*** Add File: ${file}\n+one\n*** End Patch`;
 
 const dispatched = [
