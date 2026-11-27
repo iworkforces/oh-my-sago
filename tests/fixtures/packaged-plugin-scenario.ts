@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { copyFile, cp, mkdir, realpath, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { OpenCode } from "@opencode/client";
 import { z } from "zod";
+import type { qualifiedVersions } from "../../src/qualification.js";
 import { subagentsRpc } from "../../src/subagents.js";
 import { cliHost } from "./cli-host.js";
 
@@ -68,7 +69,26 @@ if (consumerPlugin === undefined) {
   }
 }
 
-const installedSkills = join(await realpath(plugin), "skills");
+// The installed module finds the list in its own package, not in this repository.
+const installed = await realpath(plugin);
+const packedManifest = z
+  .object({
+    qualified: z.object({
+      "@opencode/cli": z.array(z.string()).min(1),
+      "oh-my-openagent": z.array(z.string()).min(1),
+    }),
+  })
+  .parse(await Bun.file(join(installed, "package.json")).json());
+const packed = z
+  .object({
+    qualifiedVersions: z.custom<typeof qualifiedVersions>((value) => typeof value === "function"),
+  })
+  .parse(await import(pathToFileURL(join(installed, "dist", "qualification.js")).href));
+const qualified = packed.qualifiedVersions();
+assert.deepEqual([...qualified.hosts], packedManifest.qualified["@opencode/cli"]);
+assert.deepEqual([...qualified.omo], packedManifest.qualified["oh-my-openagent"]);
+
+const installedSkills = join(installed, "skills");
 for (const skillId of mediaSkillIds) {
   assert.ok(
     await Bun.file(join(installedSkills, skillId, "SKILL.md")).exists(),

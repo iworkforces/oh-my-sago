@@ -55,6 +55,9 @@ counts were unavailable; graph call edges are not equivalent to LSP references.
   declarations into `dist`; the no-emit typecheck also includes tests.
 - Keep Effect as a host-provided peer; do not bundle a second runtime. Check the manifest
   rather than the README when updating pins or the package export map.
+- Qualify an OpenCode or OmO version by editing the manifest's `qualified` list. Read it at
+  runtime through [qualification.ts](src/qualification.ts), never by importing `package.json`
+  into `src`: `rootDir` rejects that at build time.
 - Use named exports except where the lint config permits defaults, including plugin entries.
 - [Type-aware Oxlint](.oxlintrc.json) denies warnings. The [local plugin](lint/oxlint-plugin/index.js)
   requires reasons for applicable suppression directives and rejects em dashes in production
