@@ -23,6 +23,10 @@ import { applySwitch, resolveSwitch } from "../session/model.js";
 import { promptTextMetadata } from "../prompt-text.js";
 
 type NativePrompt = Parameters<Plugin.Context["session"]["prompt"]>[0];
+type PromptOperation =
+  | typeof SessionOperation.Message
+  | typeof SessionOperation.PromptAsync
+  | typeof SessionOperation.Summarize;
 type NoticeAdmission = {
   readonly notices: readonly string[];
   readonly markers: readonly string[];
@@ -94,7 +98,11 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
     const admission = await context.session.prompt(admitted, options);
     state.noticed(sessionID, fresh, admission.id);
   };
-  return async (request: Request, sessionID: string, operation: string): Promise<Response> => {
+  return async (
+    request: Request,
+    sessionID: string,
+    operation: PromptOperation,
+  ): Promise<Response> => {
     const options = { signal: request.signal };
     if (operation === SessionOperation.Summarize) {
       const input = await body(request, summarizeBody);
