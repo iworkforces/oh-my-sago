@@ -24,7 +24,13 @@ import type {
   FilePartSource,
   NotFoundError,
   Part,
+  SessionAbortData,
+  SessionMessagesData,
+  SessionPromptAsyncData,
   SessionStatus,
+  SessionStatusData,
+  SessionSummarizeData,
+  SessionTodoData,
   ToolPart,
   TuiShowToastData,
 } from "@opencode-ai/sdk";
@@ -442,14 +448,27 @@ export const SessionRequestKind: {
 } as const satisfies Record<string, SessionModelResolve["kind"]>;
 export type SessionRequestKind = (typeof SessionRequestKind)[keyof typeof SessionRequestKind];
 
-export const SessionOperation = {
+type SessionOperationOf<Url extends string> = Url extends `/session/{id}/${infer Operation}`
+  ? Operation
+  : Url extends `/session/${infer Operation}`
+    ? Operation
+    : never;
+
+export const SessionOperation: {
+  readonly Abort: SessionOperationOf<SessionAbortData["url"]>;
+  readonly Message: SessionOperationOf<SessionMessagesData["url"]>;
+  readonly PromptAsync: SessionOperationOf<SessionPromptAsyncData["url"]>;
+  readonly Summarize: SessionOperationOf<SessionSummarizeData["url"]>;
+  readonly Status: SessionOperationOf<SessionStatusData["url"]>;
+  readonly Todo: SessionOperationOf<SessionTodoData["url"]>;
+} = {
   Abort: "abort",
   Message: "message",
   PromptAsync: "prompt_async",
   Summarize: "summarize",
   Status: "status",
   Todo: "todo",
-} as const;
+};
 export type SessionOperation = (typeof SessionOperation)[keyof typeof SessionOperation];
 
 export const PromptFileSourceKind: {
