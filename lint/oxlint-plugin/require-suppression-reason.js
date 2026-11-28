@@ -5,6 +5,7 @@ const DIRECTIVE_PATTERN =
 const TS_DIRECTIVE_PATTERN = /^\s*\*?\s*@ts-(?:expect-error|ignore|nocheck)(?![\w-])(.*)$/su;
 const EMPTY_COMMENT_PATTERN = /^[\s*]*$/u;
 
+/** @satisfies {import("./rule.js").Rule} */
 export default {
   meta: {
     type: "suggestion",
@@ -17,6 +18,8 @@ export default {
     return {
       Program() {
         const comments = sourceCode.getAllComments();
+        /** @typedef {(typeof comments)[number]} Comment */
+        /** @type {Map<number, Comment>} */
         const ownLineCommentsByEndLine = new Map();
         for (const comment of comments) {
           const { line, column } = comment.loc.start;
@@ -25,6 +28,7 @@ export default {
           }
         }
 
+        /** @param {Comment} directive */
         const explainedAbove = (directive) => {
           let above = ownLineCommentsByEndLine.get(directive.loc.start.line - 1);
           while (
