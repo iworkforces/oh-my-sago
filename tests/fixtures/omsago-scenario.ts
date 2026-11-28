@@ -16,6 +16,7 @@ import { agentModelPrompt } from "./identities.js";
 import { highModel } from "./scripted-provider.js";
 import { verifyAgentTasks, verifyDelegation } from "./omsago-delegation.js";
 import { verifyGuard, verifyLifecycle } from "./omsago-lifecycle.js";
+import type { MainReceipt } from "./omsago-receipts.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 await mkdir(join(directory, ".omo"));
@@ -244,5 +245,5 @@ console.log(
     agentTasks,
     ...guard,
     ...lifecycle,
-  }),
+  } satisfies MainReceipt),
 );
