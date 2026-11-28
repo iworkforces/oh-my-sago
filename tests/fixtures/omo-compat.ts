@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import manifest from "../../package.json" with { type: "json" };
 import { cliInstall } from "./cli-host.js";
+import { mainReceipt } from "./omsago-receipts.js";
 import { runScenario } from "./run-scenario.js";
 
 const requested = z.string().min(1).parse(process.argv[2]);
@@ -26,8 +27,7 @@ const child = await runScenario("./omsago-scenario.ts");
 assert.equal(child.exitCode, 0, child.stderr);
 const receipt = JSON.stringify(installed);
 assert.ok(child.stderr.split("\n").includes(receipt), `missing child host receipt: ${receipt}`);
-z.object({ delegation: z.literal("passed"), background: z.literal("passed") }).parse(
-  JSON.parse(child.stdout),
-);
+// Only the delegation pair gates a candidate OmO; other receipt fields stay unchecked here.
+mainReceipt.pick({ delegation: true, background: true }).strip().parse(JSON.parse(child.stdout));
 console.log(receipt);
 console.log(child.stdout.trim());

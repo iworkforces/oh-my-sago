@@ -6,6 +6,10 @@ const directory = join(homedir(), ".omsago");
 const seed = join(directory, "omsago.json");
 
 // An unwritable home only costs the seed, so installing warns and carries on.
+/**
+ * @param {string} path
+ * @param {unknown} error
+ */
 function warn(path, error) {
   const reason = error instanceof Error && "code" in error ? String(error.code) : String(error);
   console.error(`omsago: could not write ${path} (${reason})`);

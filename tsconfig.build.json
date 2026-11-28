@@ -3,6 +3,8 @@
   "compilerOptions": {
     "noEmit": false,
     "noEmitOnError": true,
+    "allowJs": false,
+    "checkJs": false,
     "declaration": true,
     "isolatedDeclarations": true,
     "rootDir": "src",

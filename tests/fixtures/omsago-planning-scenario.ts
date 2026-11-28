@@ -16,6 +16,7 @@ import {
   ToolStateStatus,
 } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
+import type { PlanningReceipt } from "./omsago-receipts.js";
 import {
   planningFixture as f,
   planningModes as modes,
@@ -399,4 +400,6 @@ assert.equal(
   plan.detail,
 );
 
-console.log(JSON.stringify({ planning: "passed", prometheusPatch: "passed" }));
+console.log(
+  JSON.stringify({ planning: "passed", prometheusPatch: "passed" } satisfies PlanningReceipt),
+);

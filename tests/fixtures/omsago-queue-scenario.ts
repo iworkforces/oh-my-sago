@@ -15,6 +15,7 @@ import {
   todoStatuses,
 } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
+import type { QueueReceipt } from "./omsago-receipts.js";
 import { queueFixture } from "./queue-provider-plugin/index.js";
 import { testModel } from "./scripted-provider.js";
 
@@ -163,4 +164,4 @@ assert.deepEqual(
   `idle parent did not update native Todo for ${taskID} while child ${child.id} was held`,
 );
 assert.ok(busy(await get(child.id)), "the parent must update Todo before the child finishes");
-console.log(JSON.stringify({ queuedStart: "passed" }));
+console.log(JSON.stringify({ queuedStart: "passed" } satisfies QueueReceipt));

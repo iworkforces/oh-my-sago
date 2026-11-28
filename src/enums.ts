@@ -24,10 +24,17 @@ import type {
   FilePartSource,
   NotFoundError,
   Part,
+  SessionAbortData,
+  SessionMessagesData,
+  SessionPromptAsyncData,
   SessionStatus,
+  SessionStatusData,
+  SessionSummarizeData,
+  SessionTodoData,
   ToolPart,
   TuiShowToastData,
 } from "@opencode-ai/sdk";
+import type { AgentName } from "oh-my-openagent";
 
 /**
  * String-literal vocabularies shared by the native v2 and legacy SDK shapes.
@@ -253,7 +260,19 @@ export const NativeAgentName = {
   Plan: "plan",
 } as const;
 
-export const OmoAgentName = {
+export const OmoAgentName: {
+  readonly Sisyphus: "sisyphus";
+  readonly Hephaestus: "hephaestus";
+  readonly SisyphusJunior: "sisyphus-junior";
+  readonly Explore: "explore";
+  readonly Librarian: "librarian";
+  readonly Oracle: "oracle";
+  readonly Metis: "metis";
+  readonly Momus: "momus";
+  readonly Prometheus: "prometheus";
+  readonly Atlas: "atlas";
+  readonly MultimodalLooker: "multimodal-looker";
+} = {
   Sisyphus: "sisyphus",
   Hephaestus: "hephaestus",
   SisyphusJunior: "sisyphus-junior",
@@ -265,7 +284,7 @@ export const OmoAgentName = {
   Prometheus: "prometheus",
   Atlas: "atlas",
   MultimodalLooker: "multimodal-looker",
-} as const;
+} as const satisfies Record<string, AgentName>;
 export type OmoAgentName = (typeof OmoAgentName)[keyof typeof OmoAgentName];
 
 export const PlanStep = {
@@ -429,14 +448,27 @@ export const SessionRequestKind: {
 } as const satisfies Record<string, SessionModelResolve["kind"]>;
 export type SessionRequestKind = (typeof SessionRequestKind)[keyof typeof SessionRequestKind];
 
-export const SessionOperation = {
+type SessionOperationOf<Url extends string> = Url extends `/session/{id}/${infer Operation}`
+  ? Operation
+  : Url extends `/session/${infer Operation}`
+    ? Operation
+    : never;
+
+export const SessionOperation: {
+  readonly Abort: SessionOperationOf<SessionAbortData["url"]>;
+  readonly Message: SessionOperationOf<SessionMessagesData["url"]>;
+  readonly PromptAsync: SessionOperationOf<SessionPromptAsyncData["url"]>;
+  readonly Summarize: SessionOperationOf<SessionSummarizeData["url"]>;
+  readonly Status: SessionOperationOf<SessionStatusData["url"]>;
+  readonly Todo: SessionOperationOf<SessionTodoData["url"]>;
+} = {
   Abort: "abort",
   Message: "message",
   PromptAsync: "prompt_async",
   Summarize: "summarize",
   Status: "status",
   Todo: "todo",
-} as const;
+};
 export type SessionOperation = (typeof SessionOperation)[keyof typeof SessionOperation];
 
 export const PromptFileSourceKind: {

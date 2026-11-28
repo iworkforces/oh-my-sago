@@ -2,6 +2,7 @@
 const EM_DASH = "\u2014";
 const MESSAGE = "No em dashes in product copy. Use a period, comma, colon, or parentheses instead.";
 
+/** @satisfies {import("./rule.js").Rule} */
 export default {
   meta: {
     type: "suggestion",
@@ -10,6 +11,10 @@ export default {
     },
   },
   create(context) {
+    /**
+     * @param {NonNullable<Parameters<typeof context.report>[0]["node"]>} node
+     * @param {string | null} text
+     */
     const check = (node, text) => {
       if (text?.includes(EM_DASH)) context.report({ node, message: MESSAGE });
     };
