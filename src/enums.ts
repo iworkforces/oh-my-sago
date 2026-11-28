@@ -28,6 +28,7 @@ import type {
   ToolPart,
   TuiShowToastData,
 } from "@opencode-ai/sdk";
+import type { AgentName } from "oh-my-openagent";
 
 /**
  * String-literal vocabularies shared by the native v2 and legacy SDK shapes.
@@ -253,7 +254,19 @@ export const NativeAgentName = {
   Plan: "plan",
 } as const;
 
-export const OmoAgentName = {
+export const OmoAgentName: {
+  readonly Sisyphus: "sisyphus";
+  readonly Hephaestus: "hephaestus";
+  readonly SisyphusJunior: "sisyphus-junior";
+  readonly Explore: "explore";
+  readonly Librarian: "librarian";
+  readonly Oracle: "oracle";
+  readonly Metis: "metis";
+  readonly Momus: "momus";
+  readonly Prometheus: "prometheus";
+  readonly Atlas: "atlas";
+  readonly MultimodalLooker: "multimodal-looker";
+} = {
   Sisyphus: "sisyphus",
   Hephaestus: "hephaestus",
   SisyphusJunior: "sisyphus-junior",
@@ -265,7 +278,7 @@ export const OmoAgentName = {
   Prometheus: "prometheus",
   Atlas: "atlas",
   MultimodalLooker: "multimodal-looker",
-} as const;
+} as const satisfies Record<string, AgentName>;
 export type OmoAgentName = (typeof OmoAgentName)[keyof typeof OmoAgentName];
 
 export const PlanStep = {
