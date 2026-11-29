@@ -126,6 +126,7 @@ const snapshot = await client
   .watch({ sessionID: "ses_packaged_smoke" }, { signal: AbortSignal.timeout(10_000) });
 assert.deepEqual(snapshot.rows, []);
 const unrouted = "experimental.compaction.autocontinue";
+const unqualified = "is not qualified";
 const startupNotices = async () => {
   const { notices } = await client
     .rpc(toastRpc)
@@ -216,6 +217,10 @@ assert.deepEqual(
 );
 
 const setup = Promise.withResolvers<string>();
+const shown = Promise.withResolvers<void>();
+// The PTY gets changed cells only, so the second toast can omit letters shared with the first.
+// The suffix identifies the rendered warning; the RPC assertion checks the full hook name.
+const pendingNotices = new Set([unqualified, "autocontinue."]);
 const decoder = new TextDecoder();
 let pending = "";
 let output = "";
@@ -225,6 +230,10 @@ await using terminal = new Bun.Terminal({
   data(_terminal, bytes) {
     const text = decoder.decode(bytes, { stream: true });
     output = (output + text).slice(-8192);
+    const plain = Bun.stripANSI(output);
+    for (const message of pendingNotices)
+      if (plain.includes(message)) pendingNotices.delete(message);
+    if (pendingNotices.size === 0) shown.resolve();
     const lines = (pending + text).split("\n");
     pending = lines.pop() ?? "";
     for (const line of lines) {
@@ -256,10 +265,15 @@ const tui = Bun.spawn(
   },
 );
 try {
-  const result = await Promise.race([setup.promise, tui.exited]);
+  const mounted = async () => {
+    const result = await setup.promise;
+    if (notices !== undefined) await shown.promise;
+    return result;
+  };
+  const result = await Promise.race([mounted(), tui.exited]);
   assert.ok(
     typeof result === "string",
-    `The TUI exited (${result}) without completing omsago setup:\n${Bun.stripANSI(output)}`,
+    `The TUI exited (${result}) before it finished setup and displayed every startup notice (missing: ${[...pendingNotices].join(", ")}):\n${Bun.stripANSI(output)}`,
   );
   console.log(JSON.stringify({ serverWatch: snapshot, tuiSetup: result }));
 } finally {
