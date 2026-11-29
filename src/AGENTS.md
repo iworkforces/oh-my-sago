@@ -10,6 +10,8 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   [qualification.ts](./qualification.ts). It warns once per process, across reloads and
   locations, when the host or the installed OmO is not in the manifest's `qualified` list,
   and never from a prompt hook.
+- Report an empty OmO hook set as a duplicate-entry error and list returned hooks the adapters
+  don't route. Keep startup warnings and drift in the shared notice store as well as on stderr.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
   before sessions, so a request's native tool definitions reach OmO before its system transform.
@@ -39,13 +41,16 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   abandoned and asked again cursorless at once, with no warning. Other unexpected failures warn
   once. OpenCode gives a TUI plugin one `context.client` for the life of its context, so don't
   track client changes.
-- Keep the slot and subscriptions on the same disposable stack so a failed registration
-  unwinds earlier listeners and normal teardown removes both the slot and listeners.
+- Fetch retained notices after subscribing. An older server may answer `rpc.method_not_found`.
+  A notice ID is shown once per TUI renderer, including across plugin reloads. Pace those notices
+  so the host's single toast slot shows each one, and contain malformed data and handler errors.
+  Keep the display timer, fetch, slot and subscriptions on the same disposable stack.
 
 ## RPC and shared types
 
-- [toast.ts](./toast.ts) owns the legacy toast body, the RPC event payload, and the emitter type.
-  `omsago` is event-only; only the RPC payload carries an optional `sessionID`.
+- [toast.ts](./toast.ts) owns the legacy toast body, the RPC event payload and the retained
+  notice store. The `omsago` RPC serves `notices({})` on mount and emits live `toast` events.
+  Only retained compatibility notices have `noticeID`; only ordinary toasts may have `sessionID`.
 - [subagents.ts](./subagents.ts) owns the `omsago.subagents` methods and shared row types.
   The server delegates both methods to the bridge: `list({ sessionID })` returns rows, and
   `watch({ sessionID, cursor? })` returns `{ cursor, rows }`. Rows are active descendants

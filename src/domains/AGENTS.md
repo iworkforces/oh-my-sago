@@ -20,20 +20,26 @@ to native OpenCode v2 registrations.
   `thinking`, `reasoningEffort`, `maxTokens`, `textVerbosity`, `temperature`, `top_p`, and
   `options` as its tuning, which `registerDomains` returns for the session hooks. Never write
   them to `agent.request`, which the host doesn't read.
-  When registering a valid legacy agent definition, append rules in this order: global tool
-  denials, global permissions, agent tool toggles, then explicit agent permissions. Don't apply
+  When registering a valid legacy agent definition, place the global rules with `placeGlobal`
+  in [permissions.ts](permissions.ts), and add the agent's own tool toggles and explicit
+  permissions last. The global rules keep their order: tool denials, then permissions. A global
+  rule that doesn't deny goes before the agent's first native rule for the same action, so a
+  native ask or denial wins, and follows the native rules when the agent has none. Global denials
+  follow every native rule, so they still narrow access. [fathos.ts](fathos.ts) places its
+  globals the same way, among its own `*` denial, read allows, and the host's rules. Don't apply
   the global rules separately to untouched native agents. Deny invalid global rules at the
   affected action and resource instead of skipping them.
   A legacy definition with its own prompt replaces a native agent of the same name. If a `*`
-  denial confines that agent, as for OmO's explore, insert allows for `skill`, `skill_mcp`,
-  `execute`, and each MCP server's `<server>_*` right after the denial. Skip any that a later
-  rule allows a selection of, so OmO's LSP selection stands. `watchMcpServers` in
+  denial among the native rules confines that agent, as for OmO's explore, insert allows for
+  `skill`, `skill_mcp`, `execute`, and each MCP server's `<server>_*` right after the denial,
+  never after a global `*` denial. Skip any that a later rule in the placed list allows a
+  selection of, so OmO's LSP selection stands. `watchMcpServers` in
   [mcp.ts](mcp.ts) leaves out a server whose prefix another tool's name shares, or whose
   namespace held tools before it connected or holds one whose input is not plain JSON Schema,
   and reloads agents when the prefixes change, since host servers can appear after setup.
 - [permissions.ts](permissions.ts) maps legacy actions and rule shapes to native ones, and
-  `legacyAction` maps native actions back for `permission.ask`. Keep invalid agent-level rules
-  as errors so `agents.ts` can remove the invalid agent.
+  `legacyAction` maps native actions back for `permission.ask`. It also owns `placeGlobal`. Keep
+  invalid agent-level rules as errors so `agents.ts` can remove the invalid agent.
 - [commands.ts](commands.ts) validates agent and model switches via [model.ts](../session/model.ts)
   before changing the session. Match native text-only expansion and outer trimming before the hook
   via [command-expansion.ts](command-expansion.ts).
