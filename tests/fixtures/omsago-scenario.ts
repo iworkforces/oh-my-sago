@@ -14,7 +14,7 @@ import {
 import { cliHost } from "./cli-host.js";
 import { agentModelPrompt } from "./identities.js";
 import { highModel } from "./scripted-provider.js";
-import { verifyAgentTasks, verifyDelegation } from "./omsago-delegation.js";
+import { verifyAgentTasks, verifyDelegation, writeDelegationConfig } from "./omsago-delegation.js";
 import { verifyGuard, verifyLifecycle } from "./omsago-lifecycle.js";
 import type { MainReceipt } from "./omsago-receipts.js";
 
@@ -34,8 +34,6 @@ await Bun.write(
           NativeAgentName.Plan,
           OmoAgentName.Sisyphus,
           OmoAgentName.Hephaestus,
-          OmoAgentName.SisyphusJunior,
-          OmoAgentName.Explore,
           OmoAgentName.Librarian,
           OmoAgentName.Oracle,
           OmoAgentName.Metis,
@@ -47,7 +45,6 @@ await Bun.write(
       ),
       categories: Object.fromEntries(
         [
-          "quick",
           "deep-low",
           "deep-high",
           "ultrabrain",
@@ -60,6 +57,8 @@ await Bun.write(
     },
   }),
 );
+// The explore agent, Sisyphus-Junior, and the quick category get their model from the user's config.
+await writeDelegationConfig(z.string().min(1).parse(process.env["HOME"]));
 const sources = ["./provider-plugin/", "./omsago-plugin/"].map((path) =>
   fileURLToPath(new URL(path, import.meta.url)),
 );

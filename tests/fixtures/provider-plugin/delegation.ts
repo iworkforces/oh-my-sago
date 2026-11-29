@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { APICallError } from "@ai-sdk/provider";
 import { ContentKind, MessageRole, OmoAgentName } from "../../../src/enums.js";
 import type { JsonRecord } from "../../../src/domains/value.js";
-import { aborted, answer, type Script } from "../scripted-provider.js";
+import { aborted, answer, type Script, testModel } from "../scripted-provider.js";
 
 const childStarted = Promise.withResolvers<void>();
 
@@ -28,10 +28,18 @@ export const delegationScript: Script = async (request) => {
     childStarted.resolve();
     return blocked;
   }
-  if (text.includes("omsago_CHILD_OK")) return answer("child complete");
+  // The reply carries the reasoning effort this request's provider options actually sent.
+  if (text.includes("omsago_CHILD_OK"))
+    return answer(
+      `child complete ${JSON.stringify({
+        reasoningEffort:
+          request.providerOptions?.[testModel.providerID]?.["reasoningEffort"] ?? null,
+      })}`,
+    );
   const mode = [
     "omsago_SYNC",
     "omsago_BACKGROUND",
+    "omsago_CATEGORY",
     "omsago_FAILURE",
     "omsago_CANCEL",
     "omsago_AGENTS",
@@ -66,6 +74,7 @@ export const delegationScript: Script = async (request) => {
           ]),
         )
       : answer("omsago ready");
+  const sync = mode === "omsago_SYNC" || mode === "omsago_CATEGORY";
   if (results.length === 0)
     return call("task", {
       description: "Verify delegated execution",
@@ -75,12 +84,15 @@ export const delegationScript: Script = async (request) => {
           : mode === "omsago_CANCEL"
             ? "omsago_CHILD_CANCEL"
             : "omsago_CHILD_OK",
-      subagent_type: OmoAgentName.Explore,
-      run_in_background: mode !== "omsago_SYNC",
+      // A category picks its own child, so only the named modes also name an agent.
+      ...(mode === "omsago_CATEGORY"
+        ? { category: "quick" }
+        : { subagent_type: OmoAgentName.Explore }),
+      run_in_background: !sync,
       load_skills: [],
     });
   if (
-    mode === "omsago_SYNC" ||
+    sync ||
     results.some(
       (part) => part.toolName === "background_output" || part.toolName === "background_cancel",
     )

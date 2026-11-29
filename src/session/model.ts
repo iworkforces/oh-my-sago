@@ -6,7 +6,7 @@ import { BridgeError } from "../client/errors.js";
 import { latestUserInfo } from "../client/messages.js";
 import type { AgentTuning } from "../domains/agents.js";
 import { errorMessage, metadata } from "../domains/value.js";
-import { ErrorName, MessageRole, ModelCapabilityFormat } from "../enums.js";
+import { DefaultModelVariant, ErrorName, MessageRole, ModelCapabilityFormat } from "../enums.js";
 import type { LegacyHook } from "../hooks.js";
 
 type ModelSelection = { readonly providerID: string; readonly id: string };
@@ -16,6 +16,8 @@ type Options = { readonly signal: AbortSignal };
 export interface SessionSwitch {
   readonly agent?: string | undefined;
   readonly model?: (ModelSelection & { readonly variant?: string | undefined }) | undefined;
+  /** A legacy child launch with no explicit prompt variant or reasoning effort. */
+  readonly inheritAgentVariant?: boolean;
 }
 
 /** The exact switches a validated `SessionSwitch` makes. */
@@ -54,11 +56,12 @@ export async function resolveSwitch(
   options?: Options,
 ): Promise<ResolvedSwitch> {
   const location = { directory: context.location.directory };
-  const { agent, model } = request;
-  if (
-    agent !== undefined &&
-    !(await context.agent.list({ location }, options)).data.some((entry) => entry.id === agent)
-  )
+  const { agent, model, inheritAgentVariant } = request;
+  const definition =
+    agent === undefined
+      ? undefined
+      : (await context.agent.list({ location }, options)).data.find((entry) => entry.id === agent);
+  if (agent !== undefined && definition === undefined)
     throw new BridgeError(404, `Unknown agent ${agent}`);
   if (model === undefined) return agent === undefined ? {} : { agent };
   const [session, models] = await Promise.all([
@@ -77,7 +80,21 @@ export async function resolveSwitch(
       400,
       `Model ${model.providerID}/${model.id} does not offer variant ${model.variant}`,
     );
-  const variant = model.variant ?? session.model?.variant;
+  // OmO creates the child with a model before its first prompt assigns the agent. The host's
+  // default variant on that model would otherwise mask the agent's configured variant.
+  const current = session.model?.variant;
+  const configured = definition?.model;
+  const agentVariant =
+    inheritAgentVariant === true &&
+    session.parentID !== undefined &&
+    session.agent === undefined &&
+    (current === undefined || current === DefaultModelVariant) &&
+    configured?.providerID === model.providerID &&
+    configured.id === model.id
+      ? configured.variant
+      : undefined;
+  const variant =
+    model.variant ?? (agentVariant !== undefined && offered(agentVariant) ? agentVariant : current);
   return {
     ...(agent === undefined ? {} : { agent }),
     model: {
