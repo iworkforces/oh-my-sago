@@ -83,6 +83,8 @@ test("the legacy client preserves discovery envelopes, session lifecycle, pagina
     stoppedDelivery: "passed",
     closedTransport: "passed",
     rejectedHalt: "passed",
+    olderHandOff: "passed",
+    unreadableHandOff: "passed",
     successor: "passed",
     deletedByEvent: "passed",
     deletedByRoute: "passed",
