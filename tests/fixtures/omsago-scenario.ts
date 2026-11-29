@@ -36,8 +36,6 @@ await Bun.write(
           NativeAgentName.Plan,
           OmoAgentName.Sisyphus,
           OmoAgentName.Hephaestus,
-          OmoAgentName.Librarian,
-          OmoAgentName.Oracle,
           OmoAgentName.Metis,
           OmoAgentName.Momus,
           OmoAgentName.Prometheus,
@@ -47,7 +45,6 @@ await Bun.write(
       ),
       categories: Object.fromEntries(
         [
-          "deep-low",
           "deep-high",
           "ultrabrain",
           "visual-engineering",
@@ -59,7 +56,6 @@ await Bun.write(
     },
   }),
 );
-// The explore agent, Sisyphus-Junior, and the quick category get their model from the user's config.
 await writeDelegationConfig(home);
 const sources = ["./provider-plugin/", "./omsago-plugin/"].map((path) =>
   fileURLToPath(new URL(path, import.meta.url)),

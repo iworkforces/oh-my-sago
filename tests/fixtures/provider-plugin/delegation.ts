@@ -40,6 +40,9 @@ export const delegationScript: Script = async (request) => {
     "omsago_SYNC",
     "omsago_BACKGROUND",
     "omsago_CATEGORY",
+    "omsago_DEFAULT_AGENT",
+    "omsago_DEFAULT_CATEGORY",
+    "omsago_UNSUPPORTED",
     "omsago_FAILURE",
     "omsago_CANCEL",
     "omsago_AGENTS",
@@ -74,7 +77,24 @@ export const delegationScript: Script = async (request) => {
           ]),
         )
       : answer("omsago ready");
-  const sync = mode === "omsago_SYNC" || mode === "omsago_CATEGORY";
+  const sync = [
+    "omsago_SYNC",
+    "omsago_CATEGORY",
+    "omsago_DEFAULT_AGENT",
+    "omsago_UNSUPPORTED",
+  ].includes(mode);
+  const category =
+    mode === "omsago_CATEGORY"
+      ? "quick"
+      : mode === "omsago_DEFAULT_CATEGORY"
+        ? "deep-low"
+        : undefined;
+  const agent =
+    mode === "omsago_DEFAULT_AGENT"
+      ? OmoAgentName.Oracle
+      : mode === "omsago_UNSUPPORTED"
+        ? OmoAgentName.Librarian
+        : OmoAgentName.Explore;
   if (results.length === 0)
     return call("task", {
       description: "Verify delegated execution",
@@ -85,9 +105,7 @@ export const delegationScript: Script = async (request) => {
             ? "omsago_CHILD_CANCEL"
             : "omsago_CHILD_OK",
       // A category picks its own child, so only the named modes also name an agent.
-      ...(mode === "omsago_CATEGORY"
-        ? { category: "quick" }
-        : { subagent_type: OmoAgentName.Explore }),
+      ...(category === undefined ? { subagent_type: agent } : { category }),
       run_in_background: !sync,
       load_skills: [],
     });

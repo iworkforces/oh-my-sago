@@ -203,7 +203,7 @@ export function promptRoutes(
           input.model === undefined
             ? undefined
             : { providerID: input.model.providerID, id: input.model.modelID },
-        inheritAgentVariant:
+        useChildVariantDefaults:
           overrides.variant === undefined &&
           overrides.options?.["reasoningEffort"] === undefined &&
           overrides.params?.["reasoningEffort"] === undefined,

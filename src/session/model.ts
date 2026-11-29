@@ -6,7 +6,13 @@ import { BridgeError } from "../client/errors.js";
 import { latestUserInfo } from "../client/messages.js";
 import type { AgentTuning } from "../domains/agents.js";
 import { errorMessage, metadata } from "../domains/value.js";
-import { DefaultModelVariant, ErrorName, MessageRole, ModelCapabilityFormat } from "../enums.js";
+import {
+  DefaultModelVariant,
+  ErrorName,
+  MessageRole,
+  ModelCapabilityFormat,
+  ReasoningEffort,
+} from "../enums.js";
 import type { LegacyHook } from "../hooks.js";
 
 type ModelSelection = { readonly providerID: string; readonly id: string };
@@ -17,7 +23,7 @@ export interface SessionSwitch {
   readonly agent?: string | undefined;
   readonly model?: (ModelSelection & { readonly variant?: string | undefined }) | undefined;
   /** A legacy child launch with no explicit prompt variant or reasoning effort. */
-  readonly inheritAgentVariant?: boolean;
+  readonly useChildVariantDefaults?: boolean;
 }
 
 /** The exact switches a validated `SessionSwitch` makes. */
@@ -47,7 +53,7 @@ export async function offersVariant(
 /**
  * Checks every input of a switch before anything changes, since native switches accept unknown
  * agents and models: the agent exists, the model is listed, and an explicit variant is one it
- * offers. Without an explicit variant, the session's current one is kept when the model offers it.
+ * offers. Keep the current variant when offered, except on a new OmO child with no selected effort.
  */
 export async function resolveSwitch(
   context: Plugin.Context,
@@ -56,7 +62,7 @@ export async function resolveSwitch(
   options?: Options,
 ): Promise<ResolvedSwitch> {
   const location = { directory: context.location.directory };
-  const { agent, model, inheritAgentVariant } = request;
+  const { agent, model, useChildVariantDefaults } = request;
   const definition =
     agent === undefined
       ? undefined
@@ -80,21 +86,24 @@ export async function resolveSwitch(
       400,
       `Model ${model.providerID}/${model.id} does not offer variant ${model.variant}`,
     );
-  // OmO creates the child with a model before its first prompt assigns the agent. The host's
-  // default variant on that model would otherwise mask the agent's configured variant.
-  const current = session.model?.variant;
-  const configured = definition?.model;
-  const agentVariant =
-    inheritAgentVariant === true &&
+  // OmO creates the child with a model before its first prompt assigns the agent. Choose the
+  // matching agent's variant, or xhigh, before the host defaults to the bare model.
+  let variant = model.variant ?? session.model?.variant;
+  if (
+    useChildVariantDefaults === true &&
     session.parentID !== undefined &&
     session.agent === undefined &&
-    (current === undefined || current === DefaultModelVariant) &&
-    configured?.providerID === model.providerID &&
-    configured.id === model.id
-      ? configured.variant
-      : undefined;
-  const variant =
-    model.variant ?? (agentVariant !== undefined && offered(agentVariant) ? agentVariant : current);
+    definition !== undefined &&
+    model.variant === undefined &&
+    (variant === undefined || variant === DefaultModelVariant)
+  ) {
+    const configured = definition.model;
+    const preferred =
+      (configured?.providerID === model.providerID && configured.id === model.id
+        ? configured.variant
+        : undefined) ?? ReasoningEffort.ExtraHigh;
+    if (offered(preferred)) variant = preferred;
+  }
   return {
     ...(agent === undefined ? {} : { agent }),
     model: {

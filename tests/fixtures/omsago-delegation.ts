@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import {
+  DefaultModelVariant,
   OmoAgentName,
   PartKind,
   ReasoningEffort,
@@ -11,7 +12,7 @@ import {
   ToolStateStatus,
 } from "../../src/enums.js";
 import type { CliHost } from "./cli-host.js";
-import { effortModel } from "./scripted-provider.js";
+import { effortModel, highModel } from "./scripted-provider.js";
 
 const session = z.object({
   id: z.string(),
@@ -46,42 +47,46 @@ const agentResult =
   /^Background agent task launched successfully\.\n\nTask ID: (\S+)\nSession ID: (\S+)\n/;
 const childReply = /^child complete (.+)$/s;
 const reportedEffort = z.object({ reasoningEffort: z.string().nullable() });
-// The reasoning effort OmO's config gives the child of each mode that completes: the named
-// explore agent's, or the category's, which wins over the agent the category runs.
-const childEfforts: Readonly<Record<string, ReasoningEffort>> = {
-  omsago_SYNC: ReasoningEffort.ExtraHigh,
-  omsago_BACKGROUND: ReasoningEffort.ExtraHigh,
+// A null effort means the chosen model does not offer xhigh and keeps its normal settings.
+const childEfforts: Readonly<Record<string, ReasoningEffort | null>> = {
+  omsago_SYNC: ReasoningEffort.High,
+  omsago_BACKGROUND: ReasoningEffort.High,
   omsago_CATEGORY: ReasoningEffort.High,
+  omsago_DEFAULT_AGENT: ReasoningEffort.ExtraHigh,
+  omsago_DEFAULT_CATEGORY: ReasoningEffort.ExtraHigh,
+  omsago_UNSUPPORTED: null,
 };
 
-/**
- * Writes the user's OmO config under `home`: the explore agent and Sisyphus-Junior run the GPT
- * model at `xhigh`, and the `quick` category runs it at `high`. The project's own config, which
- * wins over the user's, must leave those entries out.
- */
+/** Writes the user config in the harness's temporary home, separate from project settings. */
 export async function writeDelegationConfig(home: string): Promise<void> {
   const model = `${effortModel.providerID}/${effortModel.id}`;
-  const agent = { model, reasoningEffort: ReasoningEffort.ExtraHigh };
   await mkdir(join(home, ".omo"));
   await Bun.write(
     join(home, ".omo", "omo.jsonc"),
     JSON.stringify({
       "[opencode]": {
-        agents: { [OmoAgentName.Explore]: agent, [OmoAgentName.SisyphusJunior]: agent },
-        categories: { quick: { model, reasoningEffort: ReasoningEffort.High } },
+        agents: {
+          [OmoAgentName.Explore]: { model, reasoningEffort: ReasoningEffort.High },
+          [OmoAgentName.Oracle]: { model },
+          [OmoAgentName.SisyphusJunior]: { model },
+          [OmoAgentName.Librarian]: { model: `${highModel.providerID}/${highModel.id}` },
+        },
+        categories: {
+          quick: { model, reasoningEffort: ReasoningEffort.High },
+          "deep-low": { model },
+        },
       },
     }),
   );
 }
 
 /**
- * Checks a finished child ran on the config's GPT model and variant, and that the provider
- * options of its request carried the matching reasoning effort.
+ * Checks the finished child's model and variant and the provider options of its actual request.
  */
 async function assertChildRoute(
   host: CliHost,
   childID: string,
-  effort: ReasoningEffort,
+  effort: ReasoningEffort | null,
 ): Promise<void> {
   const history = records.parse(await host.request(`/api/session/${childID}/context`)).data;
   const actual = {
@@ -96,7 +101,11 @@ async function assertChildRoute(
         return reply === undefined ? [] : [reportedEffort.parse(JSON.parse(reply)).reasoningEffort];
       }),
   };
-  const expected = { models: [{ ...effortModel, variant: effort }], efforts: [effort] };
+  const model = effort === null ? highModel : effortModel;
+  const expected = {
+    models: [{ ...model, variant: effort ?? DefaultModelVariant }],
+    efforts: [effort],
+  };
   assert.deepEqual(actual, expected, JSON.stringify({ childID, actual, expected }));
 }
 
@@ -141,7 +150,7 @@ export async function verifyAgentTasks(host: CliHost, agent: string): Promise<"p
   for (const { taskID, sessionID } of launched) {
     const child = children.find(({ id }) => id === sessionID);
     assert.equal(child?.outcome, SessionOutcome.Succeeded, dump);
-    await assertChildRoute(host, sessionID, ReasoningEffort.ExtraHigh);
+    await assertChildRoute(host, sessionID, ReasoningEffort.High);
     const reports = history.filter(
       (record) =>
         record.type === RecordType.Synthetic &&
@@ -161,6 +170,9 @@ export async function verifyDelegation(
     "omsago_SYNC",
     "omsago_BACKGROUND",
     "omsago_CATEGORY",
+    "omsago_DEFAULT_AGENT",
+    "omsago_DEFAULT_CATEGORY",
+    "omsago_UNSUPPORTED",
     "omsago_FAILURE",
     "omsago_CANCEL",
   ]) {
