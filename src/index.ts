@@ -9,7 +9,7 @@ import { pluginID } from "./plugin-id.js";
 import { warnUnqualified } from "./qualification.js";
 import { registerSessions } from "./session/index.js";
 import { subagentsRpc } from "./subagents.js";
-import { toastRpc } from "./toast.js";
+import { publishNotices, retainedNotices, toastRpc } from "./toast.js";
 import { registerUserDiscovery } from "./user-discovery.js";
 
 const backgroundNotificationHook = "background-notification" satisfies HookName;
@@ -18,8 +18,9 @@ const plugin: Plugin.Plugin = Plugin.define({
   id: pluginID,
   async setup(context) {
     await using stack = new AsyncDisposableStack();
-    const toasts = await context.rpc.register(toastRpc, {});
+    const toasts = await context.rpc.register(toastRpc, { notices: retainedNotices });
     stack.defer(toasts.dispose);
+    stack.defer(publishNotices(toasts.events));
     warnUnqualified(context.app.version);
     const bridge = createClientBridge(context, toasts.events);
     stack.defer(bridge.close);

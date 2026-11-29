@@ -7,7 +7,7 @@ import { registerDomains } from "../../../src/domains/index.js";
 import { AgentMode, ContentKind, MessageRole, PartKind } from "../../../src/enums.js";
 import { LegacyHook } from "../../../src/hooks.js";
 import { registerSessions, todoDescriptionHook } from "../../../src/session/index.js";
-import { toastRpc } from "../../../src/toast.js";
+import { retainedNotices, toastRpc } from "../../../src/toast.js";
 import {
   annotationCases,
   annotationSecret,
@@ -74,7 +74,7 @@ export default Plugin.define({
     const bridges = scope.use(new AsyncDisposableStack());
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
-    const toasts = await context.rpc.register(toastRpc, {});
+    const toasts = await context.rpc.register(toastRpc, { notices: retainedNotices });
     scope.defer(toasts.dispose);
     const bridge = createClientBridge(context, toasts.events, { successorMs: 0 });
     bridges.defer(bridge.close);

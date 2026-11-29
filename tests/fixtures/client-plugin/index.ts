@@ -6,7 +6,7 @@ import { createClientBridge } from "../../../src/client/index.js";
 import { registerAgents } from "../../../src/domains/agents.js";
 import { PartKind, ReasoningEffort } from "../../../src/enums.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
-import { toastRpc } from "../../../src/toast.js";
+import { publishNotices, retainedNotices, toastRpc } from "../../../src/toast.js";
 import { scriptedProvider } from "../scripted-provider.js";
 import { verifyClient } from "./contracts.js";
 import {
@@ -59,8 +59,9 @@ export default Plugin.define({
     scope.defer(recordContractWarnings());
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
-    const toasts = await context.rpc.register(toastRpc, {});
+    const toasts = await context.rpc.register(toastRpc, { notices: retainedNotices });
     scope.defer(toasts.dispose);
+    scope.defer(publishNotices(toasts.events));
     const toastsProbe = toastProbe(toasts.events);
     // Bounds no fixture step outlasts, so a held idle ends only on the fixture's own notice.
     const bridge = createClientBridge(context, toastsProbe.emitter, {
@@ -186,7 +187,7 @@ export default Plugin.define({
               await verifyChatParams(context, bridge, model);
               const agentTuning = await verifyAgentTuning(context, bridge, tuned.tuning);
               const result = await verifyClient({ context, bridge, session });
-              const toastSessions = await toastsProbe.verify(bridge.input.client);
+              const toastSessions = await toastsProbe.verify(context, bridge.input.client);
               const turns = await verifyTurns(context, bridge, model);
               const stability = await verifyStability(context, bridge);
               const stop = await verifyStop(context, bridge);
