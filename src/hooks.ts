@@ -82,3 +82,12 @@ export const LegacyHook: {
   ToolExecuteAfter: "tool.execute.after",
   CommandExecuteBefore: "command.execute.before",
 } as const satisfies Record<string, keyof Hooks>;
+
+/** Keys consumed by the legacy adapters and the bridge lifecycle. */
+export const routedLegacyHooks: ReadonlySet<string> = new Set([
+  ...Object.values(LegacyHook),
+  "tool",
+  "config",
+  "event",
+  "dispose",
+] satisfies (keyof Hooks | "dispose")[]);
