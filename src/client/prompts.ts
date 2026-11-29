@@ -195,24 +195,31 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
     );
     await applySwitch(context, sessionID, switching, options);
     options.signal.throwIfAborted();
-    if (input.tools !== undefined) {
+    const tools = new Map(
+      Object.entries(input.tools ?? {}).map(([tool, enabled]) => [nativeAction(tool), enabled]),
+    );
+    if (tools.size > 0) {
       const session = await context.session.get({ sessionID }, options);
       options.signal.throwIfAborted();
-      await context.session.update(
-        {
-          sessionID,
-          permissions: [
-            ...(session.permissions ?? []),
-            ...Object.entries(input.tools).map(([tool, enabled]) => ({
-              action: nativeAction(tool),
-              resource: "*",
-              effect: enabled ? PermissionEffect.Allow : PermissionEffect.Deny,
-            })),
-          ],
-        },
-        options,
-      );
-      options.signal.throwIfAborted();
+      const earlier = session.permissions ?? [];
+      const permissions = [
+        ...earlier.filter(({ action, resource }) => resource !== "*" || !tools.has(action)),
+        ...Array.from(tools, ([action, enabled]) => ({
+          action,
+          resource: "*",
+          effect: enabled ? PermissionEffect.Allow : PermissionEffect.Deny,
+        })),
+      ];
+      if (
+        earlier.length !== permissions.length ||
+        permissions.some(({ action, resource, effect }, i) => {
+          const rule = earlier[i];
+          return rule?.action !== action || rule.resource !== resource || rule.effect !== effect;
+        })
+      ) {
+        await context.session.update({ sessionID, permissions }, options);
+        options.signal.throwIfAborted();
+      }
     }
     const { text, files, agents, annotatedParts, annotations } = promptParts(
       input.parts,

@@ -4,6 +4,7 @@ import type { Plugin } from "@opencode/plugin";
 import type { SessionInfo } from "@opencode/client";
 import { z } from "zod";
 import {
+  ContentKind,
   ErrorName,
   LegacyAction,
   LegacyEventType,
@@ -102,6 +103,40 @@ async function verifyPermissions(context: Plugin.Context): Promise<"passed"> {
     const update = { ...body, permission: patch };
     const patched = await client.session.update({ path, body: update });
     assert.deepEqual(legacyPermissions.parse(patched.data).permission, patch);
+    const setTool = async (enabled: boolean) => {
+      const result = await client.session.promptAsync({
+        path,
+        body: {
+          noReply: true,
+          parts: [{ type: ContentKind.Text, text: "client permission toggle" }],
+          tools: { bash: enabled },
+        },
+      });
+      assert.equal(result.response.status, 204, JSON.stringify(result.error));
+      return legacyPermissions.parse((await client.session.get({ path })).data).permission;
+    };
+    const denied = await setTool(false);
+    const unchanged = patch.filter(
+      ({ permission, pattern }) => permission !== "bash" || pattern !== "*",
+    );
+    assert.deepEqual(
+      denied.filter(({ permission, pattern }) => permission !== "bash" || pattern !== "*"),
+      unchanged,
+    );
+    assert.deepEqual(
+      denied.filter(({ permission, pattern }) => permission === "bash" && pattern === "*"),
+      [{ permission: "bash", pattern: "*", action: PermissionEffect.Deny }],
+    );
+    assert.deepEqual(await setTool(false), denied);
+    const allowed = await setTool(true);
+    assert.deepEqual(
+      allowed,
+      denied.map((rule) =>
+        rule.permission === "bash" && rule.pattern === "*"
+          ? { ...rule, action: PermissionEffect.Allow }
+          : rule,
+      ),
+    );
     return "passed";
   } finally {
     await bridge.close();
