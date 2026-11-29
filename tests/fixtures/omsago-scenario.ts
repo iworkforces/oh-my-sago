@@ -19,6 +19,8 @@ import { verifyGuard, verifyLifecycle } from "./omsago-lifecycle.js";
 import type { MainReceipt } from "./omsago-receipts.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
+const home = z.string().min(1).parse(process.env["OPENCODE_TEST_HOME"]);
+assert.equal(process.env["HOME"], home);
 await mkdir(join(directory, ".omo"));
 await Bun.write(
   join(directory, ".omo", "omo.json"),
@@ -58,7 +60,7 @@ await Bun.write(
   }),
 );
 // The explore agent, Sisyphus-Junior, and the quick category get their model from the user's config.
-await writeDelegationConfig(z.string().min(1).parse(process.env["HOME"]));
+await writeDelegationConfig(home);
 const sources = ["./provider-plugin/", "./omsago-plugin/"].map((path) =>
   fileURLToPath(new URL(path, import.meta.url)),
 );
