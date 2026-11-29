@@ -165,12 +165,15 @@ async function verifyReloadedState(context: Plugin.Context, main: EventLog): Pro
   cleanup.defer(async () => {
     await Bun.write(release, "");
   });
-  const open = async (options?: ClientBridgeOptions): Promise<Opened> => {
+  const create = (options?: ClientBridgeOptions): Opened => {
     const bridge = createClientBridge(context, { emit: () => Promise.resolve() }, options);
     cleanup.defer(() => bridge.close());
-    const log = new EventLog();
-    await bridge.start(log.sink);
-    return { bridge, log };
+    return { bridge, log: new EventLog() };
+  };
+  const open = async (options?: ClientBridgeOptions): Promise<Opened> => {
+    const opened = create(options);
+    await opened.bridge.start(opened.log.sink);
+    return opened;
   };
   let barriers = 0;
   /** Settles once the bridge's event loop has applied everything published before the call. */
@@ -215,7 +218,13 @@ async function verifyReloadedState(context: Plugin.Context, main: EventLog): Pro
   const leaving = await open();
   const reloadedWait = await waiting(leaving, "client reloaded wait");
   await leaving.bridge.close();
-  const arriving = await open({ successorMs: 0 });
+  const arriving = create({ successorMs: 0 });
+  assert.equal(
+    await statusOf(leaving, reloadedWait),
+    SessionStatusKind.Busy,
+    "the closed client's status request still sees the wait while its successor sets up",
+  );
+  await arriving.bridge.start(arriving.log.sink);
   assert.equal(
     await statusOf(arriving, reloadedWait),
     SessionStatusKind.Busy,
@@ -262,7 +271,10 @@ async function verifyReloadedState(context: Plugin.Context, main: EventLog): Pro
   const admission = noticing.bridge.sessionState.noticeID(parentID, notice);
   assert.ok(admission !== undefined, "the notice was admitted");
   await noticing.bridge.close();
-  const reopened = await open({ successorMs: 0 });
+  const reopened = create({ successorMs: 0 });
+  // The closed client can reach the successor as soon as its route registers, before start().
+  await sendNotice(noticing, false);
+  await reopened.bridge.start(reopened.log.sink);
   assert.equal(reopened.bridge.sessionState.noticeID(parentID, notice), admission);
   await sendNotice(reopened, false);
   // A prompt of its own ends after the turn the notice would have started.

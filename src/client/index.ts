@@ -556,9 +556,32 @@ export function createClientBridge(
   const retries = new SessionRetries();
   const waits = new BackgroundWaits();
   const holds = new IdleHolds(options.idleHold);
-  const sessions = sessionRoutes(context, sessionState, retries, waits, holds);
-  const events = clientEvents(context, retries, waits, holds, sessionState);
+  const claiming = new Set<ClaimedHandOff>();
+  let acceptingHandOffs = true;
   let started = false;
+  let leaving = false;
+  // The old client can reach this route during setup. Let it see the pending session state
+  // without taking the hand-off before start() knows whether it can keep it.
+  function* pendingHandOffs(): Iterable<ParkedHandOff["handOff"]> {
+    if (leaving || !acceptingHandOffs) return;
+    for (const { data } of claiming) yield data.handOff;
+    if (started) return;
+    const entries = sharedRegistry(handOffsKey).get(directory);
+    if (!isSet(entries)) return;
+    const now = Date.now();
+    for (const entry of entries) {
+      const snapshot = readHandOff(entry)?.data;
+      if (snapshot !== undefined && snapshot.expires > now) yield snapshot.handOff;
+    }
+  }
+  const sessions = sessionRoutes(context, {
+    state: sessionState,
+    retries,
+    waits,
+    holds,
+    pendingHandOffs,
+  });
+  const events = clientEvents(context, retries, waits, holds, sessionState);
   let agentTuning: AgentTuning = new Map();
   let closed = false;
   const showToast = async (request: Request): Promise<Response> => {
@@ -678,7 +701,6 @@ export function createClientBridge(
   let handOff: IdleHoldHandOff | undefined;
   let parked = false;
   // A stopped or closed bridge stops claiming and checking what was handed on.
-  let leaving = false;
   const taking = new AbortController();
   let discardRestoredWaits: (() => void) | undefined;
   let stopClaiming = (): void => undefined;
@@ -730,7 +752,9 @@ export function createClientBridge(
       if (omo.taskTtlMs !== undefined) holds.expireLaunchesAfter(omo.taskTtlMs);
       if (omo.agentTuning !== undefined) agentTuning = omo.agentTuning;
       // Without OmO's notices this bridge holds no idle, so it leaves what was handed on alone.
+      acceptingHandOffs = omo.notices;
       const handedOn = leaving || !omo.notices ? [] : claimHandOffs(directory);
+      for (const handed of handedOn) claiming.add(handed);
       const finishWaits = restoredWaits(handedOn);
       const discard = () => {
         finishWaits(new Map());
@@ -749,6 +773,7 @@ export function createClientBridge(
         for (const handed of handedOn) unclaim(directory, handed);
         throw error;
       } finally {
+        for (const handed of handedOn) claiming.delete(handed);
         if (discardRestoredWaits === discard) discardRestoredWaits = undefined;
       }
       if (!leaving) finishWaits(found);
@@ -761,7 +786,9 @@ export function createClientBridge(
       const claim = (): void => {
         const claimed = claimHandOffs(directory, startedAt);
         if (claimed.length === 0) return;
+        for (const handed of claimed) claiming.add(handed);
         void lookUp(claimed, taking.signal).then((located) => {
+          for (const handed of claimed) claiming.delete(handed);
           if (!leaving) restoredWaits(claimed)(located);
           restore(claimed, located);
           events.refresh();

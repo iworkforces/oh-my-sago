@@ -138,11 +138,18 @@ export class ClientSessionState {
   }
 
   /** The id of the prompt that brought this notice to the session within `noticeMs`, if any. */
-  noticeID(sessionID: string, notice: string): string | undefined {
+  noticeID(
+    sessionID: string,
+    notice: string,
+    pending: readonly HandedAdmission[] = [],
+  ): string | undefined {
+    const now = Date.now();
     const admitted = this.#notices.get(sessionID)?.get(notice);
-    return admitted === undefined || Date.now() - admitted.at >= this.#noticeMs
-      ? undefined
-      : admitted.id;
+    if (admitted !== undefined && now - admitted.at < this.#noticeMs) return admitted.id;
+    return pending.find(
+      (entry) =>
+        entry.sessionID === sessionID && entry.notice === notice && now - entry.at < this.#noticeMs,
+    )?.id;
   }
 
   /** Reads the latest user record for a primary request and keeps its overrides for `take`. */

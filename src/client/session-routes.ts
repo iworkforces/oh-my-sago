@@ -11,6 +11,7 @@ import {
 } from "./messages.js";
 import { body, createBody, updateBody } from "./requests.js";
 import {
+  type BackgroundWait,
   type BackgroundWaits,
   type IdleHolds,
   type SessionRetries,
@@ -18,19 +19,31 @@ import {
   legacySession,
   listSessions,
 } from "./sessions.js";
-import { permissionRules, type ClientSessionState } from "./state.js";
+import { permissionRules, type ClientSessionState, type HandedAdmission } from "./state.js";
 import { promptRoutes } from "./prompts.js";
 import { sessionTodos } from "./todos.js";
 import { attributedSession } from "./toast-session.js";
 
+type SessionRouteState = {
+  readonly state: ClientSessionState;
+  readonly retries: SessionRetries;
+  readonly waits: BackgroundWaits;
+  readonly holds: IdleHolds;
+  readonly pendingHandOffs: () => Iterable<{
+    readonly waits?: readonly BackgroundWait[] | undefined;
+    readonly admissions?: readonly HandedAdmission[] | undefined;
+  }>;
+};
+
 export function sessionRoutes(
   context: Plugin.Context,
-  state: ClientSessionState,
-  retries: SessionRetries,
-  waits: BackgroundWaits,
-  holds: IdleHolds,
+  { state, retries, waits, holds, pendingHandOffs }: SessionRouteState,
 ) {
-  const prompt = promptRoutes(context, state, holds);
+  const prompt = promptRoutes(context, state, holds, (sessionID) =>
+    Array.from(pendingHandOffs()).flatMap(
+      ({ admissions }) => admissions?.filter((entry) => entry.sessionID === sessionID) ?? [],
+    ),
+  );
   /**
    * OmO notifies a background task's parent once it completes or cancels the task by aborting the
    * child, and waits while the parent is busy, so a root parent reports idle for that notice. Not
@@ -101,13 +114,22 @@ export function sessionRoutes(
         // OmO reads a resolved error body as no statuses, and so its running tasks as gone.
         throw new SessionLookupUnavailable(error);
       }
+      const pending = new Map<string, BackgroundWait>();
+      for (const { waits: carried } of pendingHandOffs())
+        for (const wait of carried ?? [])
+          if ((pending.get(wait.sessionID)?.recorded ?? -Infinity) < wait.recorded)
+            pending.set(wait.sessionID, wait);
       return Response.json(
         Object.fromEntries(
           sessions.map((session) => [
             session.id,
             // A session still running its own work stays busy through a notice.
             session.location.directory === context.location.directory
-              ? waits.status(session, holds.status(session, retries.status(session)))
+              ? waits.status(
+                  session,
+                  holds.status(session, retries.status(session)),
+                  pending.get(session.id),
+                )
               : retries.status(session, false),
           ]),
         ),

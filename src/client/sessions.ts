@@ -184,8 +184,8 @@ export class BackgroundWaits {
     };
   }
   /** Compare a wait with a native read without changing state in the parallel catch-up reader. */
-  blocks(session: SessionInfo): boolean {
-    const wait = this.#waiting.get(session.id);
+  blocks(session: SessionInfo, pending?: BackgroundWait): boolean {
+    const wait = this.#waiting.get(session.id) ?? pending;
     return wait !== undefined && !this.#ended(wait, session);
   }
   /** Record the idle this hook preceded, or discard a wait when a later execution has ended. */
@@ -196,8 +196,8 @@ export class BackgroundWaits {
     else if (wait.idle === null && (session.time.idle ?? -Infinity) >= wait.recorded)
       wait.idle = session.time.idle ?? null;
   }
-  status(session: SessionInfo, status: SessionStatus): SessionStatus {
-    return status.type === SessionStatusKind.Idle && this.blocks(session)
+  status(session: SessionInfo, status: SessionStatus, pending?: BackgroundWait): SessionStatus {
+    return status.type === SessionStatusKind.Idle && this.blocks(session, pending)
       ? { type: SessionStatusKind.Busy }
       : status;
   }

@@ -1124,13 +1124,13 @@ export async function verifyLifecycle(
 
   const routeRetries = new SessionRetries();
   const routeState = new ClientSessionState();
-  const routes = sessionRoutes(
-    context,
-    routeState,
-    routeRetries,
-    new BackgroundWaits(),
-    new IdleHolds(),
-  );
+  const routes = sessionRoutes(context, {
+    state: routeState,
+    retries: routeRetries,
+    waits: new BackgroundWaits(),
+    holds: new IdleHolds(),
+    pendingHandOffs: () => [],
+  });
   const routed = await createSession(bridge, "deleted by route");
   await remember(routeState, routeRetries, routed);
   const response = await routes(

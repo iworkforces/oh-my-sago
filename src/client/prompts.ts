@@ -15,7 +15,12 @@ import { promptParts, withoutPromptNotices } from "./prompt-parts.js";
 import { body, promptBody, summarizeBody } from "./requests.js";
 import { type IdleHolds, isBusy } from "./sessions.js";
 import { abortedBy } from "./signal.js";
-import { type ClientSessionState, clientMetadata, promptOverrides } from "./state.js";
+import {
+  type ClientSessionState,
+  type HandedAdmission,
+  clientMetadata,
+  promptOverrides,
+} from "./state.js";
 import { nativeAction } from "../domains/permissions.js";
 import { metadata } from "../domains/value.js";
 import { hideMarkers } from "../session/markers.js";
@@ -33,7 +38,12 @@ type NoticeAdmission = {
   readonly annotatedParts: ReturnType<typeof promptParts>["annotatedParts"];
 };
 
-export function promptRoutes(context: Plugin.Context, state: ClientSessionState, holds: IdleHolds) {
+export function promptRoutes(
+  context: Plugin.Context,
+  state: ClientSessionState,
+  holds: IdleHolds,
+  pendingAdmissions?: (sessionID: string) => readonly HandedAdmission[],
+) {
   /**
    * Admits OmO's notices without those the session already has. OmO records a notice without a
    * reply while the parent was active moments ago, then sends it again to wake the parent, alone or
@@ -49,9 +59,11 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
     options: { signal: AbortSignal },
   ): Promise<void> => {
     const { sessionID } = prompt;
+    const pending = pendingAdmissions?.(sessionID);
     const earlier = notices.flatMap((notice) => {
-      const id = state.noticeID(sessionID, notice);
-      return id === undefined ? [] : [{ notice, id }];
+      const local = state.noticeID(sessionID, notice);
+      const id = local ?? state.noticeID(sessionID, notice, pending);
+      return id === undefined ? [] : [{ notice, id, handed: local === undefined }];
     });
     const had = new Set<string>();
     let waiting: string | undefined;
@@ -61,7 +73,8 @@ export function promptRoutes(context: Plugin.Context, state: ClientSessionState,
         context.session.get({ sessionID }, options),
       ]);
       options.signal.throwIfAborted();
-      for (const { notice, id } of earlier) {
+      for (const { notice, id, handed } of earlier) {
+        if (handed && session.location.directory !== context.location.directory) continue;
         const index = records.findIndex((record) => record.id === id);
         if (index < 0) waiting ??= id;
         // A held turn already ended, although the session still reports busy until it is released.
