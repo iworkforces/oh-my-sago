@@ -4,6 +4,7 @@ import { legacySkill } from "./client/discovery.js";
 import { createClientBridge } from "./client/index.js";
 import { readOmoConfig } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
+import { warnOnce } from "./drift.js";
 import { LegacyTool } from "./enums.js";
 import { pluginID } from "./plugin-id.js";
 import { warnUnqualified } from "./qualification.js";
@@ -62,7 +63,8 @@ const plugin: Plugin.Plugin = Plugin.define({
     // OmO's createHashlineEditTool uses filePath/edits and writes without host authorization.
     const hashline = edit !== undefined && "filePath" in edit.args && "edits" in edit.args;
     if (hashline)
-      console.warn(
+      warnOnce(
+        "hashline-edit",
         "omsago: OmO hashline_edit is unsupported on OpenCode v2. Keeping the host's native edit tool when available; set hashline_edit to false to stop this warning.",
       );
     // OmO read its config as it set up, once it had moved older config files into place.

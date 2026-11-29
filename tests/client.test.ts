@@ -69,6 +69,7 @@ test("the legacy client preserves discovery envelopes, session lifecycle, pagina
     poisonedHistory: "passed",
     toasts: "passed",
     toastSessions: "passed",
+    retainedNotices: "passed",
     retry: "passed",
     variants: "passed",
     queuedOverrides: "passed",

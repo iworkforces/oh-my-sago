@@ -1,17 +1,28 @@
+import { ToastVariant } from "./enums.js";
+import { retainNotice } from "./toast.js";
+
 const warned = new Set<string>();
 
 /**
- * Logs `message` the first time this module instance sees `key`, so drift that every read, retry or
- * batch meets again shows once. A reload imports the module again and may say it once more.
+ * Logs a warning once per key and keeps a notice for the TUI. Several log keys can share one
+ * notice ID, for example when different sessions hit the same drift.
  */
 export function warnOnce(
   key: string,
   message: string,
-  details: Readonly<Record<string, unknown>>,
+  details?: Readonly<Record<string, unknown>>,
+  noticeID: string = key,
 ): void {
   if (warned.has(key)) return;
   warned.add(key);
-  console.warn(message, details);
+  try {
+    const first = retainNotice({ noticeID, message, variant: ToastVariant.Warning });
+    if (!first && noticeID === key) return;
+    if (details === undefined) console.warn(message);
+    else console.warn(message, details);
+  } catch {
+    // Reporting is best effort and cannot change the bridge's behavior.
+  }
 }
 
 /** Says once per session and key that a stored metadata value of the wrong shape counts as absent. */
@@ -20,6 +31,7 @@ export function ignoredMetadata(sessionID: string, key: string): void {
     `metadata\n${sessionID}\n${key}`,
     "omsago: Ignoring stored metadata of an unexpected shape",
     { sessionID, key },
+    `metadata\n${key}`,
   );
 }
 
@@ -54,12 +66,17 @@ type NativeVariant = "record type" | "assistant content" | "tool status";
 export function skippedVariant(sessionID: string, variant: NativeVariant, value: never): void {
   const found: unknown = value;
   const field = variant === "tool status" ? "status" : "type";
-  const name: unknown =
-    typeof found === "object" && found !== null ? Reflect.get(found, field) : undefined;
-  const type = typeof name === "string" ? name : (JSON.stringify(name) ?? "undefined");
+  let name: unknown;
+  try {
+    name = typeof found === "object" && found !== null ? Reflect.get(found, field) : undefined;
+  } catch {
+    name = undefined;
+  }
+  const type = typeof name === "string" ? name : typeof name;
   warnOnce(
     `variant\n${sessionID}\n${variant}\n${type}`,
     `omsago: Skipping a native ${variant} this build does not know`,
     { sessionID, [field]: type },
+    `variant\n${variant}\n${type}`,
   );
 }

@@ -29,7 +29,7 @@ import { verifySubagents } from "./subagents.js";
 import { systemPrefix, systemProbe } from "./system.js";
 import { toastProbe, toastPrompt } from "./toasts.js";
 import { verifyRestoredTodos, verifyTodos } from "./todos.js";
-import { recordContractWarnings } from "./warnings.js";
+import { recordContractWarnings, verifyRetainedWarnings } from "./warnings.js";
 import { stopContinuation, verifyTurns } from "./turns.js";
 import {
   type fixtureJson,
@@ -204,6 +204,7 @@ export default Plugin.define({
                 ...stop,
                 ...lifecycle,
                 locationScope,
+                retainedNotices: await verifyRetainedWarnings(context),
                 retryRecovery,
                 subagents,
                 systemMetadata: probe.verify(),

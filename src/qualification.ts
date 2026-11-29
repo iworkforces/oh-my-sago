@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { warnOnce } from "./drift.js";
 
 const omoPackage = "oh-my-openagent";
 // One flag for the process, shared by every plugin instance across reloads and locations.
@@ -67,14 +68,19 @@ export function warnUnqualified(host: string): void {
   if (Reflect.get(globalThis, warnedKey) === true) return;
   const { hosts, omo } = qualifiedVersions();
   const installed = installedOmoVersion();
+  const hostQualified = hosts.has(host);
   const problems: string[] = [];
-  if (!hosts.has(host)) problems.push(`OpenCode ${host} is not qualified`);
-  if (installed === undefined) problems.push("the OmO version could not be determined");
+  if (!hostQualified) problems.push(`OpenCode ${host} is not qualified`);
+  if (installed === undefined) problems.push("OmO is unqualified because its version is unknown");
   else if (!omo.has(installed)) problems.push(`OmO ${installed} is not qualified`);
   if (problems.length === 0) return;
   Reflect.set(globalThis, warnedKey, true);
-  console.warn(
-    `omsago: ${problems.join(" and ")}. It may still work, but prompt images keep their original bytes on an unqualified OpenCode host. The qualified versions are in omsago's package.json.`,
+  const images = hostQualified
+    ? ""
+    : "Prompt images keep their original bytes on this unqualified OpenCode host. ";
+  warnOnce(
+    "qualification",
+    `omsago: ${problems.join(" and ")}. ${images}The qualified versions are in omsago's package.json.`,
     { host, omo: installed, qualified: { hosts: [...hosts], omo: [...omo] } },
   );
 }
