@@ -17,7 +17,7 @@ import {
   RecordType,
 } from "../enums.js";
 import { NativeSessionHook, NativeToolHook } from "../hooks.js";
-import type { NativePermission } from "./permissions.js";
+import { type NativePermission, placeGlobal } from "./permissions.js";
 import { errorMessage } from "./value.js";
 import {
   advancePlan,
@@ -120,13 +120,17 @@ export function addFathos(editor: AgentEditor, global: readonly NativePermission
     agent.description =
       "Read-only planning consultant for design decisions and implementation plans.";
     agent.system = fathosSystem;
-    // Keep the host's resource-specific read rules, including .env protection.
-    agent.permissions = [
-      { action: "*", resource: "*", effect: PermissionEffect.Deny },
-      ...readActions.map((action) => ({ action, resource: "*", effect: PermissionEffect.Allow })),
-      ...agent.permissions.filter(({ action }) => action !== "*"),
-      ...global,
-    ];
+    // Keep the host's resource-specific read rules, including .env protection. The global rules
+    // go among them like an agent's own: they never override a rule for the same action.
+    const { head, tail } = placeGlobal(
+      [
+        { action: "*", resource: "*", effect: PermissionEffect.Deny },
+        ...readActions.map((action) => ({ action, resource: "*", effect: PermissionEffect.Allow })),
+        ...agent.permissions.filter(({ action }) => action !== "*"),
+      ],
+      global,
+    );
+    agent.permissions = [...head, ...tail];
   });
   return true;
 }
