@@ -1,5 +1,6 @@
 import { $ } from "bun";
 import type { Plugin } from "@opencode/plugin";
+import type { SessionInfo } from "@opencode/client";
 import type { PluginInput, WorkspaceAdapter } from "@opencode-ai/plugin";
 import { createOpencodeClient } from "@opencode-ai/sdk";
 import { createOpencodeClient as createSkillClient } from "@opencode-ai/sdk/v2";
@@ -7,7 +8,7 @@ import { z } from "zod";
 import type { AgentTuning } from "../domains/agents.js";
 import type { LegacyObserver } from "../domains/tools.js";
 import { warnOnce } from "../drift.js";
-import { ErrorName, LegacyTool } from "../enums.js";
+import { BackgroundWorkKind, ErrorName, LegacyTool } from "../enums.js";
 import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
 import { type ToastEmitter, toast, toastEvent } from "../toast.js";
 import { currentProject, discoveryRoute } from "./discovery.js";
@@ -63,7 +64,8 @@ export type ClientBridge = {
    * Stops event delivery and OmO's loopback listener and forgets every session; idempotent. Later
    * legacy client requests go to an open bridge for the same directory, waiting for a reloaded one
    * up to `successorMs`, and fail with 503 when none opens. The children this bridge adopted go to
-   * the next bridge that starts in the directory within that window.
+   * the next bridge that starts in the directory within that window, with background waits and
+   * notice admissions.
    */
   readonly close: () => Promise<void>;
 };
@@ -236,6 +238,21 @@ const parkedHandOff = z.object({
       z.object({ parentID: z.string(), owed: z.array(z.string()), until: z.number() }),
     ),
     checked: z.number().nullable(),
+    waits: z
+      .array(
+        z.object({
+          sessionID: z.string(),
+          work: z.array(z.enum(BackgroundWorkKind)),
+          recorded: z.number(),
+          idle: z.number().nullable(),
+        }),
+      )
+      .optional(),
+    admissions: z
+      .array(
+        z.object({ sessionID: z.string(), notice: z.string(), id: z.string(), at: z.number() }),
+      )
+      .optional(),
   }),
 });
 
@@ -318,30 +335,29 @@ function unclaim(directory: string, claimed: ClaimedHandOff): void {
 }
 
 /**
- * The sessions of what was handed on that are still in this location, each child under the parent
- * it had. A session that is gone or cannot be read within `signal` is left out.
+ * The sessions of what was handed on that are still in this location. A session that is gone or
+ * cannot be read within `signal` is left out.
  */
 async function stillHere(
   context: Plugin.Context,
-  handOffs: readonly IdleHoldHandOff[],
+  handOffs: readonly ClaimedHandOff[],
   signal: AbortSignal,
-): Promise<Set<string>> {
-  const parents = new Map<string, string | undefined>();
-  for (const { children } of handOffs)
-    for (const { sessionID, parentID } of children) parents.set(sessionID, parentID);
-  for (const { launches, notices } of handOffs)
-    for (const { parentID } of [...launches, ...notices])
-      if (!parents.has(parentID)) parents.set(parentID, undefined);
-  const kept = new Set<string>();
+): Promise<Map<string, SessionInfo>> {
+  const sessions = new Set<string>();
+  for (const {
+    data: { handOff },
+  } of handOffs) {
+    for (const { sessionID } of handOff.children) sessions.add(sessionID);
+    for (const { parentID } of [...handOff.launches, ...handOff.notices]) sessions.add(parentID);
+    for (const { sessionID } of handOff.waits ?? []) sessions.add(sessionID);
+    for (const { sessionID } of handOff.admissions ?? []) sessions.add(sessionID);
+  }
+  const kept = new Map<string, SessionInfo>();
   await Promise.all(
-    [...parents].map(async ([sessionID, parentID]) => {
+    [...sessions].map(async (sessionID) => {
       try {
         const session = await raceAbort(signal, context.session.get({ sessionID }, { signal }));
-        if (
-          session.location.directory === context.location.directory &&
-          (parentID === undefined || session.parentID === parentID)
-        )
-          kept.add(sessionID);
+        if (session.location.directory === context.location.directory) kept.set(sessionID, session);
       } catch (error) {
         // A startup that failed put this child back for the next bridge to look up.
         if (signal.aborted && error instanceof Error && error.name === ErrorName.Abort) return;
@@ -661,31 +677,44 @@ export function createClientBridge(
   /** What this bridge adopted, taken once before stopping releases it, and parked once closed. */
   let handOff: IdleHoldHandOff | undefined;
   let parked = false;
-  // Set once this bridge stops or closes, when it stops claiming and checking what was handed on.
+  // A stopped or closed bridge stops claiming and checking what was handed on.
   let leaving = false;
   const taking = new AbortController();
+  let discardRestoredWaits: (() => void) | undefined;
   let stopClaiming = (): void => undefined;
   const leave = (): void => {
     leaving = true;
     stopClaiming();
+    discardRestoredWaits?.();
     taking.abort();
   };
   const lookUp = async (handedOn: readonly ClaimedHandOff[], signal: AbortSignal) =>
     handedOn.length === 0
-      ? new Set<string>()
+      ? new Map<string, SessionInfo>()
       : await stillHere(
           context,
-          handedOn.map((handed) => handed.data.handOff),
+          handedOn,
           AbortSignal.any([signal, taking.signal, AbortSignal.timeout(takeOverMs)]),
         );
-  // A bridge that is leaving, or whose holds stopped, holds none of these; the next bridge can.
-  const hold = (handedOn: readonly ClaimedHandOff[], kept: ReadonlySet<string>): void => {
-    for (const handed of handedOn)
-      if (leaving || !holds.restore(handed.data.handOff, kept)) unclaim(directory, handed);
+  const restoredWaits = (handedOn: readonly ClaimedHandOff[]) =>
+    waits.restore(handedOn.flatMap(({ data }) => data.handOff.waits ?? []));
+  // A bridge that is leaving, or whose holds stopped, keeps none of these; the next bridge can.
+  const restore = (
+    handedOn: readonly ClaimedHandOff[],
+    found: ReadonlyMap<string, SessionInfo>,
+  ): void => {
+    const present = new Set(found.keys());
+    for (const handed of handedOn) {
+      const snapshot = handed.data.handOff;
+      const kept = new Set(present);
+      for (const { sessionID, parentID } of snapshot.children)
+        if (found.get(sessionID)?.parentID !== parentID) kept.delete(sessionID);
+      if (leaving || !holds.restore(snapshot, kept)) unclaim(directory, handed);
+      else sessionState.restore(snapshot.admissions ?? [], present);
+    }
   };
   const release = (): void => {
     retries.stop();
-    waits.clear();
     handOff ??= holds.handOff();
     holds.stop();
   };
@@ -701,20 +730,30 @@ export function createClientBridge(
       if (omo.taskTtlMs !== undefined) holds.expireLaunchesAfter(omo.taskTtlMs);
       if (omo.agentTuning !== undefined) agentTuning = omo.agentTuning;
       // Without OmO's notices this bridge holds no idle, so it leaves what was handed on alone.
-      const handedOn = closed || !omo.notices ? [] : claimHandOffs(directory);
+      const handedOn = leaving || !omo.notices ? [] : claimHandOffs(directory);
+      const finishWaits = restoredWaits(handedOn);
+      const discard = () => {
+        finishWaits(new Map());
+      };
+      discardRestoredWaits = discard;
       const checks = new AbortController();
-      let kept: ReadonlySet<string>;
+      let found: ReadonlyMap<string, SessionInfo>;
       try {
-        [, kept] = await Promise.all([
+        [, found] = await Promise.all([
           events.start(hooks, omo.notices),
           lookUp(handedOn, checks.signal),
         ]);
       } catch (error) {
         checks.abort();
+        discard();
         for (const handed of handedOn) unclaim(directory, handed);
         throw error;
+      } finally {
+        if (discardRestoredWaits === discard) discardRestoredWaits = undefined;
       }
-      hold(handedOn, kept);
+      if (!leaving) finishWaits(found);
+      restore(handedOn, found);
+      if (handedOn.length > 0) events.refresh();
       started = true;
       if (!omo.notices || leaving) return;
       // What was handed on before this bridge started is its to take; a later hand-off belongs to
@@ -722,8 +761,10 @@ export function createClientBridge(
       const claim = (): void => {
         const claimed = claimHandOffs(directory, startedAt);
         if (claimed.length === 0) return;
-        void lookUp(claimed, taking.signal).then((found) => {
-          hold(claimed, found);
+        void lookUp(claimed, taking.signal).then((located) => {
+          if (!leaving) restoredWaits(claimed)(located);
+          restore(claimed, located);
+          events.refresh();
         });
       };
       stopClaiming = register(claimersKey, directory, claim);
@@ -749,18 +790,31 @@ export function createClientBridge(
         loopback.release(successorMs),
       ]);
       release();
-      sessionState.clear();
-      if (
-        handOff !== undefined &&
-        !parked &&
-        successorMs > 0 &&
-        handOff.children.length + handOff.launches.length + handOff.notices.length > 0
-      ) {
-        const handed = Date.now();
-        const expires = handed + successorMs;
-        park(directory, { handOff, expires, handed }, expires);
+      if (!parked) {
+        parked = true;
+        const held = handOff ?? holds.handOff();
+        const waiting = waits.handOff();
+        const admissions = sessionState.handOff();
+        waits.clear();
+        sessionState.clear();
+        if (
+          successorMs > 0 &&
+          held.children.length +
+            held.launches.length +
+            held.notices.length +
+            waiting.length +
+            admissions.length >
+            0
+        ) {
+          const handed = Date.now();
+          const expires = handed + successorMs;
+          park(
+            directory,
+            { handOff: { ...held, waits: waiting, admissions }, expires, handed },
+            expires,
+          );
+        }
       }
-      parked = true;
       if (stopped.status === "rejected") throw stopped.reason;
       if (released.status === "rejected") throw released.reason;
     },

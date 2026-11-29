@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { OpenCodeEvent } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
 import type { Rpc } from "@opencode/schema/rpc";
 import type { LegacyEvent } from "../../../src/client/events.js";
-import { createClientBridge } from "../../../src/client/index.js";
+import { type ClientBridgeOptions, createClientBridge } from "../../../src/client/index.js";
 import { finishedTasks, taskTitles } from "../../../src/client/notices.js";
 import { stoppedSince } from "../../../src/client/omo-files.js";
 import { IdleHolds, isBusy } from "../../../src/client/sessions.js";
@@ -77,6 +78,9 @@ type Scenario =
   | "queuedTask"
   | "retiredLink"
   | "reloadedChild"
+  | "reloadedWait"
+  | "lapsedWait"
+  | "reloadedNotice"
   | "agentResult"
   | "agentHandOff"
   | "retryNotice"
@@ -142,6 +146,143 @@ export function settledOrder(events: readonly LegacyEvent[]): string[] {
     `message updates followed session.idle: ${JSON.stringify(types)}`,
   );
   return types;
+}
+
+type Opened = { readonly bridge: ReturnType<typeof createClientBridge>; readonly log: EventLog };
+
+/**
+ * A reload hands on more than the closed bridge's children. A session waiting on its own shell
+ * stays busy to OmO, which would read its idle as the end of a task, until the host's next idle,
+ * and the bridge reports that idle once. A wait the host's next idle ended while no bridge
+ * listened is dropped. A notice OmO sends again once a turn answered it starts no second turn.
+ * `main` is the fixture bridge's log, which keeps listening through the reload.
+ */
+async function verifyReloadedState(context: Plugin.Context, main: EventLog): Promise<void> {
+  await using cleanup = new AsyncDisposableStack();
+  const text = (value: string) => [{ type: ContentKind.Text, text: value }];
+  const release = join(context.location.directory, backgroundRelease);
+  // Each shell ends once this file exists, also when a probe fails before it writes it.
+  cleanup.defer(async () => {
+    await Bun.write(release, "");
+  });
+  const open = async (options?: ClientBridgeOptions): Promise<Opened> => {
+    const bridge = createClientBridge(context, { emit: () => Promise.resolve() }, options);
+    cleanup.defer(() => bridge.close());
+    const log = new EventLog();
+    await bridge.start(log.sink);
+    return { bridge, log };
+  };
+  let barriers = 0;
+  /** Settles once the bridge's event loop has applied everything published before the call. */
+  const caughtUp = async (by: Opened, sessionID: string): Promise<void> => {
+    const mark = by.log.mark();
+    await context.session.update({
+      sessionID,
+      metadata: { "omsago.fixture.reload": String(barriers++) },
+    });
+    await by.log.until(
+      (event) =>
+        event.type === LegacyEventType.SessionUpdated && event.properties.info.id === sessionID,
+      "the bridge to catch up",
+      mark,
+    );
+  };
+  const statusOf = async (by: Opened, sessionID: string) =>
+    (await by.bridge.input.client.session.status()).data?.[sessionID]?.type;
+  const idles = (by: Opened, sessionID: string) =>
+    by.log.since(0, sessionID).filter((event) => event.type === LegacyEventType.SessionIdle).length;
+  /** A new session whose execution ended, as far as the host goes, with its shell still running. */
+  const waiting = async (by: Opened, title: string): Promise<string> => {
+    await rm(release, { force: true });
+    const { id } = await context.session.create({
+      title,
+      location: { directory: context.location.directory },
+      permissions: [{ action: NativeAction.Shell, resource: "*", effect: PermissionEffect.Allow }],
+    });
+    const reply = await by.bridge.input.client.session.prompt({
+      path: { id },
+      body: { parts: text("CLIENT_BACKGROUND") },
+    });
+    assert.ok(reply.data, JSON.stringify(reply.error));
+    // The bridge has the host's idle, which came with the shell listed, before the reload begins.
+    await caughtUp(by, id);
+    assert.ok(!isBusy(await context.session.get({ sessionID: id })), "the host's execution ended");
+    assert.equal(await statusOf(by, id), SessionStatusKind.Busy);
+    assert.equal(idles(by, id), 0);
+    return id;
+  };
+
+  const leaving = await open();
+  const reloadedWait = await waiting(leaving, "client reloaded wait");
+  await leaving.bridge.close();
+  const arriving = await open({ successorMs: 0 });
+  assert.equal(
+    await statusOf(arriving, reloadedWait),
+    SessionStatusKind.Busy,
+    "busy after the reload",
+  );
+  assert.equal(idles(arriving, reloadedWait), 0, "idle after the reload");
+  const ended = arriving.log.mark();
+  await Bun.write(release, "");
+  await arriving.log.until(idleOf(reloadedWait), "the idle after the shell's notice", ended);
+  assert.equal(idles(arriving, reloadedWait), 1);
+  assert.equal(await statusOf(arriving, reloadedWait), SessionStatusKind.Idle);
+
+  const lapsing = await open();
+  const lapsed = await waiting(lapsing, "client lapsed wait");
+  await lapsing.bridge.close();
+  const lapse = main.mark();
+  await Bun.write(release, "");
+  await main.until(idleOf(lapsed), "the idle between the two bridges", lapse);
+  const resuming = await open({ successorMs: 0 });
+  assert.equal(
+    await statusOf(resuming, lapsed),
+    SessionStatusKind.Idle,
+    "a wait the host's idle ended is not restored",
+  );
+
+  const notice =
+    "<system-reminder>\n[BACKGROUND TASK COMPLETED]\n[ALL BACKGROUND TASKS COMPLETE]\n\nCLIENT_RELOADED_NOTICE\n</system-reminder>";
+  const noticing = await open();
+  const created = await noticing.bridge.input.client.session.create({
+    body: { title: "client reloaded notice" },
+  });
+  assert.ok(created.data, JSON.stringify(created.error));
+  const parentID = created.data.id;
+  const sendNotice = async (by: Opened, noReply: boolean): Promise<void> => {
+    const sent = await by.bridge.input.client.session.promptAsync({
+      path: { id: parentID },
+      body: { noReply, parts: text(notice) },
+    });
+    assert.equal(sent.response.status, 204);
+  };
+  const woken = noticing.log.mark();
+  await sendNotice(noticing, true);
+  await noticing.log.until(idleOf(parentID), "the parent's turn on the notice", woken);
+  const admission = noticing.bridge.sessionState.noticeID(parentID, notice);
+  assert.ok(admission !== undefined, "the notice was admitted");
+  await noticing.bridge.close();
+  const reopened = await open({ successorMs: 0 });
+  assert.equal(reopened.bridge.sessionState.noticeID(parentID, notice), admission);
+  await sendNotice(reopened, false);
+  // A prompt of its own ends after the turn the notice would have started.
+  const own = await reopened.bridge.input.client.session.prompt({
+    path: { id: parentID },
+    body: { parts: text("CLIENT_OTHER") },
+  });
+  assert.ok(own.data, JSON.stringify(own.error));
+  const records = await context.session.context({ sessionID: parentID });
+  assert.equal(
+    records.filter(
+      (record) => record.type === RecordType.User && record.text.includes("CLIENT_RELOADED_NOTICE"),
+    ).length,
+    1,
+  );
+  assert.equal(
+    records.filter((record) => record.type === RecordType.Assistant && record.content.length > 0)
+      .length,
+    2,
+  );
 }
 
 export async function verifyTurns(
@@ -1963,6 +2104,7 @@ export async function verifyTurns(
     [ignoredMetadata, { sessionID: poisoned.id, key: markerMetadata }],
     [ignoredMetadata, { sessionID: poisoned.id, key: clientMetadata }],
   ]);
+  await verifyReloadedState(context, log);
   return {
     turns: "passed",
     errors: "passed",
@@ -1996,6 +2138,9 @@ export async function verifyTurns(
     queuedTask: "passed",
     retiredLink: "passed",
     reloadedChild: "passed",
+    reloadedWait: "passed",
+    lapsedWait: "passed",
+    reloadedNotice: "passed",
     agentResult: "passed",
     agentHandOff: "passed",
     retryNotice: "passed",

@@ -106,13 +106,9 @@ export function sessionRoutes(
           sessions.map((session) => [
             session.id,
             // A session still running its own work stays busy through a notice.
-            waits.status(
-              session,
-              holds.status(
-                session,
-                retries.status(session, session.location.directory === context.location.directory),
-              ),
-            ),
+            session.location.directory === context.location.directory
+              ? waits.status(session, holds.status(session, retries.status(session)))
+              : retries.status(session, false),
           ]),
         ),
       );

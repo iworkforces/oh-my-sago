@@ -63,6 +63,11 @@ export type Turn = { readonly overrides: PromptOverrides | undefined };
 
 type Admission = { readonly id: string; readonly at: number };
 
+export interface HandedAdmission extends Admission {
+  readonly sessionID: string;
+  readonly notice: string;
+}
+
 /**
  * Hands each primary request the prompt overrides stored on the latest user record that existed
  * when its model was resolved. `experimental.model.resolve` records them and the same request's
@@ -95,6 +100,28 @@ export class ClientSessionState {
   clear(): void {
     this.#resolved.clear();
     this.#notices.clear();
+  }
+
+  handOff(): HandedAdmission[] {
+    const at = Date.now();
+    return Array.from(this.#notices).flatMap(([sessionID, admissions]) =>
+      Array.from(admissions).flatMap(([notice, admission]) =>
+        at - admission.at < this.#noticeMs ? [{ ...admission, sessionID, notice }] : [],
+      ),
+    );
+  }
+
+  /** Preserve the original timestamp, so a reload never starts a new deduplication window. */
+  restore(handed: readonly HandedAdmission[], kept: ReadonlySet<string>): void {
+    const now = Date.now();
+    for (const { id, at, sessionID, notice } of handed) {
+      if (!kept.has(sessionID) || now - at >= this.#noticeMs) continue;
+      const admissions = this.#notices.get(sessionID) ?? new Map<string, Admission>();
+      const existing = admissions.get(notice);
+      if (existing !== undefined && now - existing.at < this.#noticeMs) continue;
+      admissions.set(notice, { id, at });
+      this.#notices.set(sessionID, admissions);
+    }
   }
 
   /** Records the id of the prompt that brought these notices to the session, forgetting old ones. */
