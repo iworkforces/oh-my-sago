@@ -15,6 +15,7 @@ test("native domains execute legacy tools, hooks, commands and permission rules"
     metadataFallback: "passed",
     globalPermissions: "passed",
     toolDenials: "passed",
+    nativePrecedence: "passed",
     isolatedAgents: "passed",
     agentVariants: {
       "bridge-seeded-control": "high",
