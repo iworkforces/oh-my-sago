@@ -343,6 +343,13 @@ export default Plugin.define({
                 resource: "*",
                 effect: PermissionEffect.Allow,
               });
+              // The agent's own rules for actions that the global defaults below also name.
+              if (id === seededAgents.Control)
+                agent.permissions.push(
+                  { action: "webfetch", resource: "*", effect: PermissionEffect.Ask },
+                  { action: "external_directory", resource: "*", effect: PermissionEffect.Deny },
+                  { action: "fixture_hidden", resource: "*", effect: PermissionEffect.Allow },
+                );
             });
         })
       ).dispose,
@@ -364,12 +371,19 @@ export default Plugin.define({
     // The SDK types cannot express malformed legacy entries, so the config skips type checking.
     const config = z.custom<Config>().parse({
       // Invalid global rules deny what they name; a default naming a removed agent is skipped.
+      // OmO's own allows of `webfetch` and `external_directory` must not beat a native agent's
+      // rules for them, though the `webfetch` denial narrows what the agent allows.
       permission: {
         bridge_valid: PermissionEffect.Allow,
         bridge_global: "sometimes",
         bridge_shape: 42,
         bridge_mixed: { "allowed/*": PermissionEffect.Allow, "odd/*": "maybe" },
         experimental_image_generate: PermissionEffect.Deny,
+        webfetch: {
+          "*": PermissionEffect.Allow,
+          "https://fixture-blocked.invalid/*": PermissionEffect.Deny,
+        },
+        external_directory: PermissionEffect.Allow,
       },
       default_agent: seededAgents.Permission,
       agent: {

@@ -198,13 +198,12 @@ did not select a named reasoning variant. No tmux configuration is needed.
   from the old runtime therefore still takes effect: it can prompt or abort the
   session it names. The hand-off matches calls by method, path, headers, and
   body, not by omsago's internal client address, so instances of different
-  omsago versions can hand calls to each other. The background children the
-  closed instance created go to the next instance of this omsago version that
-  starts in the directory within those 10 seconds, once it finds each child
-  still under the same parent, so their idles are held and reported as before.
-  An instance that takes them and stops before it holds them passes them on
-  again, also to an instance for another workspace of the directory that
-  started after the reload. A closed instance keeps nothing else for those calls.
+  omsago versions can hand calls to each other. The next instance in the same
+  directory also takes over children still under the same parent, waits for
+  a session's own background jobs that haven't reached a later idle, and the
+  original admissions of recent OmO notices. A notice resent after reload
+  doesn't start a second turn. An instance that stops before restoring a
+  handoff offers it again for the time left.
 
 The native CLI integration suite exercises a real OmO agent turn and skill,
 protected writes, synchronous delegation, background completion and failure,
@@ -215,6 +214,9 @@ manager confirms generic idle errors over multiple observations.
 The `qualified` field of `package.json` lists the exact OpenCode and OmO versions omsago
 is checked against. On startup omsago warns once per process if the running OpenCode or
 the installed OmO is not listed, and an unlisted OpenCode keeps prompt images as the original bytes.
+Compatibility notices also appear once per TUI, including when the TUI opens after
+server setup. If omsago reports that OmO didn't start, remove the separate OmO entry
+from your OpenCode plugins; omsago already loads it.
 Two separate compatibility checks vary one dependency at a time: the
 [host check](.github/workflows/host-compat.yml) runs each listed OpenCode CLI and the
 latest one with the locked plugin dependencies; the [OmO check](.github/workflows/omo-compat.yml)
@@ -255,6 +257,12 @@ settings natively:
 - Your permission rules come after OmO's per-agent rules, so a deny of yours,
   for example for `webfetch` or an `external_directory` path, overrides
   OmO's allow.
+- OmO's own permission defaults, such as its allows for `webfetch` and
+  `external_directory`, no longer override a rule that an agent already has for the
+  same action, such as the host's default for the action or your `ask` for
+  `webfetch` in the agent's definition. They apply only to agents without one, and
+  OmO's denials still narrow what an agent allows. An agent's own tool toggles and
+  permissions come last.
 - Your `skill` rules name OpenCode's skills by ID, also when OmO's `skill` tool
   loads them by name. OmO's own skills are checked by name, and one named like
   an OpenCode skill's ID as `omo:<name>`: OmO's `browser` is checked as

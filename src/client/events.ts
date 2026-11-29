@@ -27,6 +27,7 @@ import { catchUpReads } from "./event-catch-up.js";
 import {
   EventQueue,
   isFragment,
+  refresh,
   retryTransitions,
   seed,
   settles,
@@ -133,6 +134,8 @@ export interface ClientEvents {
   stop(): Promise<void>;
   /** Stops, then forgets every session, even when stopping fails; for a closed bridge. */
   close(): Promise<void>;
+  /** Updates the view when a bridge hands on state after this bridge seeded its sessions. */
+  refresh(): void;
   /** A session's descendants doing work now, from the snapshots of this location's sessions. */
   subagents(parentID: string): Subagent[];
   /**
@@ -197,6 +200,7 @@ export function clientEvents(
   let running: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
   let starts: QueuedStarts | undefined;
+  let publishHandOff: (() => void) | undefined;
   // Keep failed attempts until a fresh snapshot, a live transition, or the next stream gap.
   const catchUpRetries = new Map<string, CatchUpRetry>();
   const cancelCatchUp = (sessionID: string): void => {
@@ -276,6 +280,7 @@ export function clientEvents(
     return halting;
   };
   return {
+    refresh: () => publishHandOff?.(),
     queued: (parentID, taskID) => starts?.queued(parentID, taskID),
     async start(hooks: LegacyEventSink, notices = true): Promise<void> {
       if (stopping !== undefined) throw new BridgeError(409, "The client bridge is stopped");
@@ -593,6 +598,7 @@ export function clientEvents(
                 });
                 break;
               case SessionEventType.ExecutionSucceeded:
+                waits.observe(session);
                 if (!waits.has(sessionID)) await settle();
                 else retries.clear(sessionID);
                 break;
@@ -682,11 +688,11 @@ export function clientEvents(
         !isBusy(session) &&
         session.time.idle !== undefined &&
         session.time.idle !== settled.get(session.id) &&
-        !waits.has(session.id);
+        !waits.blocks(session);
       const readCatchUp = async (session: SessionInfo, readSignal = signal) => {
         readSignal.throwIfAborted();
         const known = sessions.get(session.id)?.session;
-        const waitingChild = session.parentID !== undefined && waits.has(session.id);
+        const waitingChild = session.parentID !== undefined && waits.blocks(session);
         if (
           !isBusy(session) &&
           !waitingChild &&
@@ -707,6 +713,7 @@ export function clientEvents(
       ): Promise<void> => {
         readSignal.throwIfAborted();
         const busy = isBusy(session);
+        waits.observe(session);
         if (!busy && !queuedRetryTransitions.has(session.id)) retries.clear(session.id);
         if (records === undefined) return;
         const known = sessions.get(session.id)?.session;
@@ -812,7 +819,8 @@ export function clientEvents(
 
       /**
        * Lists this location's sessions. The seed (no `connection`) records them silently, reading
-       * only busy ones; a resync announces what a gap before `connection` hid.
+       * only busy sessions and waiting children; a resync announces what a gap before
+       * `connection` hid.
        */
       const reconcile = async (connection?: Connection, readSignal = signal): Promise<void> => {
         const listed = await raceAbort(
@@ -822,7 +830,7 @@ export function clientEvents(
         const fresh = new Map(listed.map((session) => [session.id, session]));
         if (connection === undefined) {
           const busyRecords = async (session: SessionInfo) =>
-            isBusy(session)
+            isBusy(session) || (session.parentID !== undefined && waits.blocks(session))
               ? await raceAbort(
                   readSignal,
                   context.session.context({ sessionID: session.id }, { signal: readSignal }),
@@ -842,6 +850,7 @@ export function clientEvents(
             } else records = read.records;
             if (records !== undefined && !queuedRetryTransitions.has(session.id))
               retries.set(session.id, currentRetry(session, records));
+            waits.observe(session);
             sessions.set(session.id, subagentSnapshot(session, records));
             settled.set(session.id, session.time.idle);
             // A seed retried after live delivery began must not hide what that delivery will diff.
@@ -1038,6 +1047,9 @@ export function clientEvents(
               if (item === seed) {
                 await deliver(events.splice(0));
                 if (!loaded) await load();
+              } else if (item === refresh) {
+                await deliver(events.splice(0));
+                refreshSubagents();
               } else if ("connection" in item) {
                 await deliver(events.splice(0));
                 // Fragments from before the gap went to parts the resync reads afresh.
@@ -1128,6 +1140,7 @@ export function clientEvents(
       // OpenCode runs this just before the session's `session.execution.succeeded`, which waits for it.
       await using registering = new AsyncDisposableStack();
       const idleHook = await context.session.hook(NativeSessionHook.Idle, async (event) => {
+        if (signal.aborted) return;
         waits.record(event);
         await hold(event.sessionID);
       });
@@ -1153,6 +1166,9 @@ export function clientEvents(
         starts = tracker;
       }
       const registered = registering.move();
+      publishHandOff = () => {
+        enqueue(refresh);
+      };
 
       // A task that dies unexpectedly stops the other, so the bridge never runs half-deaf.
       const guard = (task: Promise<void>): Promise<void> =>
@@ -1166,6 +1182,7 @@ export function clientEvents(
         try {
           await Promise.all([pumping, guard(work())]);
         } finally {
+          publishHandOff = undefined;
           await registered.disposeAsync();
         }
       })();

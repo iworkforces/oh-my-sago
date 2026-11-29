@@ -14,10 +14,13 @@ import {
   subagentWatchMs,
   subagentsRpc,
 } from "../src/subagents.js";
-import { type Toast, toastRpc } from "../src/toast.js";
+import { type CompatibilityNotice, type Toast, toastRpc } from "../src/toast.js";
 import plugin from "../src/tui.js";
 
 type ToastHandler = (event: { readonly data: Toast }) => void;
+
+type NoticesInput = Record<string, never>;
+type Notices = { readonly notices: CompatibilityNotice[] };
 
 type Failure = "rpc" | "subscribe";
 
@@ -26,9 +29,14 @@ type Route = ReturnType<Plugin.Context["ui"]["router"]["current"]>;
 // The routed session "ses_open" has a child "ses_child"; every other session is its own root.
 const roots = new Map([["ses_child", "ses_open"]]);
 
-function fakeHost(failure?: Failure) {
+function fakeHost(failure?: Failure, renderer: object = {}) {
   const events = new EventEmitter();
   const rpc = new EventEmitter();
+  const notices = requests<NoticesInput, Notices>();
+  // How many toast subscriptions were open as each notices fetch started.
+  const subscribedAtFetch: number[] = [];
+  // The toast API throws this many times before it shows a toast again.
+  const display = { failures: 0 };
   const toasts: Parameters<Plugin.Context["ui"]["toast"]["show"]>[0][] = [];
   const slots = new Set<Parameters<Plugin.Context["ui"]["slot"]>[0]>();
   const error = new Error("toast forwarding unavailable");
@@ -39,18 +47,31 @@ function fakeHost(failure?: Failure) {
         assert.equal(definition, toastRpc);
         if (failure === "rpc") throw error;
         return {
+          notices(input: NoticesInput, options: { readonly signal: AbortSignal }) {
+            subscribedAtFetch.push(rpc.listenerCount("toast"));
+            return notices.call(input, options);
+          },
           events: {
             on(name: "toast", handler: ToastHandler) {
               if (failure === "subscribe") throw error;
-              rpc.on(name, handler);
+              // Like the OpenCode client, a handler that throws ends its subscription.
+              const listener = (event: { readonly data: Toast }): void => {
+                try {
+                  handler(event);
+                } catch {
+                  rpc.off(name, listener);
+                }
+              };
+              rpc.on(name, listener);
               return () => {
-                rpc.off(name, handler);
+                rpc.off(name, listener);
               };
             },
           },
         };
       },
     },
+    renderer,
     data: {
       on(type, handler) {
         events.on(type, handler);
@@ -78,6 +99,10 @@ function fakeHost(failure?: Failure) {
       },
       toast: {
         show(options) {
+          if (display.failures > 0) {
+            display.failures -= 1;
+            throw new Error("toast area unavailable");
+          }
           toasts.push(options);
         },
       },
@@ -85,9 +110,11 @@ function fakeHost(failure?: Failure) {
   } satisfies {
     readonly client: {
       rpc(definition: typeof toastRpc): {
+        notices(input: NoticesInput, options: { readonly signal: AbortSignal }): Promise<Notices>;
         readonly events: { on(name: "toast", handler: ToastHandler): () => void };
       };
     };
+    readonly renderer: object;
     readonly data: Pick<Plugin.Context["data"], "on"> & {
       readonly session: Pick<Plugin.Context["data"]["session"], "root">;
     };
@@ -95,20 +122,28 @@ function fakeHost(failure?: Failure) {
       readonly router: Pick<Plugin.Context["ui"]["router"], "current">;
     };
   };
-  return { context, events, rpc, router, slots, toasts, error };
-}
-
-async function load() {
-  const { context, events, rpc, router, slots, toasts } = fakeHost();
-  // Exercise the exported definition with only the SDK capabilities it uses.
-  const cleanup: unknown = await Reflect.apply(plugin.setup, undefined, [context]);
-  assert.ok(typeof cleanup === "function");
   return {
+    context,
     events,
     rpc,
     router,
     slots,
     toasts,
+    error,
+    notices,
+    subscribedAtFetch,
+    display,
+  };
+}
+
+// Exercise a plugin definition's setup with only the SDK capabilities it uses.
+async function load(renderer?: object, setup: unknown = plugin.setup) {
+  const { context, ...host } = fakeHost(undefined, renderer);
+  assert.ok(typeof setup === "function");
+  const cleanup: unknown = await Reflect.apply(setup, undefined, [context]);
+  assert.ok(typeof cleanup === "function");
+  return {
+    ...host,
     async [Symbol.asyncDispose]() {
       await Reflect.apply(cleanup, undefined, []);
     },
@@ -248,10 +283,183 @@ test("TUI cleanup removes the OmO toast subscription", async () => {
   expect(host.toasts).toEqual([]);
 });
 
+// A notices answer reaches the toast API through promise callbacks alone, and those all run
+// before the next turn of the event loop.
+const settle = (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
+const noticeMs = 1_234;
+const notice = (noticeID: string, message: string): CompatibilityNotice => ({
+  noticeID,
+  message,
+  variant: ToastVariant.Warning,
+  duration: noticeMs,
+});
+const duplicate = notice("omo.duplicate", "Remove the extra OmO entry from your plugins");
+const drift = notice("drift.session", "OpenCode changed a session contract omsago adapts");
+// The toast a notice shows: its toast fields, without its ID.
+const shown = ({ message, variant, duration }: CompatibilityNotice) => ({
+  message,
+  variant,
+  ...(duration === undefined ? {} : { duration }),
+});
+
+function noticeTimers(timers: DisposableStack): void {
+  vi.useFakeTimers();
+  timers.defer(() => {
+    vi.useRealTimers();
+  });
+}
+
+let reloads = 0;
+// A plugin reload imports the entry again, so module state doesn't carry over to the next setup.
+async function reloadedSetup(): Promise<unknown> {
+  reloads += 1;
+  const entry: unknown = await import(`../src/tui.js?reload=${reloads}`);
+  assert.ok(typeof entry === "object" && entry !== null);
+  const definition: unknown = Reflect.get(entry, "default");
+  assert.ok(typeof definition === "object" && definition !== null);
+  return Reflect.get(definition, "setup");
+}
+
+test("TUI shows the notices raised before it mounted once subscribed, whatever is open", async () => {
+  using timers = new DisposableStack();
+  noticeTimers(timers);
+  await using host = await load();
+  host.router.route = { type: "home" };
+
+  const fetch = host.notices.next();
+  expect(fetch.input).toEqual({});
+  expect(host.subscribedAtFetch).toEqual([1]);
+  fetch.resolve({ notices: [duplicate, drift] });
+  await Promise.resolve();
+
+  vi.advanceTimersByTime(noticeMs - 1);
+  expect(host.toasts).toEqual([shown(duplicate)]);
+  vi.advanceTimersByTime(1);
+  expect(host.toasts).toEqual([shown(duplicate), shown(drift)]);
+});
+
+test("TUI treats a server without the notices method as having none and keeps its toasts", async () => {
+  using warn = spyOn(console, "warn").mockImplementation(() => {});
+  await using host = await load();
+
+  host.notices.next().reject({
+    type: "rpc.method_not_found",
+    message: "Unknown RPC method: omsago.notices",
+  });
+  await settle();
+  host.rpc.emit("toast", { data: { message: "fallback model", variant: ToastVariant.Warning } });
+
+  expect(host.toasts).toEqual([{ message: "fallback model", variant: "warning" }]);
+  expect(warn).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["a payload that is not a toast", { message: 42, variant: "loud" }, 0],
+  ["an event without a payload", null, 0],
+  ["a toast the toast API fails to show", { message: "lost", variant: ToastVariant.Info }, 1],
+] as const)("TUI still shows the next toast after %s", async (_, data, failures) => {
+  using warn = spyOn(console, "warn").mockImplementation(() => {});
+  await using host = await load();
+
+  host.display.failures = failures;
+  host.rpc.emit("toast", { data });
+  host.rpc.emit("toast", { data: { message: "next", variant: ToastVariant.Info } });
+
+  expect(host.toasts).toEqual([{ message: "next", variant: "info" }]);
+  expect(host.rpc.listenerCount("toast")).toBe(1);
+  expect(warn).toHaveBeenCalledTimes(1);
+});
+
+test("TUI shows a notice once when it arrives both live and in the fetched snapshot", async () => {
+  using timers = new DisposableStack();
+  noticeTimers(timers);
+  await using host = await load();
+  const fetch = host.notices.next();
+
+  host.rpc.emit("toast", { data: duplicate });
+  fetch.resolve({ notices: [duplicate, drift] });
+  await Promise.resolve();
+  host.rpc.emit("toast", { data: drift });
+
+  expect(host.toasts).toEqual([shown(duplicate)]);
+  vi.advanceTimersByTime(2 * noticeMs);
+  expect(host.toasts).toEqual([shown(duplicate), shown(drift)]);
+});
+
+test("TUI reload shows only undisplayed notices, while another TUI shows its own copy", async () => {
+  using timers = new DisposableStack();
+  noticeTimers(timers);
+  const renderer = {};
+  const first = await load(renderer);
+  first.notices.next().resolve({ notices: [duplicate, drift] });
+  await Promise.resolve();
+  expect(first.toasts).toEqual([shown(duplicate)]);
+  await first[Symbol.asyncDispose]();
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(2 * noticeMs);
+
+  await using reloaded = await load(renderer, await reloadedSetup());
+  const fetch = reloaded.notices.next();
+  reloaded.rpc.emit("toast", { data: duplicate });
+  fetch.resolve({ notices: [duplicate, drift] });
+  await Promise.resolve();
+  await using other = await load({});
+  other.notices.next().resolve({ notices: [duplicate] });
+  await Promise.resolve();
+
+  expect(first.toasts).toEqual([shown(duplicate)]);
+  expect(reloaded.toasts).toEqual([shown(drift)]);
+  expect(other.toasts).toEqual([shown(duplicate)]);
+});
+
+test("a retained notice that fails to display does not stall the next one", async () => {
+  using warn = spyOn(console, "warn").mockImplementation(() => {});
+  await using host = await load();
+  host.display.failures = 1;
+  host.notices.next().resolve({ notices: [duplicate, drift] });
+  await settle();
+
+  expect(host.toasts).toEqual([shown(drift)]);
+  expect(warn).toHaveBeenCalledTimes(1);
+});
+
+type NoticeRequest = ReturnType<ReturnType<typeof fakeHost>["notices"]["next"]>;
+
+test.each([
+  [
+    "answer",
+    (request: NoticeRequest) => {
+      request.resolve({ notices: [duplicate] });
+    },
+  ],
+  [
+    "abort error",
+    (request: NoticeRequest) => {
+      request.reject(new DOMException("The operation was aborted.", "AbortError"));
+    },
+  ],
+] as const)("TUI cleanup aborts the notices fetch and ignores its late %s", async (_, end) => {
+  using warn = spyOn(console, "warn").mockImplementation(() => {});
+  const host = await load();
+  const fetch = host.notices.next();
+
+  await host[Symbol.asyncDispose]();
+  expect(fetch.signal.aborted).toBe(true);
+  end(fetch);
+  await settle();
+
+  expect(host.toasts).toEqual([]);
+  expect(warn).not.toHaveBeenCalled();
+});
+
 test.each(["rpc", "subscribe"] as const)(
   "TUI setup unsubscribes its listeners and rethrows when the toast forwarding fails at %s",
   async (failure) => {
-    const { context, events, rpc, error } = fakeHost(failure);
+    const { context, events, rpc, error, notices } = fakeHost(failure);
 
     let thrown: unknown;
     try {
@@ -265,6 +473,7 @@ test.each(["rpc", "subscribe"] as const)(
     expect(events.listenerCount("session.created")).toBe(0);
     expect(events.listenerCount("session.execution.succeeded")).toBe(0);
     expect(rpc.listenerCount("toast")).toBe(0);
+    expect(notices.pending).toHaveLength(0);
   },
 );
 

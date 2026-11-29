@@ -65,6 +65,8 @@ export interface Connection {
 
 /** `seed` loads the initial snapshots silently; a resync announces what a gap before `connection` hid. */
 export const seed: unique symbol = Symbol("seed");
+/** A hand-off changed the view without a native event. Publish it after any pending delivery. */
+export const refresh: unique symbol = Symbol("refresh");
 type Resync = { readonly connection: Connection };
 export interface CatchUpRetry {
   readonly delay: number;
@@ -77,6 +79,7 @@ type Early = { readonly early: string };
 export type Queued =
   | NativeEvent
   | typeof seed
+  | typeof refresh
   | Resync
   | Early
   | { readonly catchUpRetry: CatchUpRetry };

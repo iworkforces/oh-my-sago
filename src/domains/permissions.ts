@@ -1,6 +1,6 @@
 import type { Agent } from "@opencode/plugin";
 import { z } from "zod";
-import { LegacyAction, NativeAction, type PermissionEffect, permissionEffects } from "../enums.js";
+import { LegacyAction, NativeAction, PermissionEffect, permissionEffects } from "../enums.js";
 
 export type NativePermission = Agent.Info["permissions"][number];
 
@@ -48,6 +48,27 @@ export function legacyAction(action: string): string {
     default:
       return action;
   }
+}
+
+/**
+ * Places OmO's global rules among an agent's own `native` rules, where the last match wins. A
+ * global rule that does not deny goes before the agent's first rule for its action, so the
+ * agent's own rule for that action wins, and follows `native` when the agent names none. A
+ * global denial follows them all, so it still narrows access. The `tail` keeps the global order.
+ */
+export function placeGlobal(
+  native: readonly NativePermission[],
+  global: readonly NativePermission[],
+): { readonly head: NativePermission[]; readonly tail: NativePermission[] } {
+  const named = new Set(native.map(({ action }) => action));
+  const widening = (rule: NativePermission) =>
+    rule.effect !== PermissionEffect.Deny && named.has(rule.action);
+  const head = native.flatMap((rule, index) =>
+    native.findIndex(({ action }) => action === rule.action) === index
+      ? [...global.filter((entry) => widening(entry) && entry.action === rule.action), rule]
+      : [rule],
+  );
+  return { head, tail: global.filter((entry) => !widening(entry)) };
 }
 
 export function nativePermissions(value: z.input<typeof rules> | undefined): NativePermission[] {

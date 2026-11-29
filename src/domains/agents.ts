@@ -11,7 +11,12 @@ import {
   permissionEffects,
 } from "../enums.js";
 import { watchMcpServers } from "./mcp.js";
-import { type NativePermission, nativeAction, nativePermissions } from "./permissions.js";
+import {
+  type NativePermission,
+  nativeAction,
+  nativePermissions,
+  placeGlobal,
+} from "./permissions.js";
 import { errorMessage, jsonRecord } from "./value.js";
 import {
   addFathos,
@@ -73,6 +78,7 @@ interface AgentOverride {
   readonly name: Agent.Name;
   readonly settings: z.infer<typeof agentSettings>;
   readonly model: Agent.Info["model"];
+  /** The agent's own rules, which come after every global one. */
   readonly permissions: readonly NativePermission[];
 }
 
@@ -120,7 +126,8 @@ function globalPermissions(value: unknown): NativePermission[] {
 /**
  * Turns the legacy top-level `tools` toggles into global deny rules. Only `false` entries count,
  * because a native tool is available unless a rule denies it. The denials come before the
- * `permission` rules and each agent's own rules, so an explicit rule can still allow the tool.
+ * `permission` rules, and an agent's own toggles and permissions follow them all, so an explicit
+ * rule of the agent can still allow the tool.
  */
 function toolDenials(value: Config["tools"]): NativePermission[] {
   return Object.entries(value ?? {}).flatMap(([tool, enabled]): NativePermission[] =>
@@ -149,11 +156,7 @@ function skillAndMcpAccess(
   ].map((action) => ({ action, resource: "*", effect: PermissionEffect.Allow }));
 }
 
-function prepareAgent(
-  name: string,
-  definition: AgentConfig,
-  global: readonly NativePermission[],
-): AgentOverride {
+function prepareAgent(name: string, definition: AgentConfig): AgentOverride {
   const settings = agentSettings.parse(definition);
   const tools = toolToggles.parse(definition.tools ?? {});
   return {
@@ -164,7 +167,6 @@ function prepareAgent(
         ? undefined
         : Model.Ref.parse(definition.model),
     permissions: [
-      ...global,
       ...nativePermissions(
         Object.fromEntries(
           Object.entries(tools).map(([tool, enabled]) => [
@@ -200,7 +202,7 @@ export async function registerAgents(
       continue;
     }
     try {
-      overrides.push(prepareAgent(name, definition, global));
+      overrides.push(prepareAgent(name, definition));
     } catch (error) {
       if (name === defaultAgent) defaultAgent = undefined;
       // Keeping a native agent that the config meant to restrict would widen its access.
@@ -243,19 +245,21 @@ export async function registerAgents(
             ))
         )
           agent.model = { ...selectedModel, variant };
+        const { head, tail } = placeGlobal(agent.permissions, global);
         // A legacy agent with its own prompt, like OmO's explore, replaces the native agent of the
         // same name. The native agent's allowlist would keep it from skills and MCP servers, so
         // allow them right after that `*` denial; every later rule still applies.
-        const denial = agent.permissions.findLastIndex(
+        const denial = head.findLastIndex(
           (rule) =>
             rule.action === "*" && rule.resource === "*" && rule.effect === PermissionEffect.Deny,
         );
         if (settings.prompt !== undefined && settings.prompt !== agent.system && denial !== -1)
-          agent.permissions.splice(
+          head.splice(
             denial + 1,
             0,
             ...skillAndMcpAccess(servers.prefixes(), [
-              ...agent.permissions.slice(denial + 1),
+              ...head.slice(denial + 1),
+              ...tail,
               ...permissions,
             ]),
           );
@@ -266,7 +270,7 @@ export async function registerAgents(
         if (settings.color !== undefined) agent.color = settings.color;
         const steps = settings.steps ?? settings.maxSteps;
         if (steps !== undefined) agent.steps = steps;
-        agent.permissions.push(...permissions);
+        agent.permissions = [...head, ...tail, ...permissions];
       });
     }
     fathosEnabled = !removals.includes(fathos) && addFathos(editor, global);

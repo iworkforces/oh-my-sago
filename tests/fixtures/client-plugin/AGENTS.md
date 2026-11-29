@@ -6,15 +6,16 @@ covers shared CLI startup and cleanup.
 ## Probe ownership
 
 - [contracts.ts](contracts.ts): legacy discovery and session response contracts, including
-  missing-session errors, pagination, cursor cycles, and invalid release dates.
+  permission reads/events and prompt tool toggles, missing-session errors, pagination, cursor
+  cycles, and invalid release dates.
 - [history.ts](history.ts): selective history reads, request context, and synchronous reply
   conversion. Getters record which payloads the bridge reads.
 - [turns.ts](turns.ts): turn results and errors, cancellation and prompt abort, compaction,
   live retry events, legacy prompt variants and model overrides, background notices, and idle holds.
-  Also `call_omo_agent` results, twin children, a link handed on at reload, retrying notices,
-  OmO contract drift warnings, and a session whose stored metadata is malformed.
+  Also `call_omo_agent` results, twin children, links, background waits and notice admissions
+  handed on at reload, retrying notices, OmO contract drift warnings, and malformed metadata.
 - [stability.ts](stability.ts): event stream failure and recovery, location isolation,
-  stop behavior, session deletion and lifecycle, and the todo failure path.
+  stop behavior and mixed-version handoffs, session deletion and lifecycle, and the todo failure path.
 - [retry-recovery.ts](retry-recovery.ts): retry state on startup and after event stream gaps,
   including legacy status and the subagent list and watch RPCs.
 - [subagents.ts](subagents.ts): which active descendants count for `omsago.subagents`
@@ -36,8 +37,8 @@ covers shared CLI startup and cleanup.
   captured variant and override requests, and the todo inputs.
 - [system.ts](system.ts): native hooks around the legacy system transform check that
   metadata and cache hints stay with the original parts.
-- [warnings.ts](warnings.ts): records omsago's OmO contract drift warnings from setup on, so
-  probes can check each fires once.
+- [warnings.ts](warnings.ts): records OmO contract drift warnings from setup on and checks that
+  the notices RPC retains each one, folding repeated drift from different sessions.
 - [toasts.ts](toasts.ts): distinguishes a session hook's scoped toast from the unscoped
   toast emitted by work that runs after the hook settles.
 

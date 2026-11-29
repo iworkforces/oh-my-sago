@@ -6,7 +6,14 @@ import type {
 } from "@opencode/client";
 import type { SessionIdle } from "@opencode/plugin/promise/session";
 import type { Session, SessionStatus } from "@opencode-ai/sdk";
-import { BackgroundWorkKind, RecordType, SessionStatusKind } from "../enums.js";
+import { legacyAction } from "../domains/permissions.js";
+import {
+  BackgroundWorkKind,
+  type PermissionEffect,
+  RecordType,
+  SessionOutcome,
+  SessionStatusKind,
+} from "../enums.js";
 import { BridgeError } from "./errors.js";
 import {
   concerns,
@@ -19,7 +26,12 @@ import {
 } from "./notices.js";
 import { omoTaskTtlMs } from "./omo-files.js";
 
-export function legacySession(session: SessionInfo, version: string): Session {
+// The legacy SDK version used by OmO omits this field from its Session type.
+type LegacySession = Session & {
+  readonly permission: { permission: string; pattern: string; action: PermissionEffect }[];
+};
+
+export function legacySession(session: SessionInfo, version: string): LegacySession {
   return {
     id: session.id,
     projectID: session.projectID,
@@ -28,6 +40,11 @@ export function legacySession(session: SessionInfo, version: string): Session {
     title: session.title ?? "",
     version,
     time: { created: session.time.created, updated: session.time.updated },
+    permission: (session.permissions ?? []).map(({ action, resource, effect }) => ({
+      permission: legacyAction(action),
+      pattern: resource,
+      action: effect,
+    })),
   };
 }
 
@@ -91,6 +108,16 @@ export class SessionRetries {
   }
 }
 
+export interface BackgroundWait {
+  readonly sessionID: string;
+  readonly work: readonly BackgroundWorkKind[];
+  /** The hook runs before the host commits this execution's idle. */
+  readonly recorded: number;
+  readonly idle: number | null;
+}
+
+type Waiting = Omit<BackgroundWait, "idle"> & { idle: number | null };
+
 /**
  * Sessions that went idle while work they own still runs, such as a background shell or a Code Mode
  * script that outlived its call. That work's notice wakes the session for another execution, so the
@@ -99,7 +126,7 @@ export class SessionRetries {
  * which holds such a session's idle back, and its status route, which keeps reporting it busy.
  */
 export class BackgroundWaits {
-  readonly #waiting = new Map<string, readonly BackgroundWorkKind[]>();
+  readonly #waiting = new Map<string, Waiting>();
 
   /**
    * Records the work OpenCode listed as the session went idle; only its own work wakes it, even a
@@ -110,18 +137,21 @@ export class BackgroundWaits {
       idle.background.flatMap((work) => (work.sessionID === idle.sessionID ? [work.kind] : [])),
     );
     if (owned.size === 0) this.#waiting.delete(idle.sessionID);
-    else
-      this.#waiting.set(
-        idle.sessionID,
-        Object.values(BackgroundWorkKind).filter((kind) => owned.has(kind)),
-      );
+    else {
+      this.#waiting.set(idle.sessionID, {
+        sessionID: idle.sessionID,
+        work: Object.values(BackgroundWorkKind).filter((kind) => owned.has(kind)),
+        recorded: Date.now(),
+        idle: null,
+      });
+    }
   }
   has(sessionID: string): boolean {
     return this.#waiting.has(sessionID);
   }
   /** The kinds of its own work a waiting session waits for, in a fixed order. */
   work(sessionID: string): readonly BackgroundWorkKind[] | undefined {
-    return this.#waiting.get(sessionID);
+    return this.#waiting.get(sessionID)?.work;
   }
   delete(sessionID: string): void {
     this.#waiting.delete(sessionID);
@@ -129,10 +159,57 @@ export class BackgroundWaits {
   clear(): void {
     this.#waiting.clear();
   }
-  status(session: SessionInfo, status: SessionStatus): SessionStatus {
-    return status.type === SessionStatusKind.Idle && this.#waiting.has(session.id)
+  handOff(): BackgroundWait[] {
+    return Array.from(this.#waiting.values(), (wait) => ({ ...wait }));
+  }
+  /**
+   * Make a hand-off available to the successor's first seed and live events. Once session lookup
+   * completes, drop imported waits that aren't still here. An idle hook can replace one meanwhile.
+   */
+  restore(handed: readonly BackgroundWait[]): (found: ReadonlyMap<string, SessionInfo>) => void {
+    const imported: Waiting[] = [];
+    for (const wait of [...handed].sort((a, b) => b.recorded - a.recorded)) {
+      if (this.#waiting.has(wait.sessionID)) continue;
+      const value = { ...wait };
+      imported.push(value);
+      this.#waiting.set(wait.sessionID, value);
+    }
+    return (found) => {
+      for (const wait of imported) {
+        if (this.#waiting.get(wait.sessionID) !== wait) continue;
+        const session = found.get(wait.sessionID);
+        if (session === undefined) this.delete(wait.sessionID);
+        else this.observe(session);
+      }
+    };
+  }
+  /** Compare a wait with a native read without changing state in the parallel catch-up reader. */
+  blocks(session: SessionInfo, pending?: BackgroundWait): boolean {
+    const wait = this.#waiting.get(session.id) ?? pending;
+    return wait !== undefined && !this.#ended(wait, session);
+  }
+  /** Record the idle this hook preceded, or discard a wait when a later execution has ended. */
+  observe(session: SessionInfo): void {
+    const wait = this.#waiting.get(session.id);
+    if (wait === undefined) return;
+    if (this.#ended(wait, session)) this.delete(session.id);
+    else if (wait.idle === null && (session.time.idle ?? -Infinity) >= wait.recorded)
+      wait.idle = session.time.idle ?? null;
+  }
+  status(session: SessionInfo, status: SessionStatus, pending?: BackgroundWait): SessionStatus {
+    return status.type === SessionStatusKind.Idle && this.blocks(session, pending)
       ? { type: SessionStatusKind.Busy }
       : status;
+  }
+  #ended(wait: BackgroundWait, { time: { busy, idle }, outcome }: SessionInfo): boolean {
+    if (idle === undefined) return false;
+    if (wait.idle !== null) return idle > wait.idle;
+    // We may have stopped before seeing the first completion. It can end after the hook, even
+    // after the next execution has started. A later *settled* execution cannot be that first one.
+    return (
+      (busy !== undefined && busy > wait.recorded && idle >= busy) ||
+      (idle >= wait.recorded && outcome !== undefined && outcome !== SessionOutcome.Succeeded)
+    );
   }
 }
 

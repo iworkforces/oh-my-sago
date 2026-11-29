@@ -4,8 +4,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { OpenCode } from "@opencode/client";
 import { z } from "zod";
+import { ToastVariant } from "../../src/enums.js";
 import type { qualifiedVersions } from "../../src/qualification.js";
 import { subagentsRpc } from "../../src/subagents.js";
+import { toastRpc } from "../../src/toast.js";
 import { cliHost } from "./cli-host.js";
 
 const mediaSkillIds: ReadonlySet<string> = new Set(["generate-image", "generate-video"]);
@@ -71,14 +73,15 @@ if (consumerPlugin === undefined) {
 
 // The installed module finds the list in its own package, not in this repository.
 const installed = await realpath(plugin);
+const installedManifest = Bun.file(join(installed, "package.json"));
 const packedManifest = z
-  .object({
+  .looseObject({
     qualified: z.object({
       "@opencode/cli": z.array(z.string()).min(1),
       "oh-my-openagent": z.array(z.string()).min(1),
     }),
   })
-  .parse(await Bun.file(join(installed, "package.json")).json());
+  .parse(await installedManifest.json());
 const packed = z
   .object({
     qualifiedVersions: z.custom<typeof qualifiedVersions>((value) => typeof value === "function"),
@@ -87,6 +90,16 @@ const packed = z
 const qualified = packed.qualifiedVersions();
 assert.deepEqual([...qualified.hosts], packedManifest.qualified["@opencode/cli"]);
 assert.deepEqual([...qualified.omo], packedManifest.qualified["oh-my-openagent"]);
+if (consumerPlugin === undefined) {
+  // The isolated copy now retains both a qualification warning and an unrouted-hook warning.
+  await Bun.write(
+    installedManifest,
+    JSON.stringify({
+      ...packedManifest,
+      qualified: { ...packedManifest.qualified, "oh-my-openagent": ["0.0.0-fixture"] },
+    }),
+  );
+}
 
 const installedSkills = join(installed, "skills");
 for (const skillId of mediaSkillIds) {
@@ -112,6 +125,22 @@ const snapshot = await client
   .rpc(subagentsRpc)
   .watch({ sessionID: "ses_packaged_smoke" }, { signal: AbortSignal.timeout(10_000) });
 assert.deepEqual(snapshot.rows, []);
+const unrouted = "experimental.compaction.autocontinue";
+const unqualified = "is not qualified";
+const startupNotices = async () => {
+  const { notices } = await client
+    .rpc(toastRpc)
+    .notices({}, { signal: AbortSignal.timeout(10_000) });
+  return notices.filter(
+    ({ noticeID, message }) => noticeID === "qualification" || message.includes(unrouted),
+  );
+};
+// The standalone consumer probe may point to an older published omsago.
+const notices = consumerPlugin === undefined ? await startupNotices() : undefined;
+if (notices !== undefined) {
+  assert.equal(notices.length, 2, "qualification and the unrouted hook are kept after setup");
+  assert.ok(notices.every(({ variant }) => variant === ToastVariant.Warning));
+}
 
 const nativeSkills = async () => {
   const { data } = skillsSchema.parse(await host.request("/api/skill"));
@@ -162,6 +191,7 @@ await client
   .watch({ sessionID: "ses_packaged_barrier" }, { signal: AbortSignal.timeout(10_000) });
 await host.request("/api/location/reload", {});
 await host.waitForPlugins([plugin]);
+if (notices !== undefined) assert.deepEqual(await startupNotices(), notices);
 const ended = await held;
 if ("value" in ended) assert.deepEqual(ended.value, snapshot);
 else assert.equal(z.object({ type: z.string() }).parse(ended.error).type, "rpc.unavailable");
@@ -187,6 +217,10 @@ assert.deepEqual(
 );
 
 const setup = Promise.withResolvers<string>();
+const shown = Promise.withResolvers<void>();
+// The PTY gets changed cells only, so the second toast can omit letters shared with the first.
+// The suffix identifies the rendered warning; the RPC assertion checks the full hook name.
+const pendingNotices = new Set([unqualified, "autocontinue."]);
 const decoder = new TextDecoder();
 let pending = "";
 let output = "";
@@ -196,6 +230,10 @@ await using terminal = new Bun.Terminal({
   data(_terminal, bytes) {
     const text = decoder.decode(bytes, { stream: true });
     output = (output + text).slice(-8192);
+    const plain = Bun.stripANSI(output);
+    for (const message of pendingNotices)
+      if (plain.includes(message)) pendingNotices.delete(message);
+    if (pendingNotices.size === 0) shown.resolve();
     const lines = (pending + text).split("\n");
     pending = lines.pop() ?? "";
     for (const line of lines) {
@@ -227,10 +265,15 @@ const tui = Bun.spawn(
   },
 );
 try {
-  const result = await Promise.race([setup.promise, tui.exited]);
+  const mounted = async () => {
+    const result = await setup.promise;
+    if (notices !== undefined) await shown.promise;
+    return result;
+  };
+  const result = await Promise.race([mounted(), tui.exited]);
   assert.ok(
     typeof result === "string",
-    `The TUI exited (${result}) without completing omsago setup:\n${Bun.stripANSI(output)}`,
+    `The TUI exited (${result}) before it finished setup and displayed every startup notice (missing: ${[...pendingNotices].join(", ")}):\n${Bun.stripANSI(output)}`,
   );
   console.log(JSON.stringify({ serverWatch: snapshot, tuiSetup: result }));
 } finally {

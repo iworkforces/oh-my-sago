@@ -17,13 +17,16 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   `input` outside `createClientBridge`'s scope; after `close()` the transport reaches only the
   hand-off route. `stop()` and `close()` run every teardown step and rethrow the first failure.
   Clear session state only in `close()`.
-- `close()` parks the adopted children from `IdleHolds.handOff()` as plain data under the
-  versioned hand-off key for `successorMs`; the next bridge in the same directory claims them in
-  `start()` and restores only children it finds under the same parent. A bridge without OmO's
-  notices claims nothing, and one that fails to start or stops before it restores parks what it
-  claimed again for the time left. A started bridge registers under the versioned claimers key
-  and takes a hand-off parked again later if it was handed on before that bridge started; it
-  stops claiming at the start of `stop()` and `close()`.
+- `close()` snapshots adopted children, background waits and notice admissions before clearing
+  session state, and parks them as plain data for `successorMs`. Keep the `handoffs.v1` and `claimers.v1` keys and
+  add only optional fields. The same directory's successor restores children still under the
+  same parent, waits whose session has not reached a later idle, and admissions that haven't
+  expired by their original admission time. A bridge without OmO's notices claims nothing.
+  One that fails to start or stops before restore re-parks the original data, including unknown
+  fields, for the time left. Leave unreadable entries for their parker's expiry. A started
+  bridge can take an entry re-parked later if it was first handed on before that bridge started.
+  During setup and take-over, old clients can still read waits and reuse admissions pending
+  in the handoff. Validate them against the native session without taking ownership early.
 
 ## Requests and session status
 
@@ -34,6 +37,8 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   OpenCode v1 did: `temperature` and `topP` apart, every other setting in `options`.
 - `GET /session/status` rejects when its listing fails, as the todo route does for an unknown
   list: OmO reads a resolved error body as no statuses.
+- Use `legacySession` for legacy session responses and events. It projects native permissions
+  in order as `{ permission, pattern, action }`, using legacy names for the native actions.
 - Keep retry, held idle, and background waits distinct in [sessions.ts](./sessions.ts).
   Retry status applies only while native execution is busy. A child held for OmO's notice
   can report idle before the native turn ends; a session waiting on its own background
@@ -52,8 +57,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 - In [events.ts](./events.ts), scope delivery by the session's location directory, including
   moves, and list only this location's sessions. Open the live subscription before seeding or
   reconciling snapshots. For the current busy execution, queued live retry transitions take
-  precedence over snapshot recovery. Seed snapshots silently, reading only busy sessions, at most
-  four at once; reconcile after stream gaps without repeating settled idles.
+  precedence over snapshot recovery. Seed snapshots silently, reading busy sessions and waiting
+  children, at most four at once; reconcile after stream gaps without repeating settled idles or
+  announcing one while a restored wait still applies.
   Preserve lifecycle order and emit message diffs before settling events.
 - A failed or slow seed doesn't fail startup. It retries from the queue, and until one succeeds a
   resync runs as a silent seed. One session's failed read or lookup retries that session alone,
@@ -72,6 +78,10 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 - In [prompts.ts](./prompts.ts), return an empty 204 for async prompts after admission
   handling. Synchronous prompts wait and return a projected assistant message tied to the
   admitted user message, not a native admission record.
+- A prompt's `tools` map replaces earlier session rules for the mapped native actions with
+  resource `*`. Keep other actions and resources in order; don't replace the whole list.
+  Check the caller's signal between the native read and write. Per-turn tool filtering stays
+  separate in [state.ts](./state.ts).
 - Keep prompt overrides in the user record's `omsago.client` metadata. In [state.ts](./state.ts),
   resolve and consume them per primary turn so a queued prompt can't change an earlier request.
   A native model switch recorded after the latest user record supersedes only that record's
@@ -84,8 +94,8 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 
 ## Drift
 
-- Report drift only through [drift.ts](../drift.ts). It warns once per key, never throws, and
-  never changes what the bridge does.
+- Report drift only through [drift.ts](../drift.ts). It warns once per key, keeps one
+  compatibility notice per kind (not per session), and never changes what the bridge does.
 - History reads tolerate what this build doesn't know. Projection skips an unknown record type,
   assistant content kind, or tool status with `skippedVariant` from a `never`-typed default, so
   adding a union member still fails the typecheck, and every other part keeps its ID. Stored

@@ -11,6 +11,7 @@ import { createClientBridge } from "../../../src/client/index.js";
 import {
   BackgroundWaits,
   IdleHolds,
+  isBusy,
   type RetryStatus,
   SessionLookupUnavailable,
   SessionRetries,
@@ -545,7 +546,9 @@ export async function verifyStop(
       | "stoppedDelivery"
       | "closedTransport"
       | "rejectedHalt"
-      | "successor",
+      | "successor"
+      | "olderHandOff"
+      | "unreadableHandOff",
       "passed"
     >
   >
@@ -833,6 +836,8 @@ export async function verifyStop(
     closedTransport: "passed",
     rejectedHalt: "passed",
     successor: await verifySuccessor(context),
+    olderHandOff: await verifyOlderHandOff(context),
+    unreadableHandOff: await verifyUnreadableHandOff(context),
   };
 }
 
@@ -913,6 +918,178 @@ async function verifySuccessor(context: Plugin.Context): Promise<"passed"> {
   return "passed";
 }
 
+const shippedLaunch = z.object({
+  taskID: z.string(),
+  titles: z.array(z.string()),
+  prompt: z.string(),
+  order: z.number(),
+  recorded: z.number(),
+});
+/** What a bridge that already shipped reads of a parked hand-off: it drops any other field. */
+const shippedHandOff = z.object({
+  expires: z.number(),
+  handed: z.number().optional(),
+  handOff: z.object({
+    children: z.array(
+      z.object({
+        sessionID: z.string(),
+        parentID: z.string(),
+        created: z.number(),
+        title: z.string().nullable(),
+        tasks: z.array(z.string()),
+        assigned: z.object({ launch: shippedLaunch, order: z.number() }).nullable(),
+        started: z.boolean(),
+        firstPrompt: z.string().nullable(),
+        runningSince: z.number().nullable(),
+        ranOnce: z.boolean(),
+      }),
+    ),
+    launches: z.array(shippedLaunch.extend({ parentID: z.string() })),
+    notices: z.array(
+      z.object({ parentID: z.string(), owed: z.array(z.string()), until: z.number() }),
+    ),
+    checked: z.number().nullable(),
+  }),
+});
+
+type Taking = { readonly bridge: Bridge; readonly log: EventLog };
+
+/** Closes a bridge that adopted a child, which parks it, and finds the entry among the parked. */
+async function parkChild(
+  context: Plugin.Context,
+  cleanup: AsyncDisposableStack,
+): Promise<{
+  readonly child: string;
+  readonly entries: Set<unknown>;
+  readonly entry: unknown;
+  readonly forget: (entry: unknown) => void;
+}> {
+  const directory = context.location.directory;
+  const parting = createClientBridge(context, { emit: () => Promise.resolve() });
+  cleanup.defer(() => parting.close());
+  const parent = await createSession(parting, "a parent whose child is parked");
+  const created = await parting.input.client.session.create({
+    body: { parentID: parent, title: "[quick] parked task (@explore subagent)" },
+  });
+  assert.ok(created.data, JSON.stringify(created.error));
+  const child = created.data.id;
+  await parting.close();
+  const registry: unknown = Reflect.get(globalThis, handOffsKey);
+  assert.ok(registry instanceof Map);
+  const entries: unknown = registry.get(directory);
+  assert.ok(entries instanceof Set);
+  const entry: unknown = [...entries].find((parked: unknown) => {
+    const found = parkedHandOff.safeParse(parked);
+    return (
+      found.success && found.data.handOff.children.some(({ sessionID }) => sessionID === child)
+    );
+  });
+  assert.ok(entry !== undefined, "the closed bridge parked its child");
+  // As a parker's timer does: drop the entry, and the directory once nothing is parked in it.
+  const forget = (parked: unknown): void => {
+    entries.delete(parked);
+    if (entries.size === 0 && registry.get(directory) === entries) registry.delete(directory);
+  };
+  return { child, entries, entry, forget };
+}
+
+/** Starts the bridge that takes over what was parked, which holds a restored child's idle. */
+async function takeOver(context: Plugin.Context, cleanup: AsyncDisposableStack): Promise<Taking> {
+  const bridge = createClientBridge(
+    context,
+    { emit: () => Promise.resolve() },
+    { successorMs: 0, idleHold: { claimMs: 60_000, notifyMs: 60_000 } },
+  );
+  cleanup.defer(() => bridge.close());
+  const log = new EventLog();
+  await bridge.start(log.sink);
+  return { bridge, log };
+}
+
+/** OmO sees a restored child's idle while the host's turn goes on. */
+async function expectHeld(
+  context: Plugin.Context,
+  { bridge, log }: Taking,
+  child: string,
+): Promise<void> {
+  const turn = log.mark();
+  const queued = await bridge.input.client.session.promptAsync({
+    path: { id: child },
+    body: { parts: [{ type: ContentKind.Text, text: "CLIENT_PARKED" }] },
+  });
+  assert.equal(queued.response.status, 204);
+  await log.until(idleOf(child), "the restored child's held idle", turn);
+  assert.ok(
+    isBusy(await context.session.get({ sessionID: child })),
+    "the bridge that took the child over holds it",
+  );
+}
+
+/**
+ * A hand-off in the shape bridges that already shipped park, with no wait or admission, is claimed
+ * and restored as before, and what this build parks reads the same to those bridges.
+ */
+async function verifyOlderHandOff(context: Plugin.Context): Promise<"passed"> {
+  await using cleanup = new AsyncDisposableStack();
+  const { child, entries, entry, forget } = await parkChild(context, cleanup);
+  const older = shippedHandOff.parse(entry);
+  entries.delete(entry);
+  entries.add(older);
+  cleanup.defer(() => {
+    forget(older);
+  });
+  const taken = await takeOver(context, cleanup);
+  assert.ok(!entries.has(older), "a hand-off in the older shape is claimed");
+  await expectHeld(context, taken, child);
+  return "passed";
+}
+
+/**
+ * An entry no bridge here can read, as a newer bridge's or a damaged one, stays for the timer of
+ * the bridge that parked it, and does not keep the readable hand-off beside it from being claimed.
+ */
+async function verifyUnreadableHandOff(context: Plugin.Context): Promise<"passed"> {
+  await using cleanup = new AsyncDisposableStack();
+  const { child, entries, entry: parked, forget } = await parkChild(context, cleanup);
+  const unreadable: unknown[] = [
+    { expires: Date.now() + 60_000, handOff: "from a newer bridge" },
+    "not a hand-off",
+  ];
+  for (const entry of unreadable) {
+    entries.add(entry);
+    cleanup.defer(() => {
+      forget(entry);
+    });
+  }
+  const extra = { generation: 2 };
+  const envelope = z.looseObject({ handOff: z.looseObject({}) }).parse(parked);
+  entries.delete(parked);
+  entries.add({ ...envelope, handOff: { ...envelope.handOff, extra } });
+  const failedStart = new Error("fixture idle registration failed");
+  const failing = createClientBridge(
+    {
+      ...context,
+      session: { ...context.session, hook: () => Promise.reject(failedStart) },
+    },
+    { emit: () => Promise.resolve() },
+    { successorMs: 0 },
+  );
+  cleanup.defer(() => failing.close());
+  await assert.rejects(failing.start(new EventLog().sink), (error) => error === failedStart);
+  const extended = z.object({ handOff: z.object({ extra: z.object({ generation: z.number() }) }) });
+  assert.ok(
+    [...entries].some((entry) => extended.safeParse(entry).data?.handOff.extra.generation === 2),
+    "a failed start re-parks unrecognized hand-off data",
+  );
+  const taken = await takeOver(context, cleanup);
+  assert.ok(
+    unreadable.every((entry) => entries.has(entry)),
+    "an unreadable entry is left in place",
+  );
+  await expectHeld(context, taken, child);
+  return "passed";
+}
+
 /**
  * Deleting a session by a native event or the legacy route clears its per-session state, and a
  * stopped bridge reports no retry that no event will ever clear.
@@ -947,13 +1124,13 @@ export async function verifyLifecycle(
 
   const routeRetries = new SessionRetries();
   const routeState = new ClientSessionState();
-  const routes = sessionRoutes(
-    context,
-    routeState,
-    routeRetries,
-    new BackgroundWaits(),
-    new IdleHolds(),
-  );
+  const routes = sessionRoutes(context, {
+    state: routeState,
+    retries: routeRetries,
+    waits: new BackgroundWaits(),
+    holds: new IdleHolds(),
+    pendingHandOffs: () => [],
+  });
   const routed = await createSession(bridge, "deleted by route");
   await remember(routeState, routeRetries, routed);
   const response = await routes(

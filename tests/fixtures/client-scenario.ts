@@ -21,9 +21,17 @@ const next = async () => {
   assert.ok(result.done !== true, "The event subscription ended");
   return result.value;
 };
+const toastOf = async () => {
+  for (;;) {
+    const event = await next();
+    assert.ok(event.type === toastEvent, JSON.stringify(event));
+    const toast = sessionToast.parse(event.data);
+    if (toast.noticeID === undefined) return toast;
+  }
+};
 try {
   assert.equal((await next()).type, "server.connected");
-  const pending = next();
+  const pending = toastOf();
   const session = z
     .object({ data: z.object({ id: z.string() }) })
     .parse(await host.request("/api/session", { location: { directory } })).data;
@@ -37,14 +45,8 @@ try {
   const delivered = await pending.finally(() => {
     clearTimeout(timer);
   });
-  assert.ok(delivered.type === toastEvent, JSON.stringify(delivered));
-  assert.deepEqual(sessionToast.parse(delivered.data), fixtureToast);
+  assert.deepEqual(delivered, fixtureToast);
   // The command above already ran the session hook that requested these two.
-  const toastOf = async () => {
-    const event = await next();
-    assert.ok(event.type === toastEvent, JSON.stringify(event));
-    return sessionToast.parse(event.data);
-  };
   const { sessionID, ...hooked } = await toastOf();
   assert.deepEqual(hooked, hookToast);
   assert.ok(

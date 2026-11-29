@@ -127,6 +127,50 @@ assert.equal(
   JSON.stringify(agent.permissions),
 );
 
+// A native agent's own ask and denial beat OmO's global allows for the same action, a global
+// denial still narrows what the agent allows, and the global rules after them keep their order.
+const matches = (pattern: string, value: string) =>
+  pattern.endsWith("*") ? value.startsWith(pattern.slice(0, -1)) : pattern === value;
+const seeded = inventory.find((item) => item.id === DomainFixtureAgent.Seeded.Control);
+assert.ok(seeded !== undefined, JSON.stringify(inventory));
+const decision = (action: string, resource: string) =>
+  seeded.permissions.findLast(
+    (rule) => matches(rule.action, action) && matches(rule.resource ?? "*", resource),
+  )?.effect;
+for (const [action, resource, effect] of [
+  ["webfetch", "https://example.com/", PermissionEffect.Ask],
+  ["webfetch", "https://fixture-blocked.invalid/page", PermissionEffect.Deny],
+  ["external_directory", "/fixture/outside", PermissionEffect.Deny],
+  ["fixture_hidden", "*", PermissionEffect.Deny],
+] as const)
+  assert.equal(
+    decision(action, resource),
+    effect,
+    JSON.stringify({ action, resource, permissions: seeded.permissions }),
+  );
+const globalTail = [
+  { action: "fixture_hidden", resource: "*", effect: PermissionEffect.Deny },
+  { action: "bridge_valid", resource: "*", effect: PermissionEffect.Allow },
+  { action: "bridge_global", resource: "*", effect: PermissionEffect.Deny },
+  { action: "bridge_shape", resource: "*", effect: PermissionEffect.Deny },
+  { action: "bridge_mixed", resource: "allowed/*", effect: PermissionEffect.Allow },
+  { action: "bridge_mixed", resource: "odd/*", effect: PermissionEffect.Deny },
+  { action: "generate_image", resource: "*", effect: PermissionEffect.Deny },
+  {
+    action: "webfetch",
+    resource: "https://fixture-blocked.invalid/*",
+    effect: PermissionEffect.Deny,
+  },
+];
+const tailStart = seeded.permissions.findLastIndex(
+  (rule) => rule.action === "fixture_hidden" && rule.effect === PermissionEffect.Deny,
+);
+assert.deepEqual(
+  seeded.permissions.slice(tailStart, tailStart + globalTail.length),
+  globalTail,
+  JSON.stringify(seeded.permissions),
+);
+
 // Broken legacy overrides of native agents remove them instead of keeping their looser rules.
 const agentIds = new Set(inventory.map((item) => item.id));
 assert.ok(agentIds.has("bridge-seeded-control"), JSON.stringify(inventory));
@@ -584,6 +628,7 @@ console.log(
     metadataFallback: "passed",
     globalPermissions: "passed",
     toolDenials: "passed",
+    nativePrecedence: "passed",
     isolatedAgents: "passed",
     agentVariants,
     isolatedMcp: "passed",

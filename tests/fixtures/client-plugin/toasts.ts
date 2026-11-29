@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import type { Plugin } from "@opencode/plugin";
 import type { createClientBridge } from "../../../src/client/index.js";
 import { ContentKind } from "../../../src/enums.js";
-import type { Toast, ToastEmitter } from "../../../src/toast.js";
+import { type Toast, type ToastEmitter, toastRpc } from "../../../src/toast.js";
 import { fixtureToast } from "./contracts.js";
 
 type Client = ReturnType<typeof createClientBridge>["input"]["client"];
@@ -15,7 +16,7 @@ export interface ToastProbe {
   readonly emitter: ToastEmitter;
   /** Called from a `chat.message` hook. */
   request(client: Client): void;
-  verify(client: Client): Promise<"passed">;
+  verify(context: Plugin.Context, client: Client): Promise<"passed">;
 }
 
 /**
@@ -38,7 +39,7 @@ export function toastProbe(toasts: ToastEmitter): ToastProbe {
       void client.tui.showToast({ body: hookToast });
       later ??= release.promise.then(() => client.tui.showToast({ body: laterToast }));
     },
-    async verify(client: Client): Promise<"passed"> {
+    async verify(context, client): Promise<"passed"> {
       const created = await client.session.create({ body: { title: "client toast" } });
       assert.ok(created.data, JSON.stringify(created.error));
       const reply = await client.session.prompt({
@@ -52,6 +53,16 @@ export function toastProbe(toasts: ToastEmitter): ToastProbe {
       const shown = (message: string) => emitted.filter((toast) => toast.message === message);
       assert.deepEqual(shown(hookToast.message), [{ ...hookToast, sessionID: created.data.id }]);
       assert.deepEqual(shown(laterToast.message), [laterToast]);
+      const { notices } = await context.rpc(toastRpc).notices({});
+      const ordinary = new Set<string>([
+        fixtureToast.message,
+        hookToast.message,
+        laterToast.message,
+      ]);
+      assert.ok(
+        !notices.some(({ message }) => ordinary.has(message)),
+        "ordinary toasts aren't kept",
+      );
       return "passed";
     },
   };

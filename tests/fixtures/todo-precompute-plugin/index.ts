@@ -11,7 +11,7 @@ import {
   TodoStatus,
 } from "../../../src/enums.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
-import { toastRpc } from "../../../src/toast.js";
+import { retainedNotices, toastRpc } from "../../../src/toast.js";
 import { hasCompletedTodo } from "../client-plugin/todos.js";
 import { answer, scriptedProvider } from "../scripted-provider.js";
 
@@ -73,7 +73,7 @@ export default Plugin.define({
     });
     const disposeProvider = await provider.setup(context);
     if (disposeProvider !== undefined) cleanup.defer(disposeProvider);
-    const toast = await context.rpc.register(toastRpc, {});
+    const toast = await context.rpc.register(toastRpc, { notices: retainedNotices });
     cleanup.defer(toast.dispose);
     const bridge = createClientBridge(context, toast.events);
     cleanup.defer(bridge.close);
