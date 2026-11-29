@@ -32,8 +32,10 @@
 - [`model.ts`](./model.ts) projects the resolved request's variant into the legacy
   `chat.params` message. It validates the agent, target model, and any explicit variant in
   `resolveSwitch` before `applySwitch` changes session state. With no explicit variant,
-  keep the current one only if the target model offers it. `requestContext` builds the legacy
-  input from the request's agent and resolved model.
+  keep the current one only if the target model offers it. For an initial OmO child prompt with
+  no selected effort, use the agent's matching model variant, or `xhigh` if none is configured,
+  only when the target model offers that variant. `requestContext` builds the legacy input from
+  the request's agent and resolved model.
 - `seedAgentOptions` merges the request agent's tuning from
   [agents.ts](../domains/agents.ts) into `event.options` before `ClientSessionState.apply` adds
   the turn's prompt overrides, so those always win. A key the selected variant defines keeps the

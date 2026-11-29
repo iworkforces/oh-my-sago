@@ -1,6 +1,7 @@
 import type { AISDKHooks } from "@opencode/plugin/promise/aisdk";
 import { Model, Plugin, Provider } from "@opencode/plugin";
 import { assertNever } from "../../src/client/errors.js";
+import { ReasoningEffort } from "../../src/enums.js";
 import { NativeAiSdkHook, NativeSessionHook } from "../../src/hooks.js";
 
 type LanguageModelV3 = NonNullable<AISDKHooks[typeof NativeAiSdkHook.Language]["language"]>;
@@ -20,6 +21,28 @@ export const gptModel = { providerID: testModel.providerID, id: "gpt-scripted" }
 /** OmO's think mode sets no variant for a model whose ID already ends in `-high`. */
 export const highModel = { providerID: testModel.providerID, id: "scripted-high" } as const;
 export const variantHeader = "x-omsago-variant";
+/** A GPT-5 model OmO recognizes; its `high` and `xhigh` variants send that reasoning effort. */
+export const effortModel = { providerID: testModel.providerID, id: "gpt-5.6-sol" } as const;
+
+type VariantSettings = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+
+/** Variants named `names`; `settings` gives a named variant its own request settings. */
+export function modelVariants(
+  names: readonly string[],
+  settings: VariantSettings = {},
+): Model.Info["variants"] {
+  return names.map((id) => ({
+    id: Model.VariantID.make(id),
+    headers: { [variantHeader]: id },
+    ...(settings[id] === undefined ? {} : { settings: { ...settings[id] } }),
+  }));
+}
+
+const efforts = [ReasoningEffort.High, ReasoningEffort.ExtraHigh] as const;
+export const effortVariants = modelVariants(
+  efforts,
+  Object.fromEntries(efforts.map((level) => [level, { reasoningEffort: level }])),
+);
 
 export function answer(text: string): LanguageModelV3GenerateResult {
   return {
@@ -49,12 +72,17 @@ export function aborted(signal: AbortSignal | undefined): Promise<never> {
 export async function addScriptedModel(
   context: Plugin.Context,
   id: string,
+  variants: Model.Info["variants"] = [],
 ): Promise<() => Promise<void>> {
   const providerID = Provider.ID.make(testModel.providerID);
   const { dispose } = await context.provider.transform((editor) => {
     editor.models.set(providerID, [
       ...(editor.get(providerID)?.models.values() ?? []),
-      { ...Model.Info.default(providerID, Model.ID.make(id)), package: "aisdk:omsago-test" },
+      {
+        ...Model.Info.default(providerID, Model.ID.make(id)),
+        package: "aisdk:omsago-test",
+        variants,
+      },
     ]);
   });
   return dispose;
@@ -69,7 +97,7 @@ export async function addGptModel(context: Plugin.Context): Promise<() => Promis
 export function scriptedProvider(
   script: Script,
   variants: readonly string[] = [],
-  settings: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {},
+  settings: VariantSettings = {},
 ): Plugin.Plugin {
   const providerID = Provider.ID.make(testModel.providerID);
   const modelID = Model.ID.make(testModel.id);
@@ -138,11 +166,7 @@ export function scriptedProvider(
             {
               ...Model.Info.default(providerID, modelID),
               package: "aisdk:omsago-test",
-              variants: variants.map((id) => ({
-                id: Model.VariantID.make(id),
-                headers: { [variantHeader]: id },
-                ...(settings[id] === undefined ? {} : { settings: { ...settings[id] } }),
-              })),
+              variants: modelVariants(variants, settings),
             },
           ],
         });

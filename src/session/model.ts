@@ -6,7 +6,13 @@ import { BridgeError } from "../client/errors.js";
 import { latestUserInfo } from "../client/messages.js";
 import type { AgentTuning } from "../domains/agents.js";
 import { errorMessage, metadata } from "../domains/value.js";
-import { ErrorName, MessageRole, ModelCapabilityFormat } from "../enums.js";
+import {
+  DefaultModelVariant,
+  ErrorName,
+  MessageRole,
+  ModelCapabilityFormat,
+  ReasoningEffort,
+} from "../enums.js";
 import type { LegacyHook } from "../hooks.js";
 
 type ModelSelection = { readonly providerID: string; readonly id: string };
@@ -16,6 +22,8 @@ type Options = { readonly signal: AbortSignal };
 export interface SessionSwitch {
   readonly agent?: string | undefined;
   readonly model?: (ModelSelection & { readonly variant?: string | undefined }) | undefined;
+  /** A legacy child launch with no explicit prompt variant or reasoning effort. */
+  readonly useChildVariantDefaults?: boolean;
 }
 
 /** The exact switches a validated `SessionSwitch` makes. */
@@ -45,7 +53,7 @@ export async function offersVariant(
 /**
  * Checks every input of a switch before anything changes, since native switches accept unknown
  * agents and models: the agent exists, the model is listed, and an explicit variant is one it
- * offers. Without an explicit variant, the session's current one is kept when the model offers it.
+ * offers. Keep the current variant when offered, except on a new OmO child with no selected effort.
  */
 export async function resolveSwitch(
   context: Plugin.Context,
@@ -54,11 +62,12 @@ export async function resolveSwitch(
   options?: Options,
 ): Promise<ResolvedSwitch> {
   const location = { directory: context.location.directory };
-  const { agent, model } = request;
-  if (
-    agent !== undefined &&
-    !(await context.agent.list({ location }, options)).data.some((entry) => entry.id === agent)
-  )
+  const { agent, model, useChildVariantDefaults } = request;
+  const definition =
+    agent === undefined
+      ? undefined
+      : (await context.agent.list({ location }, options)).data.find((entry) => entry.id === agent);
+  if (agent !== undefined && definition === undefined)
     throw new BridgeError(404, `Unknown agent ${agent}`);
   if (model === undefined) return agent === undefined ? {} : { agent };
   const [session, models] = await Promise.all([
@@ -77,7 +86,24 @@ export async function resolveSwitch(
       400,
       `Model ${model.providerID}/${model.id} does not offer variant ${model.variant}`,
     );
-  const variant = model.variant ?? session.model?.variant;
+  // OmO creates the child with a model before its first prompt assigns the agent. Choose the
+  // matching agent's variant, or xhigh, before the host defaults to the bare model.
+  let variant = model.variant ?? session.model?.variant;
+  if (
+    useChildVariantDefaults === true &&
+    session.parentID !== undefined &&
+    session.agent === undefined &&
+    definition !== undefined &&
+    model.variant === undefined &&
+    (variant === undefined || variant === DefaultModelVariant)
+  ) {
+    const configured = definition.model;
+    const preferred =
+      (configured?.providerID === model.providerID && configured.id === model.id
+        ? configured.variant
+        : undefined) ?? ReasoningEffort.ExtraHigh;
+    if (offered(preferred)) variant = preferred;
+  }
   return {
     ...(agent === undefined ? {} : { agent }),
     model: {

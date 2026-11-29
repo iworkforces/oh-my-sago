@@ -5,6 +5,8 @@ import {
   addGptModel,
   addScriptedModel,
   answer,
+  effortModel,
+  effortVariants,
   highModel,
   scriptedProvider,
   testModel,
@@ -91,6 +93,7 @@ export default Plugin.define({
     if (cleanup) scope.defer(cleanup);
     scope.defer(await addGptModel(context));
     scope.defer(await addScriptedModel(context, highModel.id));
+    scope.defer(await addScriptedModel(context, effortModel.id, effortVariants));
     scope.defer(
       (
         await context.session.hook(NativeSessionHook.ModelRequest, (event) => {
