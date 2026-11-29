@@ -182,7 +182,8 @@ const fromOmo = (part: ReturnType<typeof toolCall>, name: string) => {
   assert.equal(realpathSync(baseDirectory(part)), realpathSync(join(omoSkills, name)));
 };
 const loaded = await parts(await prompt("build", "fixture-skills", 20_000));
-fromOmo(toolCall(loaded, "skill", "git-master"), "git-master");
+// The pinned OmO still accepts the old ID, but its bundled skill now lives under `git`.
+fromOmo(toolCall(loaded, "skill", "git-master"), "git");
 fromOmo(toolCall(loaded, "skill", "browser"), "browser");
 refused(toolCall(loaded, "skill", "Report"));
 // A delegated subagent loads skills, including a host skill with no file of its own, and reaches
