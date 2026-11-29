@@ -41,6 +41,10 @@ literal `[opencode]` key. For example:
 Select a model available in your [OpenCode](https://github.com/anomalyco/opencode) installation. Provider credentials stay
 with [OpenCode](https://github.com/anomalyco/opencode); the bridge does not implement another authentication system.
 
+Named and category-based OmO subagents use the model OmO selects. A configured
+reasoning effort or a variant selected for the launch takes precedence over the
+`xhigh` default. If the model does not offer `xhigh`, its normal settings apply.
+
 ## Built-in media skills
 
 Ask [OpenCode](https://github.com/anomalyco/opencode) to generate media directly, or name the skill in your request:
