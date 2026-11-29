@@ -6,7 +6,13 @@ import type {
 } from "@opencode/client";
 import type { SessionIdle } from "@opencode/plugin/promise/session";
 import type { Session, SessionStatus } from "@opencode-ai/sdk";
-import { BackgroundWorkKind, RecordType, SessionStatusKind } from "../enums.js";
+import { legacyAction } from "../domains/permissions.js";
+import {
+  BackgroundWorkKind,
+  type PermissionEffect,
+  RecordType,
+  SessionStatusKind,
+} from "../enums.js";
 import { BridgeError } from "./errors.js";
 import {
   concerns,
@@ -19,7 +25,12 @@ import {
 } from "./notices.js";
 import { omoTaskTtlMs } from "./omo-files.js";
 
-export function legacySession(session: SessionInfo, version: string): Session {
+// The legacy SDK version used by OmO omits this field from its Session type.
+type LegacySession = Session & {
+  readonly permission: { permission: string; pattern: string; action: PermissionEffect }[];
+};
+
+export function legacySession(session: SessionInfo, version: string): LegacySession {
   return {
     id: session.id,
     projectID: session.projectID,
@@ -28,6 +39,11 @@ export function legacySession(session: SessionInfo, version: string): Session {
     title: session.title ?? "",
     version,
     time: { created: session.time.created, updated: session.time.updated },
+    permission: (session.permissions ?? []).map(({ action, resource, effect }) => ({
+      permission: legacyAction(action),
+      pattern: resource,
+      action: effect,
+    })),
   };
 }
 

@@ -3,8 +3,19 @@ import { isAbsolute } from "node:path";
 import type { Plugin } from "@opencode/plugin";
 import type { SessionInfo } from "@opencode/client";
 import { z } from "zod";
-import { ErrorName, SessionStatusKind, ToastVariant } from "../../../src/enums.js";
+import {
+  ErrorName,
+  LegacyAction,
+  LegacyEventType,
+  NativeAction,
+  PermissionEffect,
+  SessionStatusKind,
+  ToastVariant,
+} from "../../../src/enums.js";
 import { createClientBridge } from "../../../src/client/index.js";
+import type { LegacyEvent } from "../../../src/client/events.js";
+import { permission as permissionRule } from "../../../src/client/requests.js";
+import { EventLog } from "./events.js";
 import { verifySelectiveHistory } from "./history.js";
 
 const notFoundBody = z.strictObject({
@@ -18,6 +29,84 @@ export const fixtureToast = {
   variant: ToastVariant.Warning,
   duration: 1234,
 } as const;
+
+const legacyPermissions = z.object({ permission: z.array(permissionRule) });
+
+/** The real host stores native rules, but OmO reads them from routes and lifecycle events. */
+async function verifyPermissions(context: Plugin.Context): Promise<"passed"> {
+  const bridge = createClientBridge(context, { emit: () => Promise.resolve() }, { successorMs: 0 });
+  const client = bridge.input.client;
+  const eventLog = new EventLog();
+  const original = [
+    { permission: LegacyAction.Bash, pattern: "git status", action: PermissionEffect.Ask },
+    { permission: LegacyAction.Task, pattern: "*", action: PermissionEffect.Deny },
+    { permission: LegacyAction.Bash, pattern: "*", action: PermissionEffect.Allow },
+  ];
+  try {
+    await bridge.start(eventLog.sink, { notices: false });
+    const body = { title: "client session permission parity", permission: original };
+    const created = await client.session.create({ body });
+    assert.ok(created.data, JSON.stringify(created.error));
+    const id = created.data.id;
+    const path = { id };
+    assert.deepEqual(legacyPermissions.parse(created.data).permission, original);
+    const creation = (
+      event: LegacyEvent,
+    ): event is Extract<LegacyEvent, { type: typeof LegacyEventType.SessionCreated }> =>
+      event.type === LegacyEventType.SessionCreated && event.properties.info.id === id;
+    await eventLog.until(creation, "session.created with projected permissions");
+    assert.deepEqual(
+      legacyPermissions.parse(eventLog.since(0).find(creation)?.properties.info).permission,
+      original,
+    );
+    assert.deepEqual(
+      legacyPermissions.parse((await client.session.get({ path })).data).permission,
+      original,
+    );
+    assert.deepEqual(
+      legacyPermissions.parse(
+        (await client.session.list()).data?.find((session) => session.id === id),
+      ).permission,
+      original,
+    );
+    const { permissions: stored } = await context.session.get({ sessionID: id });
+    const mark = eventLog.mark();
+    await context.session.update({
+      sessionID: id,
+      permissions: [
+        ...(stored ?? []),
+        { action: NativeAction.GenerateVideo, resource: "*", effect: PermissionEffect.Deny },
+      ],
+    });
+    const changed = (
+      event: LegacyEvent,
+    ): event is Extract<LegacyEvent, { type: typeof LegacyEventType.SessionUpdated }> =>
+      event.type === LegacyEventType.SessionUpdated && event.properties.info.id === id;
+    await eventLog.until(changed, "session.updated after native permissions", mark);
+    const updated = [
+      ...original,
+      {
+        permission: LegacyAction.ExperimentalVideoGenerate,
+        pattern: "*",
+        action: PermissionEffect.Deny,
+      },
+    ];
+    assert.deepEqual(
+      legacyPermissions.parse(eventLog.since(mark).find(changed)?.properties.info).permission,
+      updated,
+    );
+    const patch = [
+      ...updated,
+      { permission: "read", pattern: ".env*", action: PermissionEffect.Deny },
+    ];
+    const update = { ...body, permission: patch };
+    const patched = await client.session.update({ path, body: update });
+    assert.deepEqual(legacyPermissions.parse(patched.data).permission, patch);
+    return "passed";
+  } finally {
+    await bridge.close();
+  }
+}
 
 export async function verifyClient(fixture: {
   readonly context: Plugin.Context;
@@ -80,6 +169,7 @@ export async function verifyClient(fixture: {
     const id = created.data.id;
     const updated = await client.session.update({ path: { id }, body: { title: "renamed" } });
     assert.equal(updated.data?.title, "renamed");
+    assert.deepEqual(legacyPermissions.parse(updated.data).permission, []);
     assert.equal((await client.session.get({ path: { id } })).data?.parentID, fixture.session.id);
     assert.ok((await client.session.list()).data?.some((session) => session.id === id) === true);
     assert.deepEqual((await client.session.status()).data?.[id], { type: SessionStatusKind.Idle });
@@ -241,6 +331,7 @@ export async function verifyClient(fixture: {
   return {
     discovery: "passed",
     sessions: "passed",
+    sessionPermissions: await verifyPermissions(fixture.context),
     notFound: "passed",
     pagination: "passed",
     cursorCycle: "passed",

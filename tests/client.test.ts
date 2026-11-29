@@ -29,6 +29,7 @@ test("the legacy client preserves discovery envelopes, session lifecycle, pagina
   expect(JSON.parse(result.stdout)).toEqual({
     discovery: "passed",
     sessions: "passed",
+    sessionPermissions: "passed",
     notFound: "passed",
     pagination: "passed",
     cursorCycle: "passed",
