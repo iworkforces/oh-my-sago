@@ -1,5 +1,8 @@
 # oh-my-sago
 
+[![GitHub release](https://img.shields.io/github/v/release/iworkforces/oh-my-sago?label=GitHub%20release)](https://github.com/iworkforces/oh-my-sago/releases/latest)
+[![npm version](https://img.shields.io/npm/v/omsago?label=npm)](https://www.npmjs.com/package/omsago)
+
 `oh-my-sago` (`omsago`) is an [OpenCode](https://github.com/anomalyco/opencode) server plugin that runs the installed
 [oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) runtime through a compatibility bridge. It reuses `OmO's` agents,
 prompts, tools, hooks, and managers.
