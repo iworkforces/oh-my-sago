@@ -11,7 +11,9 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   locations, when the host or the installed OmO is not in the manifest's `qualified` list,
   and never from a prompt hook.
 - Report an empty OmO hook set as a duplicate-entry error and list returned hooks the adapters
-  don't route. Keep startup warnings and drift in the shared notice store as well as on stderr.
+  don't route, except those in `unsupportedLegacyHooks` that have no v2 equivalent and the README
+  already lists as not claimed compatible. Keep startup warnings and drift in the shared notice
+  store as well as on stderr.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
   before sessions, so a request's native tool definitions reach OmO before its system transform.

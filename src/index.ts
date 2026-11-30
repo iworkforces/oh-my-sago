@@ -6,7 +6,7 @@ import { readOmoConfig } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
 import { warnOnce } from "./drift.js";
 import { LegacyTool, ToastVariant } from "./enums.js";
-import { routedLegacyHooks } from "./hooks.js";
+import { routedLegacyHooks, unsupportedLegacyHooks } from "./hooks.js";
 import { pluginID } from "./plugin-id.js";
 import { warnUnqualified } from "./qualification.js";
 import { registerSessions } from "./session/index.js";
@@ -52,7 +52,9 @@ const plugin: Plugin.Plugin = Plugin.define({
       if (retainNotice({ noticeID: "omo.no-hooks", message, variant: ToastVariant.Error }))
         console.warn(message);
     }
-    const unrouted = hookKeys.filter((key) => !routedLegacyHooks.has(key)).sort();
+    const unrouted = hookKeys
+      .filter((key) => !routedLegacyHooks.has(key) && !unsupportedLegacyHooks.has(key))
+      .sort();
     if (unrouted.length > 0)
       warnOnce(
         `unrouted-hooks\n${unrouted.join("\n")}`,
