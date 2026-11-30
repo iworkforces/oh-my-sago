@@ -104,7 +104,7 @@ The [joint compatibility workflow](../../.github/workflows/joint-compat.yml) exe
 queued delegation and managed planning with both candidate packages. Its weekly run skips
 installation only when both npm stable tags are already in the manifest's `qualified` list.
 `bash scripts/joint-compat.sh listed` checks every listed host with every listed OmO. To rerun a
-known pair, use `bash scripts/joint-compat.sh exact 2.4.2 5.1.84`. Each scenario reports the actual CLI
+known pair, use `bash scripts/joint-compat.sh exact 2.4.3 5.1.86`. Each scenario reports the actual CLI
 executable and the OmO entry resolved from the plugin source inside that CLI.
 
 ## Timeouts and cleanup

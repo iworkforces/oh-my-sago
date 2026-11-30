@@ -64,6 +64,11 @@ async function prepareProgressTool(
       agent: Agent.ID.make("fixture"),
       sessionID: Session.ID.make("ses_fixture"),
       messageID: SessionMessage.ID.make("msg_fixture"),
+      tool: {
+        call: () => {
+          throw new Error("A legacy tool has no way to call another tool.");
+        },
+      },
     };
     const result: unknown = await Reflect.apply(executePrepared, definition, [{}, context]);
     return result;
