@@ -230,7 +230,7 @@ latest one with the locked plugin dependencies; the [OmO check](.github/workflow
 runs each listed OmO and the latest one against the pinned CLI and checks real delegation
 and completion. The [joint check](.github/workflows/joint-compat.yml) runs queued delegation
 and managed planning with the two published stable versions unless both are listed. To
-reproduce an exact pair locally, run `bash scripts/joint-compat.sh exact 2.4.2 5.1.84`.
+reproduce an exact pair locally, run `bash scripts/joint-compat.sh exact 2.4.3 5.1.86`.
 
 ## Compatibility boundaries
 
@@ -292,7 +292,7 @@ settings natively:
 
 File edits use OpenCode's native `edit` tool and its configured formatter.
 If you enable OmO's `hashline_edit`, omsago warns and keeps the native editor:
-OpenCode 2.4.2 gives a plugin tool no authorized file target, which
+OpenCode 2.4.3 gives a plugin tool no authorized file target, which
 the replacement would need. Use the native `path`, `oldString`, and
 `newString` arguments; hashline operations are not supported. Formatter
 commands, environment values, and `file_edited` hooks are not copied into the
@@ -316,7 +316,7 @@ started last. omsago cannot scope that state without changing OmO.
 
 Cancelling an SDK request and interrupting a session are different operations.
 An already-aborted SDK request does not start the route. Aborting a request
-in flight stops the caller waiting, and OpenCode 2.4.2 interrupts the native
+in flight stops the caller waiting, and OpenCode 2.4.3 interrupts the native
 call. If a prompt changes session permissions before an abort, that change
 stays in place; the bridge does not send the subsequent prompt. Use
 `session.abort` to request a session interruption.
@@ -352,7 +352,7 @@ list and one for development. A release profile takes Effect from that release's
 
 | Profile        | Effect | `@opentui/core` and `@opentui/solid` | `solid-js` |
 | -------------- | ------ | ------------------------------------ | ---------- |
-| OpenCode 2.4.2 | 4.1.0  | 0.9.9                                | 1.9.17     |
+| OpenCode 2.4.3 | 4.1.0  | 0.9.9                                | 1.9.17     |
 | Development    | 4.1.7  | 0.9.9                                | 1.9.20     |
 
 Server-only consumers need Effect, not the renderer peers. For `omsago/tui`,
