@@ -91,7 +91,7 @@ const qualified = packed.qualifiedVersions();
 assert.deepEqual([...qualified.hosts], packedManifest.qualified["@opencode/cli"]);
 assert.deepEqual([...qualified.omo], packedManifest.qualified["oh-my-openagent"]);
 if (consumerPlugin === undefined) {
-  // The isolated copy now retains both a qualification warning and an unrouted-hook warning.
+  // The isolated copy retains a qualification warning.
   await Bun.write(
     installedManifest,
     JSON.stringify({
@@ -125,20 +125,22 @@ const snapshot = await client
   .rpc(subagentsRpc)
   .watch({ sessionID: "ses_packaged_smoke" }, { signal: AbortSignal.timeout(10_000) });
 assert.deepEqual(snapshot.rows, []);
-const unrouted = "experimental.compaction.autocontinue";
+const unsupported = "experimental.compaction.autocontinue";
 const unqualified = "is not qualified";
 const startupNotices = async () => {
   const { notices } = await client
     .rpc(toastRpc)
     .notices({}, { signal: AbortSignal.timeout(10_000) });
-  return notices.filter(
-    ({ noticeID, message }) => noticeID === "qualification" || message.includes(unrouted),
+  assert.ok(
+    !notices.some(({ message }) => message.includes(unsupported)),
+    "a legacy hook with no v2 equivalent is not reported as unrouted",
   );
+  return notices.filter(({ noticeID }) => noticeID === "qualification");
 };
 // The standalone consumer probe may point to an older published omsago.
 const notices = consumerPlugin === undefined ? await startupNotices() : undefined;
 if (notices !== undefined) {
-  assert.equal(notices.length, 2, "qualification and the unrouted hook are kept after setup");
+  assert.equal(notices.length, 1, "the qualification notice is kept after setup");
   assert.ok(notices.every(({ variant }) => variant === ToastVariant.Warning));
 }
 
@@ -218,9 +220,7 @@ assert.deepEqual(
 
 const setup = Promise.withResolvers<string>();
 const shown = Promise.withResolvers<void>();
-// The PTY gets changed cells only, so the second toast can omit letters shared with the first.
-// The suffix identifies the rendered warning; the RPC assertion checks the full hook name.
-const pendingNotices = new Set([unqualified, "autocontinue."]);
+const pendingNotices = new Set([unqualified]);
 const decoder = new TextDecoder();
 let pending = "";
 let output = "";

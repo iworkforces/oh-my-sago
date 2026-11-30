@@ -83,6 +83,14 @@ export const LegacyHook: {
   CommandExecuteBefore: "command.execute.before",
 } as const satisfies Record<string, keyof Hooks>;
 
+/**
+ * Legacy hooks OmO returns that OpenCode v2 has no equivalent for. The README lists them as not
+ * claimed compatible, so setup does not report them as unrouted.
+ */
+export const unsupportedLegacyHooks: ReadonlySet<string> = new Set([
+  "experimental.compaction.autocontinue",
+] satisfies (keyof Hooks)[]);
+
 /** Keys consumed by the legacy adapters and the bridge lifecycle. */
 export const routedLegacyHooks: ReadonlySet<string> = new Set([
   ...Object.values(LegacyHook),
