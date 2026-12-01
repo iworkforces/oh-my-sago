@@ -42,12 +42,31 @@ function isSymlink(path: string): boolean {
 }
 
 /** A directory's OmO config file; OmO skips a project's that is, or sits in, a symlink. */
-function configFile(directory: string, project: boolean): string | undefined {
-  const omo = join(directory, ".omo");
+function configFile(omo: string, project: boolean): string | undefined {
   if (project && isSymlink(omo)) return undefined;
   return ["omo.jsonc", "omo.json"]
     .map((name) => join(omo, name))
     .find((path) => existsSync(path) && !(project && isSymlink(path)));
+}
+
+function userConfigDir(home: string, env: NodeJS.ProcessEnv): string {
+  const prefixes = ["OMO", "SENPI", "PI"];
+  const configured = prefixes
+    .map((prefix) => env[`${prefix}_CODING_AGENT_DIR`]?.trim())
+    .find(Boolean);
+  if (configured === undefined || configured === "") return join(home, ".omo");
+  const agentDir = resolve(configured);
+  for (const prefix of prefixes) {
+    const flag = env[`${prefix}_CONTEXT_FILES_AGENT_DIR_ONLY`]?.trim().toLowerCase();
+    if (flag !== undefined && ["1", "true", "yes", "on"].includes(flag)) return agentDir;
+    if (flag !== undefined && ["0", "false", "no", "off"].includes(flag)) return join(home, ".omo");
+  }
+  const settings = ["settings.jsonc", "settings.json"]
+    .map((file) => join(agentDir, file))
+    .find(existsSync);
+  const contextFiles =
+    settings === undefined ? undefined : configRecord(readConfig(settings)?.["contextFiles"]);
+  return contextFiles?.["agentDirOnly"] === true ? agentDir : join(home, ".omo");
 }
 
 /** OmO's config files: the user's, and each project's from the directory up to the home directory. */
@@ -56,11 +75,11 @@ function configFiles(directory: string, env: NodeJS.ProcessEnv): string[] {
   const home = resolve(env["HOME"] ?? env["USERPROFILE"] ?? process.cwd());
   const homes = [home, resolve(userInfo().homedir)];
   const realHomes = new Set(homes.map(realpath));
-  const files = [configFile(home, false)];
+  const files = [configFile(userConfigDir(home, env), false)];
   let current = resolve(directory);
   for (let depth = 0; depth < projectDepth; depth += 1) {
     if (homes.includes(current) || realHomes.has(realpath(current))) break;
-    files.push(configFile(current, true));
+    files.push(configFile(join(current, ".omo"), true));
     const parent = dirname(current);
     if (parent === current) break;
     current = parent;
@@ -102,7 +121,7 @@ export interface OmoConfig {
 }
 
 /**
- * Reads OmO's config for a directory as OmO 5.1.81 reads it as it sets up: its user's config file
+ * Reads OmO's config for a directory as OmO reads it on setup: its user's config file
  * and each project's, parsed with the parser and options OmO uses. A test runs the installed OmO's
  * own reader over the same files, so an OmO release that reads them otherwise fails it.
  */

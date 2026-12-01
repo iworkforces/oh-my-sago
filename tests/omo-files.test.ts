@@ -197,6 +197,18 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
   const nested = nestedConfigs(join(root, "nested"));
   const broken = brokenConfigs(join(root, "broken"));
   const mixed = mixedConfigs(join(root, "mixed"));
+  const agentDir = join(root, "custom-agent");
+  mkdirSync(agentDir);
+  writeFileSync(join(agentDir, "settings.jsonc"), '{ "contextFiles": { "agentDirOnly": true } }');
+  writeFileSync(
+    join(agentDir, "omo.json"),
+    JSON.stringify({
+      "[opencode]": {
+        disabled_hooks: ["background-notification", "todo-description-override"],
+        background_task: { taskTtlMs: 3_000_000 },
+      },
+    }),
+  );
   const cases: ConfigCase[] = [
     { directory: nested.inner, env: { HOME: nested.home } },
     { directory: nested.inner, env: { HOME: nested.home, OMO_PROFILE: "work" } },
@@ -208,6 +220,23 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
     { directory: nested.inner, env: { HOME: nested.outer } },
     { directory: broken.deep, env: { HOME: broken.home } },
     { directory: mixed.project, env: { HOME: mixed.home, OMO_PROFILE: "work" } },
+    { directory: nested.inner, env: { HOME: nested.home, OMO_CODING_AGENT_DIR: agentDir } },
+    {
+      directory: nested.inner,
+      env: {
+        HOME: nested.home,
+        SENPI_CODING_AGENT_DIR: agentDir,
+        PI_CONTEXT_FILES_AGENT_DIR_ONLY: "yes",
+      },
+    },
+    {
+      directory: nested.inner,
+      env: {
+        HOME: nested.home,
+        OMO_CODING_AGENT_DIR: agentDir,
+        OMO_CONTEXT_FILES_AGENT_DIR_ONLY: "off",
+      },
+    },
   ];
   const { taskTtlMs: omoDefault, reads: theirs } = await readWithOmo(root, cases);
   const ours = cases.map(({ directory, env }) => readOmoConfig(directory, env));
@@ -216,6 +245,11 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
     theirs.map((config) => config.disabledHooks),
   );
   expect(theirs.map((config) => config.taskTtlMs)).toContain(7_200_000);
+  expect(ours.slice(-3).map(({ taskTtlMs }) => taskTtlMs)).toEqual([
+    3_000_000,
+    3_000_000,
+    omoTaskTtlMs,
+  ]);
   // omsago may let a launch wait longer than OmO lets its task wait, never shorter.
   const waits = ours.map((config, index) => ({
     ours: config.taskTtlMs,
