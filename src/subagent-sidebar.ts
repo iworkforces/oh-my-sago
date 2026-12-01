@@ -190,98 +190,100 @@ export function subagentSidebar(
 ): BaseRenderable {
   const theme = context.theme;
   const [rows, setRows] = createSignal<readonly Subagent[]>([], { equals: sameRows });
+  // Server RPCs are registered by location. The client's default can differ from this tab's.
+  const sessionDirectory = () =>
+    context.data.session.get(slot.sessionID)?.location.directory ?? context.location?.directory;
   createEffect(
-    on(
-      () => slot.sessionID,
-      (sessionID) => {
-        const controller = new AbortController();
-        const { signal } = controller;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        let cursor: string | undefined;
-        let listOnly = false;
-        // The request in flight. Abandoning it hands the watch to a new run, which the old one yields to.
-        let request: AbortController | undefined;
-        // One warning per failure streak, so a broken server does not log every second.
-        let warned = false;
-        onCleanup(() => {
-          controller.abort();
-          clearTimeout(timer);
-        });
-        setRows([]);
-        const schedule = (): void => {
-          if (signal.aborted) return;
-          timer = setTimeout(() => {
-            void refresh();
-          }, refreshMs);
-        };
-        // A reply that will not come is not a failure: ask again.
-        const abandon = (attempt: AbortController | undefined): void => {
-          if (attempt === undefined || attempt !== request || attempt.signal.aborted) return;
-          attempt.abort();
-          cursor = undefined;
-          if (listOnly) schedule();
-          else void refresh();
-        };
-        const refresh = async (): Promise<void> => {
-          while (!signal.aborted) {
-            const attempt = new AbortController();
-            request = attempt;
-            const stop = AbortSignal.any([signal, attempt.signal]);
-            try {
-              const subagents = context.client.rpc(subagentsRpc);
-              const deadline = setTimeout(() => {
-                abandon(attempt);
-              }, deadlineMs);
-              stop.addEventListener(
-                "abort",
-                () => {
-                  clearTimeout(deadline);
-                },
-                { once: true },
-              );
-              if (listOnly) {
-                const next = await subagents.list({ sessionID }, { signal: stop });
-                if (stop.aborted) return;
-                setRows(next);
-                warned = false;
-                break;
-              }
-              const next = await subagents.watch(
-                cursor === undefined ? { sessionID } : { sessionID, cursor },
-                { signal: stop },
-              );
+    on([() => slot.sessionID, sessionDirectory] as const, ([sessionID, directory]) => {
+      const location = directory === undefined ? undefined : { directory };
+      const controller = new AbortController();
+      const { signal } = controller;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let cursor: string | undefined;
+      let listOnly = false;
+      // The request in flight. Abandoning it hands the watch to a new run, which the old one yields to.
+      let request: AbortController | undefined;
+      // One warning per failure streak, so a broken server does not log every second.
+      let warned = false;
+      onCleanup(() => {
+        controller.abort();
+        clearTimeout(timer);
+      });
+      setRows([]);
+      const schedule = (): void => {
+        if (signal.aborted) return;
+        timer = setTimeout(() => {
+          void refresh();
+        }, refreshMs);
+      };
+      // A reply that will not come is not a failure: ask again.
+      const abandon = (attempt: AbortController | undefined): void => {
+        if (attempt === undefined || attempt !== request || attempt.signal.aborted) return;
+        attempt.abort();
+        cursor = undefined;
+        if (listOnly) schedule();
+        else void refresh();
+      };
+      const refresh = async (): Promise<void> => {
+        while (!signal.aborted) {
+          const attempt = new AbortController();
+          request = attempt;
+          const stop = AbortSignal.any([signal, attempt.signal]);
+          const options = { signal: stop, ...(location === undefined ? {} : { location }) };
+          try {
+            const subagents = context.client.rpc(subagentsRpc);
+            const deadline = setTimeout(() => {
+              abandon(attempt);
+            }, deadlineMs);
+            stop.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(deadline);
+              },
+              { once: true },
+            );
+            if (listOnly) {
+              const next = await subagents.list({ sessionID }, options);
               if (stop.aborted) return;
-              cursor = next.cursor;
-              setRows(next.rows);
+              setRows(next);
               warned = false;
-            } catch (error) {
-              if (stop.aborted) return;
-              if (!listOnly && hasRpcType(error, RpcErrorKind.MethodNotFound)) {
-                listOnly = true;
-                continue;
-              }
-              // A failed request does not mean the subagents stopped. Retry with a fresh snapshot.
-              cursor = undefined;
-              listOnly = false;
-              if (!warned && !isExpected(error)) {
-                warned = true;
-                console.warn("omsago: Could not refresh the session's subagents", {
-                  sessionID,
-                  error,
-                });
-              }
               break;
-            } finally {
-              // Release the request's listeners and its deadline, whichever way it ended.
-              attempt.abort();
-              if (request === attempt) request = undefined;
             }
+            const next = await subagents.watch(
+              cursor === undefined ? { sessionID } : { sessionID, cursor },
+              options,
+            );
+            if (stop.aborted) return;
+            cursor = next.cursor;
+            setRows(next.rows);
+            warned = false;
+          } catch (error) {
+            if (stop.aborted) return;
+            if (!listOnly && hasRpcType(error, RpcErrorKind.MethodNotFound)) {
+              listOnly = true;
+              continue;
+            }
+            // A failed request does not mean the subagents stopped. Retry with a fresh snapshot.
+            cursor = undefined;
+            listOnly = false;
+            if (!warned && !isExpected(error)) {
+              warned = true;
+              console.warn("omsago: Could not refresh the session's subagents", {
+                sessionID,
+                error,
+              });
+            }
+            break;
+          } finally {
+            // Release the request's listeners and its deadline, whichever way it ended.
+            attempt.abort();
+            if (request === attempt) request = undefined;
           }
-          schedule();
-        };
-        void refresh();
-      },
-    ),
+        }
+        schedule();
+      };
+      void refresh();
+    }),
   );
   return element("box", {
     get visible() {

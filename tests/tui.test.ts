@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test, vi } from "bun:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import type { LocationRef } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin/tui";
 import { BaseRenderable, RGBA } from "@opentui/core";
 import { testRender } from "@opentui/solid";
@@ -502,12 +503,17 @@ function requests<Input, Output>() {
   const pending: (PromiseWithResolvers<Output> & {
     readonly input: Input;
     readonly signal: AbortSignal;
+    readonly location?: LocationRef;
   })[] = [];
   return {
     pending,
-    call(this: void, input: Input, { signal }: { readonly signal: AbortSignal }): Promise<Output> {
+    call(
+      this: void,
+      input: Input,
+      options: { readonly signal: AbortSignal; readonly location?: LocationRef },
+    ): Promise<Output> {
       const result = Promise.withResolvers<Output>();
-      pending.push({ ...result, input, signal });
+      pending.push({ ...result, input, ...options });
       return result.promise;
     },
     next() {
@@ -560,9 +566,12 @@ const waiting = (work?: Subagent["work"]): Subagent => ({
 async function mountSidebar(deadlineMs?: number) {
   const peer = subagentPeer();
   const [sessionID, navigate] = createSignal("ses_open");
+  const [location, move] = createSignal<LocationRef>({ directory: "/session-workspace" });
   const ink = RGBA.fromInts(255, 255, 255);
   const context = {
     client: peer.client,
+    location: { directory: "/client-default" },
+    data: { session: { get: () => ({ location: location() }) } },
     theme: {
       text: { base: ink, muted: ink, feedback: { warning: { base: ink }, error: { base: ink } } },
     },
@@ -588,6 +597,7 @@ async function mountSidebar(deadlineMs?: number) {
   return {
     ...peer,
     navigate,
+    move,
     unmount,
     async frame() {
       await renderOnce();
@@ -623,6 +633,7 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       using host = await mountSidebar();
       const snapshot = host.watch.next();
       expect(snapshot.input).toEqual({ sessionID: "ses_open" });
+      expect(snapshot.location).toEqual({ directory: "/session-workspace" });
       snapshot.resolve({ cursor: "first", rows: [row("Active child")] });
 
       await Promise.resolve();
@@ -638,6 +649,16 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       wait.resolve({ cursor: "empty", rows: [] });
       expect(await host.frame()).not.toContain("Active child");
       expect(host.watch.next().input).toEqual({ sessionID: "ses_open", cursor: "empty" });
+    });
+
+    test("restarts the watch when the mounted session moves to another location", async () => {
+      using host = await mountSidebar();
+      const before = host.watch.next();
+      host.move({ directory: "/moved" });
+      expect(before.signal.aborted).toBe(true);
+      const after = host.watch.next();
+      expect(after.input).toEqual({ sessionID: "ses_open" });
+      expect(after.location).toEqual({ directory: "/moved" });
     });
 
     test.each([
