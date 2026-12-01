@@ -19,7 +19,11 @@ Add the npm package to `plugins` in your [OpenCode](https://github.com/anomalyco
 }
 ```
 
-[OpenCode](https://github.com/anomalyco/opencode) loads the package from npm. Use a specific version such as
+[OpenCode](https://github.com/anomalyco/opencode) installs the package from npm; no global install is needed. If npm 12 reports that it blocked
+the `omsago@1.1.121` postinstall script, you can leave it blocked: it only created an empty
+`~/.omsago/omsago.json` file that the plugin does not read.
+
+Use a specific version such as
 `omsago@1.1.16` to pin it. Do not load `oh-my-openagent` or `oh-my-opencode`
 alongside `omsago`; it starts OmO itself. [OpenCode](https://github.com/anomalyco/opencode) watches for config changes.
 To force a reload, run `/reload` in the TUI or `opencode reload` from a shell.

@@ -47,8 +47,8 @@ const plugin = consumerPlugin ?? join(modules, "omsago");
 // The network canary passes its real npm install; ordinary tests stage the tarball offline.
 if (consumerPlugin === undefined) {
   const stage = join(root, "pack");
-  await mkdir(join(stage, "scripts"), { recursive: true });
-  for (const path of ["package.json", "README.md", "LICENSE", "scripts/postinstall.mjs"]) {
+  await mkdir(stage);
+  for (const path of ["package.json", "README.md", "LICENSE"]) {
     await copyFile(join(repository, path), join(stage, path));
   }
   await cp(join(repository, "skills"), join(stage, "skills"), { recursive: true });

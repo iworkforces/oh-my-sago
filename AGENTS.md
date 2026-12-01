@@ -18,7 +18,6 @@ src/
 └── session/           # Prompt, history, and generation hook adapters
 tests/
 └── fixtures/          # Real OpenCode CLI harness and fixture plugins
-scripts/postinstall.mjs
 lint/oxlint-plugin/
 ```
 
@@ -32,7 +31,6 @@ lint/oxlint-plugin/
 | Change prompt, model switching, or history transformations  | [Session guide](src/session/AGENTS.md)                                                             |
 | Choose the test surface for a change                        | [Test guide](tests/AGENTS.md)                                                                      |
 | Change the real OpenCode CLI harness or a scenario          | [Fixture harness guide](tests/fixtures/AGENTS.md)                                                  |
-| Change install defaults                                     | [Installer](scripts/postinstall.mjs), [isolated install tests](tests/postinstall.test.ts)          |
 | Change published entry points or checks                     | [Manifest](package.json), [CI](.github/workflows/ci.yml), [release](.github/workflows/release.yml) |
 
 ## Code map
@@ -81,7 +79,7 @@ bun run format:check
 
 - The CI matrix runs typecheck, lint, test, and build independently; format checking is a
   separate local command. The workflows read the Bun version from `packageManager` in `package.json`.
-- Installation can create `~/.omsago/omsago.json`; postinstall seeds a missing file and
-  never overwrites an existing one. Test install behavior through the redirected-home test.
+- The published plugin has no install lifecycle scripts. The packed consumer check
+  verifies this using the npm-installed package.
 - Release checks out the tested SHA after successful push CI on `main`. It skips npm publication
   for an already-published version and still checks for a missing tag or GitHub release.

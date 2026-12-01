@@ -15,11 +15,11 @@ Use [tui.test.ts](tui.test.ts) for TUI plugin behavior. The fake host covers reg
 toast routing, and disposal. Use its OpenTUI `testRender` surface for sidebar rows and
 navigation or client changes that affect what's rendered. Don't start the CLI for these cases.
 
-## Postinstall and local files
+## Package installation and local files
 
-Use [postinstall.test.ts](postinstall.test.ts) for installer behavior. Run the real script with
-a temporary `HOME` so tests can inspect file contents, warnings, and exit status without
-touching the user's config. For OmO config parsing or upstream parity, use
+Use the [packed consumer check](fixtures/qualify-consumer.sh) for npm installation behavior.
+It installs the tarball with a temporary `HOME` and checks that omsago ships no install
+lifecycle scripts. For OmO config parsing or upstream parity, use
 [omo-files.test.ts](omo-files.test.ts), which doesn't start the OpenCode CLI.
 
 ## Installed OpenCode integration
