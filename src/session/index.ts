@@ -11,6 +11,7 @@ import { driftedContract } from "../drift.js";
 import { ContentKind, NativeTool, SessionRequestKind } from "../enums.js";
 import { LegacyHook, NativeSessionHook } from "../hooks.js";
 import { offersVariant, requestContext, requestModel, seedAgentOptions } from "./model.js";
+import { restrictOmoToolPrompt } from "./omo-tool-prompt.js";
 import { stripPromptMarkers } from "./markers.js";
 import { cleanInternalPrompts, transformMessages } from "./messages.js";
 import { transformPrompt } from "./prompt.js";
@@ -77,7 +78,7 @@ export async function registerSessions(
   // A passage missing from OmO's own description means OmO changed it; nothing replaced it otherwise.
   const pinnedTodo = !disabledHooks.has(todoDescriptionHook);
   await using stack = new AsyncDisposableStack();
-  const request = async (event: SessionRequest) => {
+  const request = async (event: SessionRequest, tools?: SessionContext["tools"]) => {
     let selection: Awaited<ReturnType<typeof requestModel>> | undefined;
     let system = event.system;
     const systemTransformKey = LegacyHook.SystemTransform;
@@ -88,7 +89,11 @@ export async function registerSessions(
         { sessionID: event.sessionID, model: structuredClone(selection.model) },
         output,
       );
-      system = systemParts(event.system, output.system);
+      const offered = new Set(Object.keys(tools ?? {}));
+      system = systemParts(
+        event.system,
+        output.system.map((text) => restrictOmoToolPrompt(text, offered)),
+      );
     }
     // transformMessages assigns event.messages only after its hook and repair succeed, so a failure
     // in either transform leaves the request as the host built it.
@@ -138,7 +143,7 @@ export async function registerSessions(
   const primary = async (event: SessionContext, turn?: Turn): Promise<void> => {
     await seedAgentOptions(context, event, tuning);
     state.apply(event, turn);
-    const selection = await request(event);
+    const selection = await request(event, event.tools);
     const chatParamsKey = LegacyHook.ChatParams;
     if (hooks[chatParamsKey] !== undefined) {
       const input = await requestContext(context, event, selection);

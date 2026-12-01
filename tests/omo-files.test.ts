@@ -13,6 +13,7 @@ import { z } from "zod";
 import { finishedTasks, isNotice, unknownNoticeHeaders } from "../src/client/notices.js";
 import { omoTaskTtlMs, readOmoConfig, stoppedSince } from "../src/client/omo-files.js";
 import { defaultIdleHoldBounds } from "../src/client/sessions.js";
+import { restrictOmoToolPrompt } from "../src/session/omo-tool-prompt.js";
 
 interface ConfigCase {
   readonly directory: string;
@@ -26,6 +27,7 @@ const omoBundle = z.object({
   ),
   notices: z.array(z.string()),
   minIdleMs: z.number(),
+  toolPrompt: z.string(),
 });
 
 /** Runs the installed OmO's own config reader over the cases, with what else its bundle exposes. */
@@ -268,6 +270,27 @@ test("omsago knows every header of the installed OmO's notices and waits as long
   // Each notice names the task that ended by its id, which releases the child running it.
   expect(notices.filter((notice) => finishedTasks(notice).length === 0)).toEqual([]);
   expect(minIdleMs).toBe(defaultIdleHoldBounds.minTaskMs);
+}, 60_000);
+
+test("OmO's cached tool inventory is filtered for each request", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-tools-"));
+  const { toolPrompt } = await readWithOmo(realpathSync(fixture.path), []);
+  expect(toolPrompt).toContain("- patch: Apply a patch.");
+  expect(toolPrompt).toContain("- edit: Edit a file.");
+  const patch = restrictOmoToolPrompt(toolPrompt, new Set(["patch", "grep"]));
+  expect(patch).toContain("- patch: Apply a patch.");
+  expect(patch).toContain("- grep: Search content.");
+  expect(patch).not.toContain("- edit: Edit a file.");
+  expect(patch).toContain("Use `patch` for ALL file edits and creations");
+  const edit = restrictOmoToolPrompt(toolPrompt, new Set(["edit", "write"]));
+  expect(edit).toContain("- edit: Edit a file.");
+  expect(edit).toContain("- write: Write a file.");
+  expect(edit).not.toContain("- patch: Apply a patch.");
+  expect(edit).not.toContain("Specialized search available this turn:");
+  const denied = restrictOmoToolPrompt(toolPrompt, new Set());
+  expect(denied).not.toContain("## Available Tools");
+  expect(denied).not.toContain("for ALL file edits and creations");
+  expect(denied).toContain("Fixture agent role.");
 }, 60_000);
 
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {
