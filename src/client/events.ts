@@ -9,8 +9,10 @@ import {
   GoalStatus,
   LegacyEventType,
   PartKind,
+  RecordType,
   RpcErrorKind,
   SessionEventType,
+  SessionOutcome,
   SessionStatusKind,
   ToolStateStatus,
   goalStatuses,
@@ -39,6 +41,7 @@ import {
   type Queued,
 } from "./event-queue.js";
 import { legacyError, legacyMessageEntries, streamedParts, type StreamedPart } from "./messages.js";
+import { idleError } from "./message-entries.js";
 import { QueuedStarts } from "./queued-starts.js";
 import {
   type BackgroundWaits,
@@ -75,17 +78,19 @@ const unavailableRpc = z.object({ type: z.literal(RpcErrorKind.Unavailable) });
 /** Delay before resubscribing after the native stream fails or ends, doubled per failed attempt. */
 const reconnectDelay = { initialMs: 100, maxMs: 5_000 } as const;
 
-/** Bounds on passive delivery, startup seeding, handler shutdown and a subagent watch's wait. */
+/** Bounds on passive delivery, reads, startup, shutdown and a subagent watch's wait. */
 export interface EventBounds {
   readonly passiveMs: number;
   readonly startMs: number;
   readonly stopMs: number;
+  readonly snapshotMs: number;
   readonly watchMs: number;
 }
 
 const defaultBounds: EventBounds = {
   startMs: 15_000,
   stopMs: 5_000,
+  snapshotMs: 3_000,
   passiveMs: 16,
   watchMs: subagentWatchMs,
 };
@@ -154,7 +159,7 @@ export function clientEvents(
   state: ClientSessionState,
   bounds: Partial<EventBounds> = {},
 ): ClientEvents {
-  const { startMs, stopMs, passiveMs, watchMs } = { ...defaultBounds, ...bounds };
+  const { startMs, stopMs, snapshotMs, passiveMs, watchMs } = { ...defaultBounds, ...bounds };
   const controller = new AbortController();
   const sessions = new Map<string, SubagentSnapshot>();
   const subagents = new SubagentProjection({ sessions, retries, waits, holds });
@@ -186,8 +191,8 @@ export function clientEvents(
   ): string => (callID === undefined ? `${type} ${messageID}` : `${type} ${messageID} ${callID}`);
   /** The latest `time.idle` per session that OmO has been told about, so a resync can spot missed turns. */
   const settled = new Map<string, number | undefined>();
-  /** Idle times a resync announced; the stream's own settle event for that turn is then a duplicate. */
-  const resynced = new Map<string, number>();
+  /** Settlements replayed by a resync. A late event can still carry an error missing from history. */
+  const resynced = new Map<string, { readonly idle: number; readonly error: boolean }>();
   /**
    * OpenCode starts one plugin instance, and so one OmO runtime, per location, but publishes every
    * location's session events on one bus. A bridge announces only its own location's sessions, or
@@ -443,6 +448,9 @@ export function clientEvents(
         { once: true },
       );
 
+      const snapshotSignal = (parent = signal) =>
+        AbortSignal.any([parent, AbortSignal.timeout(snapshotMs)]);
+
       /**
        * Delivers a batch in stream order, fetching one snapshot per session. Message updates are
        * diffed once per session, and settling events (`session.idle`, `session.compacted`) wait
@@ -470,15 +478,20 @@ export function clientEvents(
             )
               return;
             try {
-              const session = await raceAbort(signal, context.session.get({ sessionID }, options));
+              const readSignal = snapshotSignal();
+              const readOptions = { signal: readSignal };
+              const session = await raceAbort(
+                readSignal,
+                context.session.get({ sessionID }, readOptions),
+              );
               if (!owns(session)) {
                 disown(sessionID);
                 return;
               }
               foreign.delete(sessionID);
               const records = await raceAbort(
-                signal,
-                context.session.context({ sessionID }, options),
+                readSignal,
+                context.session.context({ sessionID }, readOptions),
               );
               sessions.set(sessionID, subagentSnapshot(session, records));
               snapshots.set(sessionID, { session, records, diffed: false });
@@ -493,8 +506,8 @@ export function clientEvents(
               streams.delete(sessionID);
               if (group.some((event) => settles.has(event.type))) retries.clear(sessionID);
               // Lifecycle events skipped here still need an authoritative catch-up.
-              if (current !== undefined && group.some((event) => retryTransitions.has(event.type)))
-                enqueue({ connection: current });
+              if (!catchUpRetries.has(sessionID))
+                scheduleCatchUp(sessionID, reconnectDelay.initialMs);
             }
           }),
         );
@@ -538,16 +551,25 @@ export function clientEvents(
             const snapshot = snapshots.get(sessionID);
             if (snapshot === undefined) continue;
             const { session, records } = snapshot;
+            const announced = resynced.get(sessionID);
+            if (
+              event.type === SessionEventType.ExecutionStarted &&
+              announced !== undefined &&
+              event.created < announced.idle
+            )
+              continue;
             if (event.type === SessionEventType.ExecutionStarted || settles.has(event.type))
               holds.running(sessionID, event.type === SessionEventType.ExecutionStarted);
             const settle = async (error?: LegacyEvent): Promise<void> => {
               retries.clear(sessionID);
               const early = holds.takeAnnounced(sessionID);
-              const announced = resynced.get(sessionID);
-              resynced.delete(sessionID);
-              if (error !== undefined) await now(sessionID, error);
+              const recovered = announced?.idle === event.created ? announced : undefined;
+              if (error !== undefined && recovered?.error !== true) {
+                if (recovered !== undefined) resynced.set(sessionID, { ...recovered, error: true });
+                await now(sessionID, error);
+              }
               if (early) settled.set(sessionID, session.time.idle);
-              if (early || (announced !== undefined && announced === session.time.idle)) return;
+              if (early || recovered !== undefined) return;
               await now(sessionID, status(sessionID, SessionStatusKind.Idle));
               pending.push({
                 sessionID,
@@ -689,7 +711,7 @@ export function clientEvents(
         session.time.idle !== undefined &&
         session.time.idle !== settled.get(session.id) &&
         !waits.blocks(session);
-      const readCatchUp = async (session: SessionInfo, readSignal = signal) => {
+      const readCatchUp = async (session: SessionInfo, readSignal = snapshotSignal()) => {
         readSignal.throwIfAborted();
         const known = sessions.get(session.id)?.session;
         const waitingChild = session.parentID !== undefined && waits.blocks(session);
@@ -745,7 +767,22 @@ export function clientEvents(
         holds.observed(session.id, busy, idle);
         if (!finished) return;
         settled.set(session.id, idle);
-        resynced.set(session.id, idle);
+        const terminal = records.findLast(
+          (record) => record.type === RecordType.Idle && record.time.created === idle,
+        );
+        const error =
+          terminal?.type === RecordType.Idle &&
+          (terminal.outcome === SessionOutcome.Failed ||
+            terminal.outcome === SessionOutcome.Interrupted)
+            ? idleError(terminal)
+            : undefined;
+        resynced.set(session.id, { idle, error: error !== undefined });
+        if (error !== undefined) {
+          await emit(session.id, {
+            type: LegacyEventType.SessionError,
+            properties: { sessionID: session.id, error },
+          });
+        }
         if (holds.takeAnnounced(session.id)) return;
         await emit(session.id, status(session.id, SessionStatusKind.Idle));
         await emit(session.id, {
@@ -795,12 +832,13 @@ export function clientEvents(
         const live = AbortSignal.any([signal, retry.controller.signal]);
         if (live.aborted) return;
         try {
+          const readSignal = snapshotSignal(live);
           const session = await raceAbort(
-            live,
-            context.session.get({ sessionID }, { signal: live }),
+            readSignal,
+            context.session.get({ sessionID }, { signal: readSignal }),
           );
           live.throwIfAborted();
-          if (owns(session)) await catchUp(session, await readCatchUp(session, live), live);
+          if (owns(session)) await catchUp(session, await readCatchUp(session, readSignal), live);
           else disown(sessionID);
           cancelCatchUp(sessionID);
         } catch (error) {
@@ -822,7 +860,10 @@ export function clientEvents(
        * only busy sessions and waiting children; a resync announces what a gap before
        * `connection` hid.
        */
-      const reconcile = async (connection?: Connection, readSignal = signal): Promise<void> => {
+      const reconcile = async (
+        connection?: Connection,
+        readSignal = snapshotSignal(),
+      ): Promise<void> => {
         const listed = await raceAbort(
           readSignal,
           listSessions(context, { directory: context.location.directory, signal: readSignal }),
@@ -868,7 +909,11 @@ export function clientEvents(
         }
         for (const sessionID of [...sessions.keys()].filter((id) => !fresh.has(id))) {
           try {
-            const session = await raceAbort(signal, context.session.get({ sessionID }, options));
+            const lookup = snapshotSignal();
+            const session = await raceAbort(
+              lookup,
+              context.session.get({ sessionID }, { signal: lookup }),
+            );
             if (owns(session)) fresh.set(sessionID, session);
             else disown(sessionID);
           } catch (error) {

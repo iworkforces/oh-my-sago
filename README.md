@@ -353,7 +353,7 @@ list and one for development. A release profile takes Effect from that release's
 | Profile        | Effect | `@opentui/core` and `@opentui/solid` | `solid-js` |
 | -------------- | ------ | ------------------------------------ | ---------- |
 | OpenCode 2.4.3 | 4.1.0  | 0.9.9                                | 1.9.17     |
-| Development    | 4.1.7  | 0.9.9                                | 1.9.20     |
+| Development    | 4.1.7  | 0.9.12                               | 1.9.20     |
 
 Server-only consumers need Effect, not the renderer peers. For `omsago/tui`,
 use all three renderer peers from the same profile as the host.

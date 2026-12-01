@@ -252,11 +252,9 @@ export function legacyReply(
   records: readonly SessionMessageInfo[],
   admissionID: string,
 ): LegacyAssistant | undefined {
-  let admitted = false;
   let reply: ProjectedAssistant | undefined;
   for (const entry of projectedMessages(session, records)) {
-    if (!admitted) admitted = entry.record.id === admissionID;
-    else if (entry.kind !== RecordType.User) reply = entry;
+    if (entry.kind !== RecordType.User && entry.parentID === admissionID) reply = entry;
   }
   return reply === undefined ? undefined : assistantEntry(session, reply);
 }

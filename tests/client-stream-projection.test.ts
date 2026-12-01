@@ -1,6 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
 import type { SessionInfo, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client";
+import type { Plugin } from "@opencode/plugin";
 import { legacyMessages, legacyReply, streamedParts } from "../src/client/messages.js";
+import { promptRoutes, SessionPermissionWrites } from "../src/client/prompts.js";
+import { IdleHolds } from "../src/client/sessions.js";
+import { ClientSessionState } from "../src/client/state.js";
+import { SessionOperation } from "../src/enums.js";
 import { hostRecords } from "./fixtures/client-plugin/history-records.js";
 
 const session: SessionInfo = {
@@ -33,6 +38,109 @@ const streamed = (records: SessionMessageInfo[]) =>
       "ordinal" in open ? `${open.part.id} #${open.ordinal}` : open.part.id,
     ),
   );
+
+test("a later failed turn cannot replace a prompt's own reply or outcome", () => {
+  const records: SessionMessageInfo[] = [
+    { type: "user", id: "first", time: { created: 1 }, text: "first" },
+    { ...assistant([{ type: "text", text: "first reply" }], 3), id: "first-reply" },
+    { type: "idle", id: "first-idle", time: { created: 4 }, outcome: "succeeded" },
+    { type: "user", id: "second", time: { created: 5 }, text: "second" },
+    { type: "idle", id: "second-idle", time: { created: 6 }, outcome: "failed" },
+  ];
+  const snapshot = { ...session, outcome: "failed" as const };
+  expect(legacyReply(snapshot, records, "first")?.info).toMatchObject({
+    id: "first-reply",
+    parentID: "first",
+  });
+  expect(legacyReply(snapshot, records, "first")?.info.error).toBeUndefined();
+  expect(legacyReply(snapshot, records, "second")?.info).toMatchObject({
+    parentID: "second",
+    error: { name: "UnknownError" },
+  });
+  expect(legacyReply(snapshot, records, "absent")).toBeUndefined();
+});
+
+test("an aborted permission writer does not let the next writer take a stale snapshot", async () => {
+  const writes = new SessionPermissionWrites();
+  const firstRead = Promise.withResolvers<void>();
+  const finishFirst = Promise.withResolvers<void>();
+  const active = new AbortController();
+  const abandoned = new AbortController();
+  let rules = ["read"];
+  const first = writes.run("same", active.signal, async () => {
+    const previous = rules;
+    firstRead.resolve();
+    await finishFirst.promise;
+    rules = [...previous, "shell"];
+  });
+  await firstRead.promise;
+  const second = writes.run("same", abandoned.signal, async () => {
+    rules = [...rules, "abandoned"];
+  });
+  abandoned.abort();
+  expect(await second.catch((error: unknown) => error)).toMatchObject({ name: "AbortError" });
+  const third = writes.run("same", active.signal, async () => {
+    rules = [...rules, "edit"];
+  });
+  await writes.run("other", active.signal, async () => {
+    expect(rules).toEqual(["read"]);
+  });
+  finishFirst.resolve();
+  await Promise.all([first, third]);
+  expect(rules).toEqual(["read", "shell", "edit"]);
+});
+
+test("concurrent legacy prompts preserve both disjoint tool denials", async () => {
+  let rules: NonNullable<SessionInfo["permissions"]> = [
+    { action: "read", resource: "*.md", effect: "allow" },
+  ];
+  const writing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const host = {
+    location: session.location,
+    session: {
+      get: async () => ({ ...session, permissions: rules }),
+      update: async ({ permissions }: { permissions: typeof rules }) => {
+        if (permissions.some(({ action }) => action === "shell")) {
+          writing.resolve();
+          await release.promise;
+        }
+        rules = permissions;
+      },
+      prompt: async () => ({ id: "admitted" }),
+    },
+  };
+  await Reflect.apply(
+    async (context: Plugin.Context) => {
+      const route = promptRoutes(context, new ClientSessionState(), new IdleHolds());
+      const deny = (tool: string) =>
+        route(
+          new Request("http://omsago.invalid/", {
+            method: "POST",
+            body: JSON.stringify({
+              tools: { [tool]: false },
+              parts: [{ type: "text", text: tool }],
+            }),
+          }),
+          session.id,
+          SessionOperation.PromptAsync,
+        );
+      const shell = deny("bash");
+      await writing.promise;
+      const edit = deny("apply_patch");
+      await Bun.sleep(0);
+      release.resolve();
+      expect((await Promise.all([shell, edit])).map(({ status }) => status)).toEqual([204, 204]);
+    },
+    undefined,
+    [host],
+  );
+  expect(rules).toEqual([
+    { action: "read", resource: "*.md", effect: "allow" },
+    { action: "shell", resource: "*", effect: "deny" },
+    { action: "edit", resource: "*", effect: "deny" },
+  ]);
+});
 
 test("a running assistant streams into its last empty text, last unfinished reasoning and running tools", () => {
   expect(

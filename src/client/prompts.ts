@@ -1,20 +1,12 @@
 import type { Plugin } from "@opencode/plugin";
 import { BridgeError, assertNever, unsupported } from "./errors.js";
 import { legacyReply } from "./messages.js";
-import {
-  ErrorName,
-  MessageRole,
-  PermissionEffect,
-  RecordType,
-  SessionEventType,
-  SessionOperation,
-  SessionOutcome,
-} from "../enums.js";
+import { PermissionEffect, RecordType, SessionEventType, SessionOperation } from "../enums.js";
 import { awaitsReply, noticeBlocks } from "./notices.js";
 import { promptParts, withoutPromptNotices } from "./prompt-parts.js";
 import { body, promptBody, summarizeBody } from "./requests.js";
 import { type IdleHolds, isBusy } from "./sessions.js";
-import { abortedBy } from "./signal.js";
+import { abortedBy, raceAbort } from "./signal.js";
 import {
   type ClientSessionState,
   type HandedAdmission,
@@ -38,11 +30,35 @@ type NoticeAdmission = {
   readonly annotatedParts: ReturnType<typeof promptParts>["annotatedParts"];
 };
 
+/** Native permission updates replace the list, so bridge writes share a queue per session. */
+export class SessionPermissionWrites {
+  readonly #pending = new Map<string, Promise<void>>();
+
+  async run<T>(sessionID: string, signal: AbortSignal, write: () => Promise<T>): Promise<T> {
+    const previous = this.#pending.get(sessionID) ?? Promise.resolve();
+    const release = Promise.withResolvers<void>();
+    const tail = previous.then(() => release.promise);
+    this.#pending.set(sessionID, tail);
+    try {
+      await raceAbort(signal, previous);
+      signal.throwIfAborted();
+      return await write();
+    } finally {
+      release.resolve();
+      // An aborted waiter must leave its predecessor in the chain until that write finishes.
+      void tail.then(() => {
+        if (this.#pending.get(sessionID) === tail) this.#pending.delete(sessionID);
+      });
+    }
+  }
+}
+
 export function promptRoutes(
   context: Plugin.Context,
   state: ClientSessionState,
   holds: IdleHolds,
   pendingAdmissions?: (sessionID: string) => readonly HandedAdmission[],
+  permissionWrites: SessionPermissionWrites = new SessionPermissionWrites(),
 ) {
   /**
    * Admits OmO's notices without those the session already has. OmO records a notice without a
@@ -216,27 +232,29 @@ export function promptRoutes(
       Object.entries(input.tools ?? {}).map(([tool, enabled]) => [nativeAction(tool), enabled]),
     );
     if (tools.size > 0) {
-      const session = await context.session.get({ sessionID }, options);
-      options.signal.throwIfAborted();
-      const earlier = session.permissions ?? [];
-      const permissions = [
-        ...earlier.filter(({ action, resource }) => resource !== "*" || !tools.has(action)),
-        ...Array.from(tools, ([action, enabled]) => ({
-          action,
-          resource: "*",
-          effect: enabled ? PermissionEffect.Allow : PermissionEffect.Deny,
-        })),
-      ];
-      if (
-        earlier.length !== permissions.length ||
-        permissions.some(({ action, resource, effect }, i) => {
-          const rule = earlier[i];
-          return rule?.action !== action || rule.resource !== resource || rule.effect !== effect;
-        })
-      ) {
-        await context.session.update({ sessionID, permissions }, options);
+      await permissionWrites.run(sessionID, options.signal, async () => {
+        const session = await context.session.get({ sessionID }, options);
         options.signal.throwIfAborted();
-      }
+        const earlier = session.permissions ?? [];
+        const permissions = [
+          ...earlier.filter(({ action, resource }) => resource !== "*" || !tools.has(action)),
+          ...Array.from(tools, ([action, enabled]) => ({
+            action,
+            resource: "*",
+            effect: enabled ? PermissionEffect.Allow : PermissionEffect.Deny,
+          })),
+        ];
+        if (
+          earlier.length !== permissions.length ||
+          permissions.some(({ action, resource, effect }, i) => {
+            const rule = earlier[i];
+            return rule?.action !== action || rule.resource !== resource || rule.effect !== effect;
+          })
+        ) {
+          await context.session.update({ sessionID, permissions }, options);
+        }
+      });
+      options.signal.throwIfAborted();
     }
     const { text, files, agents, annotatedParts, annotations } = promptParts(
       input.parts,
@@ -279,21 +297,7 @@ export function promptRoutes(
     const records = await context.session.context({ sessionID }, options);
     const assistant = legacyReply(session, records, admission.id);
     if (assistant === undefined)
-      throw new BridgeError(
-        500,
-        `Prompt ${admission.id} produced no assistant message (${session.outcome ?? "unknown"})`,
-      );
-    if (
-      assistant.info.role === MessageRole.Assistant &&
-      assistant.info.error === undefined &&
-      session.outcome !== SessionOutcome.Succeeded
-    ) {
-      assistant.info.error = {
-        name:
-          session.outcome === SessionOutcome.Interrupted ? ErrorName.Aborted : ErrorName.Unknown,
-        data: { message: `Session ${session.outcome ?? "did not succeed"}` },
-      };
-    }
+      throw new BridgeError(500, `Prompt ${admission.id} produced no assistant message`);
     return Response.json(assistant);
   };
 }

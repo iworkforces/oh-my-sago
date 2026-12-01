@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test, vi } from "bun:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import type { LocationRef } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin/tui";
 import { BaseRenderable, RGBA } from "@opentui/core";
 import { testRender } from "@opentui/solid";
@@ -357,6 +358,27 @@ test("TUI treats a server without the notices method as having none and keeps it
   expect(warn).not.toHaveBeenCalled();
 });
 
+test("the TUI retries retained notices after a transient failure and cancels the retry on disposal", async () => {
+  using timers = new DisposableStack();
+  noticeTimers(timers);
+  await using recovered = await load();
+  recovered.notices.next().reject({ type: "rpc.unavailable" });
+  await settle();
+  vi.advanceTimersByTime(1_000);
+  recovered.notices.next().resolve({ notices: [duplicate] });
+  await settle();
+  expect(recovered.toasts).toEqual([shown(duplicate)]);
+
+  await using disposed = await load();
+  disposed.notices
+    .next()
+    .reject(Object.assign(new Error("offline"), { name: "ClientError", reason: "Transport" }));
+  await settle();
+  await disposed[Symbol.asyncDispose]();
+  vi.advanceTimersByTime(1_000);
+  expect(disposed.notices.pending).toHaveLength(0);
+});
+
 test.each([
   ["a payload that is not a toast", { message: 42, variant: "loud" }, 0],
   ["an event without a payload", null, 0],
@@ -481,12 +503,17 @@ function requests<Input, Output>() {
   const pending: (PromiseWithResolvers<Output> & {
     readonly input: Input;
     readonly signal: AbortSignal;
+    readonly location?: LocationRef;
   })[] = [];
   return {
     pending,
-    call(this: void, input: Input, { signal }: { readonly signal: AbortSignal }): Promise<Output> {
+    call(
+      this: void,
+      input: Input,
+      options: { readonly signal: AbortSignal; readonly location?: LocationRef },
+    ): Promise<Output> {
       const result = Promise.withResolvers<Output>();
-      pending.push({ ...result, input, signal });
+      pending.push({ ...result, input, ...options });
       return result.promise;
     },
     next() {
@@ -539,9 +566,12 @@ const waiting = (work?: Subagent["work"]): Subagent => ({
 async function mountSidebar(deadlineMs?: number) {
   const peer = subagentPeer();
   const [sessionID, navigate] = createSignal("ses_open");
+  const [location, move] = createSignal<LocationRef>({ directory: "/session-workspace" });
   const ink = RGBA.fromInts(255, 255, 255);
   const context = {
     client: peer.client,
+    location: { directory: "/client-default" },
+    data: { session: { get: () => ({ location: location() }) } },
     theme: {
       text: { base: ink, muted: ink, feedback: { warning: { base: ink }, error: { base: ink } } },
     },
@@ -567,6 +597,7 @@ async function mountSidebar(deadlineMs?: number) {
   return {
     ...peer,
     navigate,
+    move,
     unmount,
     async frame() {
       await renderOnce();
@@ -602,6 +633,7 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       using host = await mountSidebar();
       const snapshot = host.watch.next();
       expect(snapshot.input).toEqual({ sessionID: "ses_open" });
+      expect(snapshot.location).toEqual({ directory: "/session-workspace" });
       snapshot.resolve({ cursor: "first", rows: [row("Active child")] });
 
       await Promise.resolve();
@@ -617,6 +649,16 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       wait.resolve({ cursor: "empty", rows: [] });
       expect(await host.frame()).not.toContain("Active child");
       expect(host.watch.next().input).toEqual({ sessionID: "ses_open", cursor: "empty" });
+    });
+
+    test("restarts the watch when the mounted session moves to another location", async () => {
+      using host = await mountSidebar();
+      const before = host.watch.next();
+      host.move({ directory: "/moved" });
+      expect(before.signal.aborted).toBe(true);
+      const after = host.watch.next();
+      expect(after.input).toEqual({ sessionID: "ses_open" });
+      expect(after.location).toEqual({ directory: "/moved" });
     });
 
     test.each([
@@ -742,6 +784,24 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
 
       host.unmount();
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    test("times out a stalled list fallback and ignores its late response", async () => {
+      using host = await mountSidebar(100);
+      host.watch.next().reject({ type: "rpc.method_not_found" });
+      await Promise.resolve();
+      const stalled = host.list.next();
+      vi.advanceTimersByTime(100);
+      expect(stalled.signal.aborted).toBe(true);
+      vi.advanceTimersByTime(999);
+      expect(host.list.pending).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      const retry = host.list.next();
+      retry.resolve([row("Recovered child")]);
+      stalled.resolve([row("Stale child")]);
+      const frame = await host.frame();
+      expect(frame).toContain("Recovered child");
+      expect(frame).not.toContain("Stale child");
     });
 
     test("shows the pending attempt and its local time, redrawing when only they change", async () => {

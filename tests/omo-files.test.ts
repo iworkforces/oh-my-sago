@@ -13,6 +13,7 @@ import { z } from "zod";
 import { finishedTasks, isNotice, unknownNoticeHeaders } from "../src/client/notices.js";
 import { omoTaskTtlMs, readOmoConfig, stoppedSince } from "../src/client/omo-files.js";
 import { defaultIdleHoldBounds } from "../src/client/sessions.js";
+import { restrictOmoToolPrompt } from "../src/session/omo-tool-prompt.js";
 
 interface ConfigCase {
   readonly directory: string;
@@ -26,6 +27,7 @@ const omoBundle = z.object({
   ),
   notices: z.array(z.string()),
   minIdleMs: z.number(),
+  toolPrompt: z.string(),
 });
 
 /** Runs the installed OmO's own config reader over the cases, with what else its bundle exposes. */
@@ -197,6 +199,18 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
   const nested = nestedConfigs(join(root, "nested"));
   const broken = brokenConfigs(join(root, "broken"));
   const mixed = mixedConfigs(join(root, "mixed"));
+  const agentDir = join(root, "custom-agent");
+  mkdirSync(agentDir);
+  writeFileSync(join(agentDir, "settings.jsonc"), '{ "contextFiles": { "agentDirOnly": true } }');
+  writeFileSync(
+    join(agentDir, "omo.json"),
+    JSON.stringify({
+      "[opencode]": {
+        disabled_hooks: ["background-notification", "todo-description-override"],
+        background_task: { taskTtlMs: 3_000_000 },
+      },
+    }),
+  );
   const cases: ConfigCase[] = [
     { directory: nested.inner, env: { HOME: nested.home } },
     { directory: nested.inner, env: { HOME: nested.home, OMO_PROFILE: "work" } },
@@ -208,6 +222,23 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
     { directory: nested.inner, env: { HOME: nested.outer } },
     { directory: broken.deep, env: { HOME: broken.home } },
     { directory: mixed.project, env: { HOME: mixed.home, OMO_PROFILE: "work" } },
+    { directory: nested.inner, env: { HOME: nested.home, OMO_CODING_AGENT_DIR: agentDir } },
+    {
+      directory: nested.inner,
+      env: {
+        HOME: nested.home,
+        SENPI_CODING_AGENT_DIR: agentDir,
+        PI_CONTEXT_FILES_AGENT_DIR_ONLY: "yes",
+      },
+    },
+    {
+      directory: nested.inner,
+      env: {
+        HOME: nested.home,
+        OMO_CODING_AGENT_DIR: agentDir,
+        OMO_CONTEXT_FILES_AGENT_DIR_ONLY: "off",
+      },
+    },
   ];
   const { taskTtlMs: omoDefault, reads: theirs } = await readWithOmo(root, cases);
   const ours = cases.map(({ directory, env }) => readOmoConfig(directory, env));
@@ -216,6 +247,11 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
     theirs.map((config) => config.disabledHooks),
   );
   expect(theirs.map((config) => config.taskTtlMs)).toContain(7_200_000);
+  expect(ours.slice(-3).map(({ taskTtlMs }) => taskTtlMs)).toEqual([
+    3_000_000,
+    3_000_000,
+    omoTaskTtlMs,
+  ]);
   // omsago may let a launch wait longer than OmO lets its task wait, never shorter.
   const waits = ours.map((config, index) => ({
     ours: config.taskTtlMs,
@@ -234,6 +270,27 @@ test("omsago knows every header of the installed OmO's notices and waits as long
   // Each notice names the task that ended by its id, which releases the child running it.
   expect(notices.filter((notice) => finishedTasks(notice).length === 0)).toEqual([]);
   expect(minIdleMs).toBe(defaultIdleHoldBounds.minTaskMs);
+}, 60_000);
+
+test("OmO's cached tool inventory is filtered for each request", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-tools-"));
+  const { toolPrompt } = await readWithOmo(realpathSync(fixture.path), []);
+  expect(toolPrompt).toContain("- patch: Apply a patch.");
+  expect(toolPrompt).toContain("- edit: Edit a file.");
+  const patch = restrictOmoToolPrompt(toolPrompt, new Set(["patch", "grep"]));
+  expect(patch).toContain("- patch: Apply a patch.");
+  expect(patch).toContain("- grep: Search content.");
+  expect(patch).not.toContain("- edit: Edit a file.");
+  expect(patch).toContain("Use `patch` for ALL file edits and creations");
+  const edit = restrictOmoToolPrompt(toolPrompt, new Set(["edit", "write"]));
+  expect(edit).toContain("- edit: Edit a file.");
+  expect(edit).toContain("- write: Write a file.");
+  expect(edit).not.toContain("- patch: Apply a patch.");
+  expect(edit).not.toContain("Specialized search available this turn:");
+  const denied = restrictOmoToolPrompt(toolPrompt, new Set());
+  expect(denied).not.toContain("## Available Tools");
+  expect(denied).not.toContain("for ALL file edits and creations");
+  expect(denied).toContain("Fixture agent role.");
 }, 60_000);
 
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {

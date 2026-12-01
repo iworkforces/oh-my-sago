@@ -1062,6 +1062,117 @@ test("reconnect prefetch stays bounded behind a slow first read; apply is ordere
   });
 });
 
+test.each([
+  ["failed", true],
+  ["interrupted", true],
+  ["failed", false],
+] as const)(
+  "reconnect delivers a missed %s execution once with terminal history present: %s",
+  async (outcome, hasRecord) => {
+    const source = new EventSource();
+    const session = eventSession("mine");
+    source.sessions.push(session, eventSession("marker"));
+    const error = { type: "api", message: "provider failed" };
+    const terminal: OpenCodeEvent =
+      outcome === "failed"
+        ? {
+            ...finish("mine"),
+            type: SessionEventType.ExecutionFailed,
+            data: { sessionID: "mine", error },
+          }
+        : {
+            ...finish("mine"),
+            type: SessionEventType.ExecutionInterrupted,
+            data: { sessionID: "mine", reason: "user" },
+          };
+    await source.run(async () => {
+      source.sessions[0] = {
+        ...session,
+        outcome,
+        time: { created: 0, updated: terminal.created, idle: terminal.created },
+      };
+      source.read = async (id) =>
+        id === "mine" && hasRecord
+          ? [
+              {
+                id: "terminal",
+                type: "idle",
+                outcome,
+                time: { created: terminal.created },
+                ...(outcome === "failed" ? { error } : {}),
+              },
+            ]
+          : [];
+      source.end();
+      await source.log.until(idleOf("mine"), "recovered idle");
+      await source.send({
+        ...finish("mine"),
+        id: "start",
+        created: terminal.created - 1,
+        type: SessionEventType.ExecutionStarted,
+      });
+      await source.send(terminal);
+      await source.send(terminal);
+      await source.send(renamed("marker"));
+      await source.log.until(updatedOf("marker"), "a live event after the duplicate");
+      const events = source.log.since(0);
+      const errors = events.filter((event) => event.type === LegacyEventType.SessionError);
+      expect(errors.map(({ properties }) => properties.error?.name)).toEqual([
+        outcome === "failed" ? "APIError" : "MessageAbortedError",
+      ]);
+      expect(
+        events.findIndex(({ type }) => type === LegacyEventType.SessionError) <
+          events.findIndex(idleOf("mine")),
+      ).toBe(hasRecord);
+      expect(
+        events.some(
+          (event) =>
+            event.type === LegacyEventType.SessionStatus && event.properties.status.type === "busy",
+        ),
+      ).toBe(false);
+      expect(events.filter(idleOf("mine"))).toHaveLength(1);
+    });
+  },
+);
+
+test("a stalled live snapshot times out and catches up without blocking another session indefinitely", async () => {
+  const source = new EventSource();
+  const stalled = eventSession("stalled");
+  source.sessions.push(stalled, eventSession("other"));
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<SessionMessageInfo[]>();
+  let first = true;
+  source.read = async (id) => {
+    if (id === "stalled" && first) {
+      first = false;
+      entered.resolve();
+      return await release.promise;
+    }
+    return [];
+  };
+  using errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await source.run(
+      async () => {
+        source.sessions[0] = { ...stalled, title: "catch up this session" };
+        await source.send(renamed("stalled"));
+        await entered.promise;
+        await source.send(renamed("other"));
+        await source.log.until(
+          updatedOf("other"),
+          "unrelated delivery after the snapshot deadline",
+        );
+        await source.log.until(updatedOf("stalled"), "targeted catch-up");
+        expect(source.lists).toHaveLength(1);
+      },
+      { snapshotMs: 50 },
+    );
+    expect(firstArguments(errors)).toContain("Client bridge skipped events it could not snapshot");
+  } finally {
+    release.resolve([]);
+  }
+});
+
 test("native permission waits notify only their owned location, once, without history or reconnect replay", async () => {
   const source = new EventSource();
   source.sessions.push(eventSession("mine"), eventSession("other", "/foreign"));

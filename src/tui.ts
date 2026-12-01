@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui";
+import type { ClientError } from "@opencode/client";
 import { RpcErrorKind, SessionEventType, ToastVariant } from "./enums.js";
 import { pluginID } from "./plugin-id.js";
 import { subagentSidebar, subagentSidebarSlot } from "./subagent-sidebar.js";
@@ -8,6 +9,9 @@ import { type Toast, sessionToast, toastEvent, toastRpc } from "./toast.js";
 // A reload imports this module again, so the registry belongs to the process.
 const shownKey = Symbol.for("omsago.tui.shown-notices.v1");
 const noticeDurationMs = 5_000;
+const noticeRetryMs = 1_000;
+const clientErrorName = "ClientError" satisfies ClientError["name"];
+const transportErrorReason = "Transport" satisfies ClientError["reason"];
 
 function shownNotices(renderer: object): Set<string> {
   const shared: typeof globalThis & { [shownKey]?: WeakMap<object, Set<string>> } = globalThis;
@@ -21,11 +25,14 @@ function shownNotices(renderer: object): Set<string> {
 }
 
 // An older server has no notices method, so it keeps no notices.
-const isMethodNotFound = (error: unknown): boolean =>
-  typeof error === "object" &&
-  error !== null &&
-  "type" in error &&
-  error.type === RpcErrorKind.MethodNotFound;
+const rpcErrorType = (error: unknown): unknown =>
+  typeof error === "object" && error !== null && "type" in error ? error.type : undefined;
+
+const isTransportError = (error: unknown): boolean =>
+  error instanceof Error &&
+  error.name === clientErrorName &&
+  "reason" in error &&
+  error.reason === transportErrorReason;
 
 const plugin: Plugin.Definition = Plugin.define({
   id: pluginID,
@@ -120,8 +127,10 @@ const plugin: Plugin.Definition = Plugin.define({
     // The server keeps the notices raised before this TUI subscribed. Fetching only once subscribed
     // means a notice raised in between arrives live, and its fetched copy is dropped.
     const fetching = new AbortController();
+    let retry: ReturnType<typeof setTimeout> | undefined;
     stack.defer(() => {
       fetching.abort();
+      clearTimeout(retry);
     });
     const fetchNotices = async (): Promise<void> => {
       try {
@@ -130,7 +139,14 @@ const plugin: Plugin.Definition = Plugin.define({
         for (const notice of notices) deliver(notice);
       } catch (error) {
         // Unmounting drops the answer.
-        if (fetching.signal.aborted || isMethodNotFound(error)) return;
+        const type = rpcErrorType(error);
+        if (fetching.signal.aborted || type === RpcErrorKind.MethodNotFound) return;
+        if (type === RpcErrorKind.Unavailable || isTransportError(error)) {
+          retry = setTimeout(() => {
+            void fetchNotices();
+          }, noticeRetryMs);
+          return;
+        }
         console.warn("omsago: Could not fetch the compatibility notices", { error });
       }
     };
