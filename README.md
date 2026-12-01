@@ -23,6 +23,8 @@ Add the npm package to `plugins` in your [OpenCode](https://github.com/anomalyco
 the `omsago@1.1.121` postinstall script, you can leave it blocked: it only created an empty
 `~/.omsago/omsago.json` file that the plugin does not read.
 
+If you installed omsago globally with npm, run `omsago --version` to check that installed version.
+
 Use a specific version such as
 `omsago@1.1.16` to pin it. Do not load `oh-my-openagent` or `oh-my-opencode`
 alongside `omsago`; it starts OmO itself. [OpenCode](https://github.com/anomalyco/opencode) watches for config changes.
