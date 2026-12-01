@@ -9,8 +9,10 @@ import {
   GoalStatus,
   LegacyEventType,
   PartKind,
+  RecordType,
   RpcErrorKind,
   SessionEventType,
+  SessionOutcome,
   SessionStatusKind,
   ToolStateStatus,
   goalStatuses,
@@ -39,6 +41,7 @@ import {
   type Queued,
 } from "./event-queue.js";
 import { legacyError, legacyMessageEntries, streamedParts, type StreamedPart } from "./messages.js";
+import { idleError } from "./message-entries.js";
 import { QueuedStarts } from "./queued-starts.js";
 import {
   type BackgroundWaits,
@@ -188,8 +191,8 @@ export function clientEvents(
   ): string => (callID === undefined ? `${type} ${messageID}` : `${type} ${messageID} ${callID}`);
   /** The latest `time.idle` per session that OmO has been told about, so a resync can spot missed turns. */
   const settled = new Map<string, number | undefined>();
-  /** Idle times a resync announced; the stream's own settle event for that turn is then a duplicate. */
-  const resynced = new Map<string, number>();
+  /** Settlements replayed by a resync. A late event can still carry an error missing from history. */
+  const resynced = new Map<string, { readonly idle: number; readonly error: boolean }>();
   /**
    * OpenCode starts one plugin instance, and so one OmO runtime, per location, but publishes every
    * location's session events on one bus. A bridge announces only its own location's sessions, or
@@ -548,16 +551,25 @@ export function clientEvents(
             const snapshot = snapshots.get(sessionID);
             if (snapshot === undefined) continue;
             const { session, records } = snapshot;
+            const announced = resynced.get(sessionID);
+            if (
+              event.type === SessionEventType.ExecutionStarted &&
+              announced !== undefined &&
+              event.created < announced.idle
+            )
+              continue;
             if (event.type === SessionEventType.ExecutionStarted || settles.has(event.type))
               holds.running(sessionID, event.type === SessionEventType.ExecutionStarted);
             const settle = async (error?: LegacyEvent): Promise<void> => {
               retries.clear(sessionID);
               const early = holds.takeAnnounced(sessionID);
-              const announced = resynced.get(sessionID);
-              resynced.delete(sessionID);
-              if (error !== undefined) await now(sessionID, error);
+              const recovered = announced?.idle === event.created ? announced : undefined;
+              if (error !== undefined && recovered?.error !== true) {
+                if (recovered !== undefined) resynced.set(sessionID, { ...recovered, error: true });
+                await now(sessionID, error);
+              }
               if (early) settled.set(sessionID, session.time.idle);
-              if (early || (announced !== undefined && announced === session.time.idle)) return;
+              if (early || recovered !== undefined) return;
               await now(sessionID, status(sessionID, SessionStatusKind.Idle));
               pending.push({
                 sessionID,
@@ -755,7 +767,22 @@ export function clientEvents(
         holds.observed(session.id, busy, idle);
         if (!finished) return;
         settled.set(session.id, idle);
-        resynced.set(session.id, idle);
+        const terminal = records.findLast(
+          (record) => record.type === RecordType.Idle && record.time.created === idle,
+        );
+        const error =
+          terminal?.type === RecordType.Idle &&
+          (terminal.outcome === SessionOutcome.Failed ||
+            terminal.outcome === SessionOutcome.Interrupted)
+            ? idleError(terminal)
+            : undefined;
+        resynced.set(session.id, { idle, error: error !== undefined });
+        if (error !== undefined) {
+          await emit(session.id, {
+            type: LegacyEventType.SessionError,
+            properties: { sessionID: session.id, error },
+          });
+        }
         if (holds.takeAnnounced(session.id)) return;
         await emit(session.id, status(session.id, SessionStatusKind.Idle));
         await emit(session.id, {

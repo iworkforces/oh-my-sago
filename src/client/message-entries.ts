@@ -149,7 +149,7 @@ function emptyTokens(): AssistantMessage["tokens"] {
   return { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
 }
 
-function idleError(
+export function idleError(
   record: NativeRecord<typeof RecordType.Idle>,
 ): NonNullable<AssistantMessage["error"]> {
   return record.error === undefined

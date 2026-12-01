@@ -1062,6 +1062,79 @@ test("reconnect prefetch stays bounded behind a slow first read; apply is ordere
   });
 });
 
+test.each([
+  ["failed", true],
+  ["interrupted", true],
+  ["failed", false],
+] as const)(
+  "reconnect delivers a missed %s execution once with terminal history present: %s",
+  async (outcome, hasRecord) => {
+    const source = new EventSource();
+    const session = eventSession("mine");
+    source.sessions.push(session, eventSession("marker"));
+    const error = { type: "api", message: "provider failed" };
+    const terminal: OpenCodeEvent =
+      outcome === "failed"
+        ? {
+            ...finish("mine"),
+            type: SessionEventType.ExecutionFailed,
+            data: { sessionID: "mine", error },
+          }
+        : {
+            ...finish("mine"),
+            type: SessionEventType.ExecutionInterrupted,
+            data: { sessionID: "mine", reason: "user" },
+          };
+    await source.run(async () => {
+      source.sessions[0] = {
+        ...session,
+        outcome,
+        time: { created: 0, updated: terminal.created, idle: terminal.created },
+      };
+      source.read = async (id) =>
+        id === "mine" && hasRecord
+          ? [
+              {
+                id: "terminal",
+                type: "idle",
+                outcome,
+                time: { created: terminal.created },
+                ...(outcome === "failed" ? { error } : {}),
+              },
+            ]
+          : [];
+      source.end();
+      await source.log.until(idleOf("mine"), "recovered idle");
+      await source.send({
+        ...finish("mine"),
+        id: "start",
+        created: terminal.created - 1,
+        type: SessionEventType.ExecutionStarted,
+      });
+      await source.send(terminal);
+      await source.send(terminal);
+      await source.send(renamed("marker"));
+      await source.log.until(updatedOf("marker"), "a live event after the duplicate");
+      const events = source.log.since(0);
+      const errors = events.filter((event) => event.type === LegacyEventType.SessionError);
+      expect(errors.map(({ properties }) => properties.error?.name)).toEqual([
+        outcome === "failed" ? "APIError" : "MessageAbortedError",
+      ]);
+      expect(
+        events.findIndex(({ type }) => type === LegacyEventType.SessionError) <
+          events.findIndex(idleOf("mine")),
+      ).toBe(hasRecord);
+      expect(
+        events.some(
+          (event) =>
+            event.type === LegacyEventType.SessionStatus && event.properties.status.type === "busy",
+        ),
+      ).toBe(false);
+      expect(events.filter(idleOf("mine"))).toHaveLength(1);
+    });
+  },
+);
+
 test("a stalled live snapshot times out and catches up without blocking another session indefinitely", async () => {
   const source = new EventSource();
   const stalled = eventSession("stalled");
