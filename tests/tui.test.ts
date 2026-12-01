@@ -765,6 +765,24 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       expect(vi.getTimerCount()).toBe(0);
     });
 
+    test("times out a stalled list fallback and ignores its late response", async () => {
+      using host = await mountSidebar(100);
+      host.watch.next().reject({ type: "rpc.method_not_found" });
+      await Promise.resolve();
+      const stalled = host.list.next();
+      vi.advanceTimersByTime(100);
+      expect(stalled.signal.aborted).toBe(true);
+      vi.advanceTimersByTime(999);
+      expect(host.list.pending).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      const retry = host.list.next();
+      retry.resolve([row("Recovered child")]);
+      stalled.resolve([row("Stale child")]);
+      const frame = await host.frame();
+      expect(frame).toContain("Recovered child");
+      expect(frame).not.toContain("Stale child");
+    });
+
     test("shows the pending attempt and its local time, redrawing when only they change", async () => {
       using host = await mountSidebar();
       host.watch.next().resolve({

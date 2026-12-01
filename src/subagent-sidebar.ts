@@ -208,12 +208,19 @@ export function subagentSidebar(
           clearTimeout(timer);
         });
         setRows([]);
+        const schedule = (): void => {
+          if (signal.aborted) return;
+          timer = setTimeout(() => {
+            void refresh();
+          }, refreshMs);
+        };
         // A reply that will not come is not a failure: ask again.
         const abandon = (attempt: AbortController | undefined): void => {
           if (attempt === undefined || attempt !== request || attempt.signal.aborted) return;
           attempt.abort();
           cursor = undefined;
-          void refresh();
+          if (listOnly) schedule();
+          else void refresh();
         };
         const refresh = async (): Promise<void> => {
           while (!signal.aborted) {
@@ -222,13 +229,6 @@ export function subagentSidebar(
             const stop = AbortSignal.any([signal, attempt.signal]);
             try {
               const subagents = context.client.rpc(subagentsRpc);
-              if (listOnly) {
-                const next = await subagents.list({ sessionID }, { signal: stop });
-                if (stop.aborted) return;
-                setRows(next);
-                warned = false;
-                break;
-              }
               const deadline = setTimeout(() => {
                 abandon(attempt);
               }, deadlineMs);
@@ -239,6 +239,13 @@ export function subagentSidebar(
                 },
                 { once: true },
               );
+              if (listOnly) {
+                const next = await subagents.list({ sessionID }, { signal: stop });
+                if (stop.aborted) return;
+                setRows(next);
+                warned = false;
+                break;
+              }
               const next = await subagents.watch(
                 cursor === undefined ? { sessionID } : { sessionID, cursor },
                 { signal: stop },
@@ -270,10 +277,7 @@ export function subagentSidebar(
               if (request === attempt) request = undefined;
             }
           }
-          if (signal.aborted) return;
-          timer = setTimeout(() => {
-            void refresh();
-          }, refreshMs);
+          schedule();
         };
         void refresh();
       },
