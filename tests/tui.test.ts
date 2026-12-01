@@ -357,6 +357,27 @@ test("TUI treats a server without the notices method as having none and keeps it
   expect(warn).not.toHaveBeenCalled();
 });
 
+test("the TUI retries retained notices after a transient failure and cancels the retry on disposal", async () => {
+  using timers = new DisposableStack();
+  noticeTimers(timers);
+  await using recovered = await load();
+  recovered.notices.next().reject({ type: "rpc.unavailable" });
+  await settle();
+  vi.advanceTimersByTime(1_000);
+  recovered.notices.next().resolve({ notices: [duplicate] });
+  await settle();
+  expect(recovered.toasts).toEqual([shown(duplicate)]);
+
+  await using disposed = await load();
+  disposed.notices
+    .next()
+    .reject(Object.assign(new Error("offline"), { name: "ClientError", reason: "Transport" }));
+  await settle();
+  await disposed[Symbol.asyncDispose]();
+  vi.advanceTimersByTime(1_000);
+  expect(disposed.notices.pending).toHaveLength(0);
+});
+
 test.each([
   ["a payload that is not a toast", { message: 42, variant: "loud" }, 0],
   ["an event without a payload", null, 0],
