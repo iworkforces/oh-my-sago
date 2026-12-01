@@ -19,6 +19,9 @@
     "type": "git",
     "url": "git+https://github.com/iworkforces/oh-my-sago.git"
   },
+  "bin": {
+    "omsago": "./dist/cli.js"
+  },
   "files": [
     "dist",
     "skills",

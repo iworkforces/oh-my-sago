@@ -65,6 +65,13 @@ cd "$scratch/consumer"
 printf '{"private":true}\n' > package.json
 npm_flags=(--strict-peer-deps --ignore-scripts --no-audit --no-fund --save-exact)
 npm install "${npm_flags[@]}" "$scratch/omsago.tgz" "effect@$effect"
+expected_version=$(node -p 'require("./node_modules/omsago/package.json").version')
+actual_version=$(cd "$scratch/workspace" && "$scratch/consumer/node_modules/.bin/omsago" --version)
+[[ "$actual_version" == "$expected_version" ]] || {
+  printf 'omsago --version: expected %s, got %s\n' "$expected_version" "$actual_version" >&2
+  exit 1
+}
+printf 'Packed omsago --version: %s\n' "$actual_version"
 # A server consumer supplies no renderer peers. OmO can still install its own renderer.
 EFFECT_VERSION="$effect" bun -e '
   import assert from "node:assert/strict";
