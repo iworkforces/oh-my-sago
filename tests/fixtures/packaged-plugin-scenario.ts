@@ -9,6 +9,7 @@ import type { qualifiedVersions } from "../../src/qualification.js";
 import { subagentsRpc } from "../../src/subagents.js";
 import { toastRpc } from "../../src/toast.js";
 import { cliHost } from "./cli-host.js";
+import { testModel } from "./scripted-provider.js";
 
 const mediaSkillIds: ReadonlySet<string> = new Set(["generate-image", "generate-video"]);
 const skillsSchema = z.object({
@@ -119,7 +120,9 @@ await Bun.write(
     },
   }),
 );
-await using host = await cliHost(workspace, [plugin]);
+const provider = fileURLToPath(new URL("./packed-sidebar-plugin/", import.meta.url));
+const plugins = [plugin, provider];
+await using host = await cliHost(workspace, plugins);
 const client = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });
 const snapshot = await client
   .rpc(subagentsRpc)
@@ -192,7 +195,7 @@ await client
   .rpc(subagentsRpc)
   .watch({ sessionID: "ses_packaged_barrier" }, { signal: AbortSignal.timeout(10_000) });
 await host.request("/api/location/reload", {});
-await host.waitForPlugins([plugin]);
+await host.waitForPlugins(plugins);
 if (notices !== undefined) assert.deepEqual(await startupNotices(), notices);
 const ended = await held;
 if ("value" in ended) assert.deepEqual(ended.value, snapshot);
@@ -218,25 +221,45 @@ assert.deepEqual(
   "Reload should retain the non-overridden skill",
 );
 
+const session = { location: { directory: workspace }, model: testModel };
+const parent = await client.session.create({ ...session, title: "Packed parent" });
+const childTitle = "Packed active child";
+const child = await client.session.create({ ...session, title: childTitle, parentID: parent.id });
+const ready = { signal: AbortSignal.timeout(10_000) };
+await client.session.prompt({ sessionID: child.id, text: "Stay active for the sidebar" }, ready);
+const subagents = client.rpc(subagentsRpc);
+let active = await subagents.watch({ sessionID: parent.id }, ready);
+while (!active.rows.some(({ id }) => id === child.id)) {
+  active = await subagents.watch({ sessionID: parent.id, cursor: active.cursor }, ready);
+}
+
 const setup = Promise.withResolvers<string>();
 const shown = Promise.withResolvers<void>();
+const sidebar = Promise.withResolvers<void>();
+const routed = Promise.withResolvers<void>();
 const pendingNotices = new Set([unqualified]);
+const pendingSidebar = new Set(["Subagents", childTitle]);
 const decoder = new TextDecoder();
 let pending = "";
 let output = "";
+const diagnostics: string[] = [];
 await using terminal = new Bun.Terminal({
-  cols: 120,
+  cols: 160,
   rows: 34,
   data(_terminal, bytes) {
     const text = decoder.decode(bytes, { stream: true });
     output = (output + text).slice(-8192);
     const plain = Bun.stripANSI(output);
+    if (plain.includes("Packed parent")) routed.resolve();
+    for (const label of pendingSidebar) if (plain.includes(label)) pendingSidebar.delete(label);
+    if (pendingSidebar.size === 0) sidebar.resolve();
     for (const message of pendingNotices)
       if (plain.includes(message)) pendingNotices.delete(message);
     if (pendingNotices.size === 0) shown.resolve();
     const lines = (pending + text).split("\n");
     pending = lines.pop() ?? "";
     for (const line of lines) {
+      if (line.includes("level=ERROR")) diagnostics.push(line);
       if (
         line.includes('message="plugin operation completed"') &&
         line.includes(" stage=setup ") &&
@@ -249,7 +272,16 @@ await using terminal = new Bun.Terminal({
   },
 });
 const tui = Bun.spawn(
-  [host.executable, "--server", host.url, "--print-logs", "--log-level", "debug"],
+  [
+    host.executable,
+    "--server",
+    host.url,
+    "--session",
+    parent.id,
+    "--print-logs",
+    "--log-level",
+    "debug",
+  ],
   {
     cwd: workspace,
     env: {
@@ -258,6 +290,10 @@ const tui = Bun.spawn(
       OPENCODE_DISABLE_AUTOUPDATE: "1",
       OPENCODE_DISABLE_FILEWATCHER: "1",
       OPENCODE_DISABLE_MODELS_FETCH: "1",
+      OPENCODE_CLI_CONFIG_CONTENT: JSON.stringify({
+        animations: false,
+        session: { sidebar: "hide" },
+      }),
       TERM: "xterm-256color",
     },
     terminal,
@@ -267,13 +303,17 @@ const tui = Bun.spawn(
 try {
   const mounted = async () => {
     const result = await setup.promise;
+    await routed.promise;
+    // The CLI's default leader is Ctrl+X. Open the sidebar after the parent tab mounts.
+    terminal.write("\x18b");
     if (notices !== undefined) await shown.promise;
+    await sidebar.promise;
     return result;
   };
   const result = await Promise.race([mounted(), tui.exited]);
   assert.ok(
     typeof result === "string",
-    `The TUI exited (${result}) before it finished setup and displayed every startup notice (missing: ${[...pendingNotices].join(", ")}):\n${Bun.stripANSI(output)}`,
+    `The TUI exited (${result}) with missing sidebar text (${[...pendingSidebar].join(", ")}) and notices (${[...pendingNotices].join(", ")}):\n${diagnostics.join("\n")}\n${Bun.stripANSI(output).slice(-2500)}`,
   );
   console.log(JSON.stringify({ serverWatch: snapshot, tuiSetup: result }));
 } finally {
