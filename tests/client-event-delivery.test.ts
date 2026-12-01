@@ -1062,6 +1062,44 @@ test("reconnect prefetch stays bounded behind a slow first read; apply is ordere
   });
 });
 
+test("a stalled live snapshot times out and catches up without blocking another session indefinitely", async () => {
+  const source = new EventSource();
+  const stalled = eventSession("stalled");
+  source.sessions.push(stalled, eventSession("other"));
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<SessionMessageInfo[]>();
+  let first = true;
+  source.read = async (id) => {
+    if (id === "stalled" && first) {
+      first = false;
+      entered.resolve();
+      return await release.promise;
+    }
+    return [];
+  };
+  using errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await source.run(
+      async () => {
+        source.sessions[0] = { ...stalled, title: "catch up this session" };
+        await source.send(renamed("stalled"));
+        await entered.promise;
+        await source.send(renamed("other"));
+        await source.log.until(
+          updatedOf("other"),
+          "unrelated delivery after the snapshot deadline",
+        );
+        await source.log.until(updatedOf("stalled"), "targeted catch-up");
+        expect(source.lists).toHaveLength(1);
+      },
+      { snapshotMs: 50 },
+    );
+    expect(firstArguments(errors)).toContain("Client bridge skipped events it could not snapshot");
+  } finally {
+    release.resolve([]);
+  }
+});
+
 test("native permission waits notify only their owned location, once, without history or reconnect replay", async () => {
   const source = new EventSource();
   source.sessions.push(eventSession("mine"), eventSession("other", "/foreign"));
