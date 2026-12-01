@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
 import { mkdir, symlink } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/client";
 import { z } from "zod";
 import { OmoAgentName, PartKind, ToolStateStatus } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
+import { omoSkillsRoot } from "./omo-install.js";
 import { testModel } from "./scripted-provider.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
@@ -170,14 +171,7 @@ for (const name of [
 }
 // OmO's built-in skills load from its package, OmO's `browser` despite OpenCode's own skill of that
 // ID, and an OpenCode skill is checked by its ID.
-const omoSkills = join(
-  dirname(
-    realpathSync(
-      Bun.resolveSync("oh-my-openagent", fileURLToPath(new URL("../../src/", import.meta.url))),
-    ),
-  ),
-  "skills",
-);
+const omoSkills = omoSkillsRoot();
 const fromOmo = (part: ReturnType<typeof toolCall>, name: string) => {
   assert.equal(realpathSync(baseDirectory(part)), realpathSync(join(omoSkills, name)));
 };

@@ -1,12 +1,16 @@
 import { plugin } from "bun";
+import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { omoRuntime } from "./omo-install.js";
+
+const runtime = omoRuntime();
 
 // OmO's bundle keeps its config reader, its default task wait, its notice text and how long it
 // ignores a new task's idle to itself, so the test exposes them as Bun loads the bundle.
 plugin({
   name: "omo-config-reader",
   setup(build) {
-    build.onLoad({ filter: /oh-my-openagent[\\/]dist[\\/]index\.js$/ }, async ({ path }) => ({
+    build.onLoad({ filter: new RegExp(`^${RegExp.escape(runtime)}$`) }, async ({ path }) => ({
       contents: `${await Bun.file(path).text()}\nexport { validatePluginConfig as omsagoReadConfig, TASK_TTL_MS as omsagoTaskTtlMs, buildBackgroundTaskNotificationText as omsagoNoticeText, MIN_IDLE_TIME_MS as omsagoMinIdleMs };`,
       loader: "js",
     }));
@@ -16,7 +20,7 @@ plugin({
 const cases = z
   .array(z.object({ directory: z.string(), env: z.record(z.string(), z.string()) }))
   .parse(JSON.parse(await Bun.stdin.text()));
-const omo: unknown = await import("oh-my-openagent");
+const omo: unknown = await import(pathToFileURL(runtime).href);
 const read: unknown = Reflect.get(Object(omo), "omsagoReadConfig");
 if (typeof read !== "function") throw new Error("OmO's bundle has no validatePluginConfig");
 const taskTtlMs: unknown = Reflect.get(Object(omo), "omsagoTaskTtlMs");
