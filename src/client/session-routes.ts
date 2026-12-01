@@ -20,7 +20,7 @@ import {
   listSessions,
 } from "./sessions.js";
 import { permissionRules, type ClientSessionState, type HandedAdmission } from "./state.js";
-import { promptRoutes } from "./prompts.js";
+import { promptRoutes, SessionPermissionWrites } from "./prompts.js";
 import { sessionTodos } from "./todos.js";
 import { attributedSession } from "./toast-session.js";
 
@@ -39,10 +39,16 @@ export function sessionRoutes(
   context: Plugin.Context,
   { state, retries, waits, holds, pendingHandOffs }: SessionRouteState,
 ) {
-  const prompt = promptRoutes(context, state, holds, (sessionID) =>
-    Array.from(pendingHandOffs()).flatMap(
-      ({ admissions }) => admissions?.filter((entry) => entry.sessionID === sessionID) ?? [],
-    ),
+  const permissionWrites = new SessionPermissionWrites();
+  const prompt = promptRoutes(
+    context,
+    state,
+    holds,
+    (sessionID) =>
+      Array.from(pendingHandOffs()).flatMap(
+        ({ admissions }) => admissions?.filter((entry) => entry.sessionID === sessionID) ?? [],
+      ),
+    permissionWrites,
   );
   /**
    * OmO notifies a background task's parent once it completes or cancels the task by aborting the
@@ -144,16 +150,19 @@ export function sessionRoutes(
           );
         case LegacyMethod.Patch: {
           const input = await body(request, updateBody);
-          await context.session.update(
-            {
-              sessionID,
-              title: input.title,
-              permissions:
-                input.permission === undefined ? undefined : permissionRules(input.permission),
-              archived: input.time?.archived === undefined ? undefined : input.time.archived > 0,
-            },
-            options,
-          );
+          const update = () =>
+            context.session.update(
+              {
+                sessionID,
+                title: input.title,
+                permissions:
+                  input.permission === undefined ? undefined : permissionRules(input.permission),
+                archived: input.time?.archived === undefined ? undefined : input.time.archived > 0,
+              },
+              options,
+            );
+          if (input.permission === undefined) await update();
+          else await permissionWrites.run(sessionID, options.signal, update);
           return Response.json(
             legacySession(await context.session.get({ sessionID }, options), context.app.version),
           );
