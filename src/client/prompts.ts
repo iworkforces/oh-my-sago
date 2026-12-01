@@ -1,15 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
 import { BridgeError, assertNever, unsupported } from "./errors.js";
 import { legacyReply } from "./messages.js";
-import {
-  ErrorName,
-  MessageRole,
-  PermissionEffect,
-  RecordType,
-  SessionEventType,
-  SessionOperation,
-  SessionOutcome,
-} from "../enums.js";
+import { PermissionEffect, RecordType, SessionEventType, SessionOperation } from "../enums.js";
 import { awaitsReply, noticeBlocks } from "./notices.js";
 import { promptParts, withoutPromptNotices } from "./prompt-parts.js";
 import { body, promptBody, summarizeBody } from "./requests.js";
@@ -305,21 +297,7 @@ export function promptRoutes(
     const records = await context.session.context({ sessionID }, options);
     const assistant = legacyReply(session, records, admission.id);
     if (assistant === undefined)
-      throw new BridgeError(
-        500,
-        `Prompt ${admission.id} produced no assistant message (${session.outcome ?? "unknown"})`,
-      );
-    if (
-      assistant.info.role === MessageRole.Assistant &&
-      assistant.info.error === undefined &&
-      session.outcome !== SessionOutcome.Succeeded
-    ) {
-      assistant.info.error = {
-        name:
-          session.outcome === SessionOutcome.Interrupted ? ErrorName.Aborted : ErrorName.Unknown,
-        data: { message: `Session ${session.outcome ?? "did not succeed"}` },
-      };
-    }
+      throw new BridgeError(500, `Prompt ${admission.id} produced no assistant message`);
     return Response.json(assistant);
   };
 }

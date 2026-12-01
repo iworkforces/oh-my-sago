@@ -39,6 +39,27 @@ const streamed = (records: SessionMessageInfo[]) =>
     ),
   );
 
+test("a later failed turn cannot replace a prompt's own reply or outcome", () => {
+  const records: SessionMessageInfo[] = [
+    { type: "user", id: "first", time: { created: 1 }, text: "first" },
+    { ...assistant([{ type: "text", text: "first reply" }], 3), id: "first-reply" },
+    { type: "idle", id: "first-idle", time: { created: 4 }, outcome: "succeeded" },
+    { type: "user", id: "second", time: { created: 5 }, text: "second" },
+    { type: "idle", id: "second-idle", time: { created: 6 }, outcome: "failed" },
+  ];
+  const snapshot = { ...session, outcome: "failed" as const };
+  expect(legacyReply(snapshot, records, "first")?.info).toMatchObject({
+    id: "first-reply",
+    parentID: "first",
+  });
+  expect(legacyReply(snapshot, records, "first")?.info.error).toBeUndefined();
+  expect(legacyReply(snapshot, records, "second")?.info).toMatchObject({
+    parentID: "second",
+    error: { name: "UnknownError" },
+  });
+  expect(legacyReply(snapshot, records, "absent")).toBeUndefined();
+});
+
 test("an aborted permission writer does not let the next writer take a stale snapshot", async () => {
   const writes = new SessionPermissionWrites();
   const firstRead = Promise.withResolvers<void>();
