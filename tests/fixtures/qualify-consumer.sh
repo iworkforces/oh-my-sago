@@ -70,6 +70,9 @@ EFFECT_VERSION="$effect" bun -e '
   import assert from "node:assert/strict";
   const plugin = import.meta.resolve("omsago/server");
   const manifest = await Bun.file("node_modules/omsago/package.json").json();
+  for (const hook of ["preinstall", "install", "postinstall"]) {
+    assert.equal(manifest.scripts?.[hook], undefined, `omsago must install without a ${hook} hook`);
+  }
   for (const peer of ["@opentui/core", "@opentui/solid", "solid-js"]) {
     assert.ok(manifest.peerDependencies[peer], peer);
     assert.equal(manifest.peerDependenciesMeta[peer].optional, true, peer);
