@@ -1,8 +1,14 @@
+import { driftedContract } from "../drift.js";
+
 // OmO builds these sections from tool definitions accumulated across the plugin's lifetime.
 // Limit its generated inventory to the tool names OpenCode actually offers this request.
 const modelCore = /<omo-model-core ref="[0-9a-f]{16}">\n[\s\S]*?<\/omo-model-core>/g;
+const inventoryHeading = "## Available Tools";
 const availableTools =
   /^## Available Tools\n\n(?:### (?:Search|Core Tools|Session|Commands)\n(?:- [^\n]+\n)+\n*)+/gm;
+// OmO puts its tools under the heading in groups, or `(none)` when it has none to list. Not global,
+// so testing a frame keeps no state between frames.
+const listedInventory = /^## Available Tools\n+### /m;
 const toolGroup = /^### (?:Search|Core Tools|Session|Commands)\n(?:^- [^\n]+\n?)+/gm;
 const toolLine = /^- ([^:\n]+): .+\n?/gm;
 const fileEdits =
@@ -17,9 +23,11 @@ export function restrictOmoToolPrompt(text: string, offered: ReadonlySet<string>
   const has = (name: string): boolean =>
     offered.has(name) || offered.has(aliases.get(name) ?? name);
   const quoted = (name: string): string => `\`${name}\``;
-  return text.replace(modelCore, (frame) =>
-    frame
+  return text.replace(modelCore, (frame) => {
+    let consumed = false;
+    const restricted = frame
       .replace(availableTools, (section) => {
+        consumed = true;
         const filtered = section.replace(toolGroup, (group) => {
           const kept = group.replace(toolLine, (line, name: string) => (has(name) ? line : ""));
           return kept.includes("\n- ") ? kept : "";
@@ -57,6 +65,9 @@ export function restrictOmoToolPrompt(text: string, offered: ReadonlySet<string>
               ? line
               : "",
       )
-      .replace(/^## File operations\n+(?=## |<\/omo-model-core>)/gm, ""),
-  );
+      .replace(/^## File operations\n+(?=## |<\/omo-model-core>)/gm, "");
+    if (!consumed && listedInventory.test(frame))
+      driftedContract("tool inventory", { anchor: inventoryHeading });
+    return restricted;
+  });
 }
