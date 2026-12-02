@@ -18,7 +18,28 @@ permissions:
   contents: read
 
 jobs:
-  joint-compat:
+  resolve:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      pairs: ${{ steps.resolve.outputs.pairs }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: List the pairs with a release above the qualified ones
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          pairs=$(bash scripts/joint-compat.sh candidates)
+          echo "pairs=$pairs" >> "$GITHUB_OUTPUT"
+
+  listed:
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -32,13 +53,135 @@ jobs:
         with:
           bun-version-file: package.json
 
-      - name: Check stable pair unless both are qualified
-        if: github.event_name == 'schedule'
-        run: bash scripts/joint-compat.sh latest
+      - name: Check every listed pair
+        env:
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-joint-listed.json
+        run: bash scripts/joint-compat.sh listed
+
+      - name: Summarize verdict
+        if: always()
+        env:
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-joint-listed.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f "$OMSAGO_COMPAT_VERDICT" ]]; then
+            {
+              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none")"' "$OMSAGO_COMPAT_VERDICT"
+              echo '```json'
+              jq . "$OMSAGO_COMPAT_VERDICT"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No verdict at $OMSAGO_COMPAT_VERDICT"
+          fi
+
+      - name: Upload verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verdict-joint-listed
+          path: ${{ runner.temp }}/verdict-joint-listed.json
+          if-no-files-found: warn
+
+  candidates:
+    needs: resolve
+    # An empty matrix is an error, so a week without upstream drift skips this job instead.
+    if: github.event_name == 'schedule' && needs.resolve.outputs.pairs != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve.outputs.pairs) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Check @opencode/cli ${{ matrix.host }} with OmO ${{ matrix.omo }}
+        env:
+          HOST: ${{ matrix.host }}
+          OMO: ${{ matrix.omo }}
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-joint-${{ matrix.host }}-${{ matrix.omo }}.json
+        run: bash scripts/joint-compat.sh exact "$HOST" "$OMO"
+
+      - name: Summarize verdict
+        if: always()
+        env:
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-joint-${{ matrix.host }}-${{ matrix.omo }}.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f "$OMSAGO_COMPAT_VERDICT" ]]; then
+            {
+              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none")"' "$OMSAGO_COMPAT_VERDICT"
+              echo '```json'
+              jq . "$OMSAGO_COMPAT_VERDICT"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No verdict at $OMSAGO_COMPAT_VERDICT"
+          fi
+
+      - name: Upload verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verdict-joint-${{ matrix.host }}-${{ matrix.omo }}
+          path: ${{ runner.temp }}/verdict-joint-${{ matrix.host }}-${{ matrix.omo }}.json
+          if-no-files-found: warn
+
+  requested:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
 
       - name: Check requested exact pair
-        if: github.event_name == 'workflow_dispatch'
         env:
           REQUESTED_HOST: ${{ inputs.host_version }}
           REQUESTED_OMO: ${{ inputs.omo_version }}
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-joint-${{ inputs.host_version }}-${{ inputs.omo_version }}.json
         run: bash scripts/joint-compat.sh exact "$REQUESTED_HOST" "$REQUESTED_OMO"
+
+      - name: Summarize verdict
+        if: always()
+        env:
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-joint-${{ inputs.host_version }}-${{ inputs.omo_version }}.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f "$OMSAGO_COMPAT_VERDICT" ]]; then
+            {
+              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none")"' "$OMSAGO_COMPAT_VERDICT"
+              echo '```json'
+              jq . "$OMSAGO_COMPAT_VERDICT"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No verdict at $OMSAGO_COMPAT_VERDICT"
+          fi
+
+      - name: Upload verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verdict-joint-${{ inputs.host_version }}-${{ inputs.omo_version }}
+          path: ${{ runner.temp }}/verdict-joint-${{ inputs.host_version }}-${{ inputs.omo_version }}.json
+          if-no-files-found: warn
