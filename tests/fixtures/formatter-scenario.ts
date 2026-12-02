@@ -46,12 +46,17 @@ async function run(hashlineEdit: boolean) {
       { command: [process.execPath, formatterScript, "$FILE", stamp], extensions: [".omsfmt"] },
     ]),
   );
-  await using host = await cliHost(directory, plugins, {
-    agent: { [agent]: { mode: "primary" } },
-    default_agent: agent,
-    formatter: formatters,
-    permission: { edit: "allow" },
-  });
+  await using host = await cliHost(
+    directory,
+    plugins,
+    {
+      agent: { [agent]: { mode: "primary" } },
+      default_agent: agent,
+      formatter: formatters,
+      permission: { edit: "allow" },
+    },
+    { notices: "formatter" },
+  );
   const client = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });
 
   async function edit(mode: "edit" | "noop") {

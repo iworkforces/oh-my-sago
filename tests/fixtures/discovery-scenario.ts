@@ -62,7 +62,7 @@ const contextSchema = z.object({
   ),
 });
 {
-  await using host = await cliHost(directory, sources);
+  await using host = await cliHost(directory, sources, {}, { notices: "discovery" });
   const commands = commandsSchema.parse(await host.request("/api/command")).data;
   assert.ok(commands.some((command) => command.name === "discovery-wait"));
   skillsSchema.parse(await host.request("/api/skill"));
@@ -196,7 +196,7 @@ process.env["OPENCODE_CONFIG_CONTENT"] = JSON.stringify({
   },
 });
 
-await using host = await cliHost(directory, sources);
+await using host = await cliHost(directory, sources, {}, { notices: "discovery" });
 const inventory = commandsSchema.parse(await host.request("/api/command")).data;
 assert.ok(inventory.every((command) => command.name !== "invalid-metadata"));
 assert.ok(inventory.every((command) => command.name !== "unreadable-command"));

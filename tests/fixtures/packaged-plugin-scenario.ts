@@ -130,7 +130,7 @@ await Bun.write(
 );
 const provider = fileURLToPath(new URL("./packed-sidebar-plugin/", import.meta.url));
 const plugins = [plugin, provider];
-await using host = await cliHost(workspace, plugins);
+await using host = await cliHost(workspace, plugins, {}, { notices: "packaged-plugin" });
 const client = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });
 const snapshot = await client
   .rpc(subagentsRpc)

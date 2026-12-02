@@ -10,7 +10,12 @@ const directory = z.string().min(1).parse(process.argv[2]);
 const plugin = fileURLToPath(new URL("./domain-mention-plugin/", import.meta.url));
 const paths = testFiles(directory);
 await Promise.all(paths.map((file) => Bun.write(file.path, file.contents)));
-await using host = await cliHost(directory, [plugin], { commands: commandTextConfig("native") });
+await using host = await cliHost(
+  directory,
+  [plugin],
+  { commands: commandTextConfig("native") },
+  { notices: "domain-mentions" },
+);
 const created = z.object({ data: z.object({ id: z.string() }) });
 const mention = z.object({ text: z.string(), start: z.number(), end: z.number() });
 const records = z.object({

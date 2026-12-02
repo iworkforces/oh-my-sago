@@ -84,21 +84,26 @@ const plugins = ["./skill-mcp-plugin/", "./omsago-plugin/"].map((path) =>
 // The same server is also a host MCP server, which reaches the model through Code Mode. Named
 // `session`, it shares the prefix of OmO's session tools; named `automation`, the namespace
 // of OpenCode's automation tools. The rules name a skill's MCP server and an OpenCode skill.
-await using host = await cliHost(directory, plugins, {
-  skills: [source],
-  mcp: {
-    servers: Object.fromEntries(
-      ["fixture", "session", "automation"].map((name) => [
-        name,
-        { type: "remote", url: mcp.url.href },
-      ]),
-    ),
+await using host = await cliHost(
+  directory,
+  plugins,
+  {
+    skills: [source],
+    mcp: {
+      servers: Object.fromEntries(
+        ["fixture", "session", "automation"].map((name) => [
+          name,
+          { type: "remote", url: mcp.url.href },
+        ]),
+      ),
+    },
+    permissions: [
+      { action: "skill_mcp", resource: "fixture-mcp-denied_*", effect: "deny" },
+      { action: "skill", resource: "report", effect: "deny" },
+    ],
   },
-  permissions: [
-    { action: "skill_mcp", resource: "fixture-mcp-denied_*", effect: "deny" },
-    { action: "skill", resource: "report", effect: "deny" },
-  ],
-});
+  { notices: "skill-mcp" },
+);
 const inventory = z
   .object({
     data: z.array(
