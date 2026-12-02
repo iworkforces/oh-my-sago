@@ -56,6 +56,26 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   A notice ID is shown once per TUI renderer, including across plugin reloads. Pace those notices
   so the host's single toast slot shows each one, and contain malformed data and handler errors.
   Keep the display timer, fetch, slot and subscriptions on the same disposable stack.
+- Fetch `status` after subscribing, and again after each successful `notices` fetch, each `toast`
+  with a `noticeID` and each `withdrawn`; abort the previous request so the latest wins. Never
+  poll it. `rpc.unavailable` and transport errors on either fetch share one retry timer, which
+  stops at the first answer. `rpc.method_not_found` (an older server) and a malformed answer set
+  none, and an older server keeps today's toasts and no indicator. A `withdrawn` forgets that
+  notice's shown ID so a re-raised notice toasts again.
+- [compatibility-status.ts](./compatibility-status.ts) reads `protocol` and `version` loosely
+  first and adds a TUI-only `mismatch` notice when either differs from `statusProtocol` or
+  `omsagoVersion()`. It parses the notices with `compatibilityStatus` only for the same protocol,
+  and keeps the mismatch alone when a server of another version sends notices this build cannot
+  read. The dialog lists the most severe notice first and keeps the server's order within a
+  severity. Never add `mismatch` to `noticeKinds`.
+- Append the indicator to `prompt.footer.status`: the prompt footer renders on the home route and
+  in a session, while `home.footer` and `session.composer.top` each cover one route. It shrinks
+  and truncates so the host's footer hints keep their width. Register the palette command from an
+  `app` claim's render, because a keymap layer needs the host's render owner, in `global` mode so
+  the palette's modal mode reaches it. The dialog is read-only: its list scrolls by keys and wheel,
+  with a scrollbar, within the rows the host leaves under a dialog, and a click closes it unless it
+  ends a text selection. Keep the status request, retry timer, claims and any open dialog on the
+  same stack.
 
 ## RPC and shared types
 

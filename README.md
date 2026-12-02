@@ -228,7 +228,10 @@ The `qualified` field of `package.json` lists the exact OpenCode and OmO version
 is checked against. On startup omsago warns once per process if the running OpenCode or
 the installed OmO is not listed, and an unlisted OpenCode keeps prompt images as the original bytes.
 Compatibility notices also appear once per TUI, including when the TUI opens after
-server setup. If omsago reports that OmO didn't start, remove the separate OmO entry
+server setup. While one is active, the prompt footer names it on the home screen and in a
+session; click it, or run "Show omsago compatibility notices" from the command palette, to
+list them all. The TUI also reports when it and the server load different omsago versions.
+If omsago reports that OmO didn't start, remove the separate OmO entry
 from your OpenCode plugins; omsago already loads it.
 Two separate compatibility checks vary one dependency at a time: the
 [host check](.github/workflows/host-compat.yml) runs each listed OpenCode CLI and the
