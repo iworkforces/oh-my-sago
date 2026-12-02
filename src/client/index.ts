@@ -7,8 +7,8 @@ import { createOpencodeClient as createSkillClient } from "@opencode-ai/sdk/v2";
 import { z } from "zod";
 import type { AgentTuning } from "../domains/agents.js";
 import type { LegacyObserver } from "../domains/tools.js";
-import { warnOnce } from "../drift.js";
-import { BackgroundWorkKind, ErrorName, LegacyTool } from "../enums.js";
+import { driftedContract, warnOnce } from "../drift.js";
+import { BackgroundWorkKind, ErrorName, LegacyTool, SessionOperation } from "../enums.js";
 import type { Subagent, SubagentWatchInput, SubagentWatchSnapshot } from "../subagents.js";
 import { type ToastEmitter, toast, toastEvent } from "../toast.js";
 import { currentProject, discoveryRoute } from "./discovery.js";
@@ -104,6 +104,9 @@ const launchedTask = z.object({
 });
 /** The metadata of a task OmO's tool call runs within the call, in a session of its own. */
 const syncTask = z.object({ sync: z.literal(true), sessionId: z.string() });
+/** What `background_output` reads of a task OmO has yet to start, which needs nothing. */
+const pendingTask = launchedTask.omit({ prompt: true });
+const taskKey = "backgroundTaskId" satisfies keyof z.infer<typeof backgroundTask>;
 /** OmO's `skill` tool runs a command by its name, with or without the slash. */
 const skillCall = z.object({ name: z.string() });
 /**
@@ -112,7 +115,26 @@ const skillCall = z.object({ name: z.string() });
  */
 const agentResult =
   /^Background agent task launched successfully\.\n\nTask ID: (bg_[0-9a-f]{8})\nSession ID: (\S+)\n/;
+const agentLaunch = "Background agent task launched successfully.";
 const pendingSession = "pending";
+
+const methods: readonly string[] = Object.values(LegacyMethod);
+const routeSegments: readonly string[] = [
+  legacySessionSegment,
+  ...Object.values(SessionOperation),
+  ...Object.values(LegacyPath).flatMap((route) => route.split("/").filter(Boolean)),
+];
+
+/**
+ * Names the legacy operation of a request from fixed names alone, such as
+ * `POST /session/{id}/prompt_async`: any other method or segment, such as an ID, reads as a
+ * placeholder, so the name carries nothing the request sent.
+ */
+function operationOf(method: string, path: readonly string[]): string {
+  const known = methods.find((name) => name === method) ?? "{method}";
+  const route = path.map((segment) => routeSegments.find((name) => name === segment) ?? "{id}");
+  return `${known} /${route.join("/")}`;
+}
 
 /**
  * Open bridges by directory. The host closes a plugin before its reload finishes setup, and OmO work
@@ -598,9 +620,10 @@ export function createClientBridge(
   const internalUrl = new URL("http://omsago.invalid");
   const loopback = leaseLoopback(directory, internalUrl);
   const route = async (request: Request): Promise<Response> => {
+    let path: readonly string[] = [];
     try {
       const url = new URL(request.url);
-      const path = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+      path = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
       if (path[0] === legacySessionSegment) return await sessions(request, path);
       if (request.method === LegacyMethod.Post && url.pathname === LegacyPath.ShowToast)
         return await showToast(request);
@@ -614,6 +637,11 @@ export function createClientBridge(
         !(error instanceof Error)
       )
         throw error;
+      if (error instanceof z.ZodError)
+        driftedContract("legacy request", {
+          operation: operationOf(request.method, path),
+          issues: error.issues.map(({ path: field, code }) => ({ path: field, code })),
+        });
       if (error instanceof z.ZodError || error instanceof SyntaxError || error instanceof URIError)
         return errorResponse(new BridgeError(400, error.message));
       return errorResponse(error);
@@ -637,7 +665,11 @@ export function createClientBridge(
         return;
       }
       const launch = launchedTask.safeParse(metadata);
-      if (!launch.success) return;
+      if (!launch.success) {
+        if (Object.hasOwn(metadata, taskKey) && !pendingTask.safeParse(metadata).success)
+          driftedContract("task metadata", { anchor: taskKey });
+        return;
+      }
       const { backgroundTaskId, agent, description, category, prompt } = launch.data;
       events.queued(sessionID, backgroundTaskId);
       holds.launched(
@@ -656,7 +688,11 @@ export function createClientBridge(
       if (tool === "background_cancel") holds.cancelled(cancelledTasks(output));
       if (tool === "call_omo_agent") {
         const [, taskID, childID] = agentResult.exec(output) ?? [];
-        if (taskID === undefined || childID === undefined) return;
+        if (taskID === undefined || childID === undefined) {
+          if (output.startsWith(agentLaunch))
+            driftedContract("call_omo_agent result", { anchor: agentLaunch });
+          return;
+        }
         if (childID === pendingSession) events.queued(sessionID, taskID);
         else holds.link(childID, taskID);
       }
