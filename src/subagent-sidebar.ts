@@ -102,7 +102,7 @@ const sameRows = (a: readonly Subagent[], b: readonly Subagent[]): boolean =>
     );
   });
 
-function element<Tag extends string & keyof JSX.IntrinsicElements>(
+export function element<Tag extends string & keyof JSX.IntrinsicElements>(
   tag: Tag,
   props: JSX.IntrinsicElements[Tag],
 ): BaseRenderable {
