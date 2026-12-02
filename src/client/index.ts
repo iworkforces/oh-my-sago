@@ -293,6 +293,7 @@ function readHandOff(entry: unknown): ClaimedHandOff | undefined {
 
 function lapsed(directory: string): void {
   warnOnce(
+    "handoff",
     `handoff\nexpired\n${Bun.hash(directory)}`,
     "omsago: A bridge handoff expired unclaimed",
     {
@@ -331,6 +332,7 @@ function claimHandOffs(directory: string, since?: number): ClaimedHandOff[] {
     if (parked === undefined) {
       // Another version may understand this entry. Leave its expiry to the parker's timer.
       warnOnce(
+        "handoff",
         `handoff\nunreadable\n${Bun.hash(directory)}`,
         "omsago: Skipping an unreadable bridge handoff",
         {

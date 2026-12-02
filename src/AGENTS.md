@@ -5,15 +5,24 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
 ## Server lifecycle
 
 - In [index.ts](./index.ts), register toast RPC before creating the bridge so the bridge
-  has a toast emitter. Register user discovery before initializing OmO.
+  has a toast emitter. Register it with `toastHandlers`, which every registration of the RPC
+  shares. Register user discovery before initializing OmO.
 - Right after toast RPC registration, call `warnUnqualified` from
   [qualification.ts](./qualification.ts). It warns once per process, across reloads and
   locations, when the host or the installed OmO is not in the manifest's `qualified` list,
-  and never from a prompt hook.
+  and never from a prompt hook. It and `status` share `qualification(host)`, memoized per host
+  version, which also carries omsago's own version from the same manifest read.
 - Report an empty OmO hook set as a duplicate-entry error and list returned hooks the adapters
   don't route, except those in `unsupportedLegacyHooks` that have no v2 equivalent and the README
   already lists as not claimed compatible. Keep startup warnings and drift in the shared notice
   store as well as on stderr.
+- Claim the `omo.no-hooks` and unrouted-hook notices for the location whenever setup meets their
+  cause, also when the repeated warning doesn't log. The claim key is the location's directory and
+  never leaves the process. Only at the end of a successful setup, set the unrouted hooks `status`
+  reports and release the location's claims on causes it didn't meet this time. A notice goes, with
+  a `withdrawn` event, only when its last claim does, so one location's fix never removes another's
+  error; forget its warning key so a returning cause logs and raises it again. A failed setup
+  releases nothing. Never claim or withdraw any other notice.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
   before sessions, so a request's native tool definitions reach OmO before its system transform.
@@ -53,6 +62,19 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
 - [toast.ts](./toast.ts) owns the legacy toast body, the RPC event payload and the retained
   notice store. The `omsago` RPC serves `notices({})` on mount and emits live `toast` events.
   Only retained compatibility notices have `noticeID`; only ordinary toasts may have `sessionID`.
+- Every retained notice has a kind from `noticeKinds` and that kind's fixed title from
+  `noticeTitles`, which the live toast carries too. A title never holds user text.
+- The same RPC serves `status({})`: `statusProtocol`, omsago's version, the host and OmO versions
+  with their qualified flags, the qualified lists, the sorted unrouted hooks and the active notices
+  with ID, kind, title, variant and message. Keep paths, prompts and other user text out of it, and
+  change `statusProtocol` when its shape or meaning changes. Add methods and events to this RPC;
+  an older server answers an unknown method with `rpc.method_not_found`, but an unknown RPC id
+  with `rpc.unavailable`.
+- `withdrawNotice` releases one claim and emits `withdrawn({ noticeID })` when it removes the
+  notice. A notice retained without a claim is never withdrawn. Builds share the
+  `compatibility.notices.v1` store across reloads, so don't change its layout: claims and the
+  emitters that know `withdrawn` live in the separate `compatibility.raisers.v1` registry, and a
+  reader gives an older build's untitled notice the kind its ID starts with.
 - [subagents.ts](./subagents.ts) owns the `omsago.subagents` methods and shared row types.
   The server delegates both methods to the bridge: `list({ sessionID })` returns rows, and
   `watch({ sessionID, cursor? })` returns `{ cursor, rows }`. Rows are active descendants

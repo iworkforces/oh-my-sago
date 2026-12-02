@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { copyFile, cp, mkdir, realpath, symlink } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { OpenCode } from "@opencode/client";
@@ -7,7 +8,7 @@ import { z } from "zod";
 import { ToastVariant } from "../../src/enums.js";
 import type { qualifiedVersions } from "../../src/qualification.js";
 import { subagentsRpc } from "../../src/subagents.js";
-import { toastRpc } from "../../src/toast.js";
+import { compatibilityStatus, noticeTitles, statusProtocol, toastRpc } from "../../src/toast.js";
 import { cliHost } from "./cli-host.js";
 import { testModel } from "./scripted-provider.js";
 
@@ -77,6 +78,7 @@ const installed = await realpath(plugin);
 const installedManifest = Bun.file(join(installed, "package.json"));
 const packedManifest = z
   .looseObject({
+    version: z.string(),
     qualified: z.object({
       "@opencode/cli": z.array(z.string()).min(1),
       "oh-my-openagent": z.array(z.string()).min(1),
@@ -91,13 +93,19 @@ const packed = z
 const qualified = packed.qualifiedVersions();
 assert.deepEqual([...qualified.hosts], packedManifest.qualified["@opencode/cli"]);
 assert.deepEqual([...qualified.omo], packedManifest.qualified["oh-my-openagent"]);
+// What the packed plugin runs with. An ordinary run lists only a fixture OmO, so the isolated copy
+// retains a qualification warning; a consumer run keeps the packed lists.
+const ranWith = {
+  hosts: packedManifest.qualified["@opencode/cli"],
+  omo:
+    consumerPlugin === undefined ? ["0.0.0-fixture"] : packedManifest.qualified["oh-my-openagent"],
+};
 if (consumerPlugin === undefined) {
-  // The isolated copy retains a qualification warning.
   await Bun.write(
     installedManifest,
     JSON.stringify({
       ...packedManifest,
-      qualified: { ...packedManifest.qualified, "oh-my-openagent": ["0.0.0-fixture"] },
+      qualified: { ...packedManifest.qualified, "oh-my-openagent": ranWith.omo },
     }),
   );
 }
@@ -146,6 +154,56 @@ if (notices !== undefined) {
   assert.equal(notices.length, 1, "the qualification notice is kept after setup");
   assert.ok(notices.every(({ variant }) => variant === ToastVariant.Warning));
 }
+
+const runtimePrefix = "opencode v";
+assert.ok(host.runtime.startsWith(runtimePrefix), host.runtime);
+const hostVersion = host.runtime.slice(runtimePrefix.length);
+const startupStatus = async () => {
+  const status = compatibilityStatus.parse(
+    await client.rpc(toastRpc).status({}, { signal: AbortSignal.timeout(10_000) }),
+  );
+  assert.equal(status.protocol, statusProtocol);
+  assert.equal(status.version, packedManifest.version);
+  assert.deepEqual(status.qualified, ranWith);
+  assert.deepEqual(status.host, {
+    version: hostVersion,
+    qualified: ranWith.hosts.includes(hostVersion),
+  });
+  const { version: omoVersion, qualified: omoQualified } = status.omo;
+  assert.ok(omoVersion !== null, "the packed plugin finds the OmO it runs");
+  assert.equal(
+    omoQualified,
+    ranWith.omo.includes(omoVersion),
+    "OmO is qualified when the list it ran with holds its version",
+  );
+  assert.ok(
+    consumerPlugin !== undefined || !omoQualified,
+    "the fixture list leaves the installed OmO unqualified",
+  );
+  assert.deepEqual(status.unrouted, [...status.unrouted].sort());
+  assert.ok(!status.unrouted.includes(unsupported), "a hook with no v2 equivalent is not unrouted");
+  const unlisted = !status.host.qualified || !omoQualified;
+  assert.deepEqual(
+    status.notices
+      .filter(({ noticeID }) => noticeID === "qualification")
+      .map(({ kind, title, variant }) => ({ kind, title, variant })),
+    unlisted
+      ? [
+          {
+            kind: "qualification",
+            title: noticeTitles.qualification,
+            variant: ToastVariant.Warning,
+          },
+        ]
+      : [],
+  );
+  const serialized = JSON.stringify(status);
+  const paths = [workspace, homedir()];
+  for (const path of [...paths, ...(await Promise.all(paths.map((entry) => realpath(entry))))])
+    assert.ok(!serialized.includes(path), `the status holds ${path}`);
+  return status;
+};
+const status = await startupStatus();
 
 const nativeSkills = async () => {
   const { data } = skillsSchema.parse(await host.request("/api/skill"));
@@ -197,6 +255,7 @@ await client
 await host.request("/api/location/reload", {});
 await host.waitForPlugins(plugins);
 if (notices !== undefined) assert.deepEqual(await startupNotices(), notices);
+assert.deepEqual(await startupStatus(), status);
 const ended = await held;
 if ("value" in ended) assert.deepEqual(ended.value, snapshot);
 else assert.equal(z.object({ type: z.string() }).parse(ended.error).type, "rpc.unavailable");

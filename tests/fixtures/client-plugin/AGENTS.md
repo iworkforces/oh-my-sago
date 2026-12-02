@@ -38,7 +38,13 @@ covers shared CLI startup and cleanup.
 - [system.ts](system.ts): native hooks around the legacy system transform check that
   metadata and cache hints stay with the original parts.
 - [warnings.ts](warnings.ts): records OmO contract drift warnings from setup on and checks that
-  the notices RPC retains each one, folding repeated drift from different sessions.
+  the notices RPC retains each one, folding repeated drift from different sessions. It also probes
+  the retained-notice store over the `omsago` RPC: the kind and fixed title of every notice, a
+  withdrawal that waits for the last location's claim and emits one `withdrawn` event, a notice
+  raised again after it, and `status` against `notices` with the strict schema and no workspace or
+  home path. It watches the `toast` and `withdrawn` events through an emitter it publishes, runs
+  before the retained warnings check and leaves the store as it found it. The packed plugin's
+  `status` is read in the [packaged scenario](../packaged-plugin-scenario.ts).
 - [toasts.ts](toasts.ts): distinguishes a session hook's scoped toast from the unscoped
   toast emitted by work that runs after the hook settles.
 
