@@ -14,14 +14,30 @@ permissions:
   contents: read
 
 jobs:
-  scheduled:
+  resolve:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      versions: ${{ steps.resolve.outputs.versions }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: List the OmO releases above the qualified ones
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          versions=$(bash scripts/omo-compat.sh candidates)
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+
+  listed:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [listed, latest]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,10 +49,89 @@ jobs:
         with:
           bun-version-file: package.json
 
-      - name: Check ${{ matrix.mode }} OmO
+      - name: Check listed OmO
         env:
-          MODE: ${{ matrix.mode }}
-        run: bash scripts/omo-compat.sh "$MODE"
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-omo-listed.json
+        run: bash scripts/omo-compat.sh listed
+
+      - name: Summarize verdict
+        if: always()
+        env:
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-omo-listed.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f "$OMSAGO_COMPAT_VERDICT" ]]; then
+            {
+              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none")"' "$OMSAGO_COMPAT_VERDICT"
+              echo '```json'
+              jq . "$OMSAGO_COMPAT_VERDICT"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No verdict at $OMSAGO_COMPAT_VERDICT"
+          fi
+
+      - name: Upload verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verdict-omo-listed
+          path: ${{ runner.temp }}/verdict-omo-listed.json
+          if-no-files-found: warn
+
+  candidates:
+    needs: resolve
+    # An empty matrix is an error, so a week without new releases skips this job instead.
+    if: github.event_name == 'schedule' && needs.resolve.outputs.versions != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.resolve.outputs.versions) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Check OmO ${{ matrix.version }}
+        env:
+          VERSION: ${{ matrix.version }}
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-omo-${{ matrix.version }}.json
+        run: bash scripts/omo-compat.sh exact "$VERSION"
+
+      - name: Summarize verdict
+        if: always()
+        env:
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-omo-${{ matrix.version }}.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f "$OMSAGO_COMPAT_VERDICT" ]]; then
+            {
+              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none")"' "$OMSAGO_COMPAT_VERDICT"
+              echo '```json'
+              jq . "$OMSAGO_COMPAT_VERDICT"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No verdict at $OMSAGO_COMPAT_VERDICT"
+          fi
+
+      - name: Upload verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verdict-omo-${{ matrix.version }}
+          path: ${{ runner.temp }}/verdict-omo-${{ matrix.version }}.json
+          if-no-files-found: warn
 
   requested:
     if: github.event_name == 'workflow_dispatch'
@@ -56,4 +151,31 @@ jobs:
       - name: Check requested OmO
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-omo-${{ inputs.version }}.json
         run: bash scripts/omo-compat.sh exact "$REQUESTED_VERSION"
+
+      - name: Summarize verdict
+        if: always()
+        env:
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-omo-${{ inputs.version }}.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f "$OMSAGO_COMPAT_VERDICT" ]]; then
+            {
+              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none")"' "$OMSAGO_COMPAT_VERDICT"
+              echo '```json'
+              jq . "$OMSAGO_COMPAT_VERDICT"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No verdict at $OMSAGO_COMPAT_VERDICT"
+          fi
+
+      - name: Upload verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verdict-omo-${{ inputs.version }}
+          path: ${{ runner.temp }}/verdict-omo-${{ inputs.version }}.json
+          if-no-files-found: warn
