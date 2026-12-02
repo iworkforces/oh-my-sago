@@ -40,7 +40,13 @@ type OmoContract =
   | "background task notice header"
   | "background task registry"
   | "continuation marker"
-  | "todowrite description";
+  | "todowrite description"
+  | "tool inventory"
+  | "skill header"
+  | "task footer"
+  | "task metadata"
+  | "call_omo_agent result"
+  | "legacy request";
 
 /**
  * Says once per contract that OmO no longer matches what this build expects of it. The caller goes
