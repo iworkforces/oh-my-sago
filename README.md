@@ -234,12 +234,30 @@ list them all. The TUI also reports when it and the server load different omsago
 If omsago reports that OmO didn't start, remove the separate OmO entry
 from your OpenCode plugins; omsago already loads it.
 Two separate compatibility checks vary one dependency at a time: the
-[host check](.github/workflows/host-compat.yml) runs each listed OpenCode CLI and the
-latest one with the locked plugin dependencies; the [OmO check](.github/workflows/omo-compat.yml)
-runs each listed OmO and the latest one against the pinned CLI and checks real delegation
-and completion. The [joint check](.github/workflows/joint-compat.yml) runs queued delegation
-and managed planning with the two published stable versions unless both are listed. To
-reproduce an exact pair locally, run `bash scripts/joint-compat.sh exact 2.4.3 5.1.86`.
+[host check](.github/workflows/host-compat.yml) runs each listed OpenCode CLI with the locked
+plugin dependencies; the [OmO check](.github/workflows/omo-compat.yml) runs each listed OmO
+against the pinned CLI and checks real delegation and completion. Each weekly run also checks,
+one job per release, every stable release published after the highest listed one, in semver
+order and without prereleases or development snapshots. npm's `latest` tag no longer picks
+what runs. At most 6 releases of a package run: the oldest ones and the newest. The
+[joint check](.github/workflows/joint-compat.yml) runs queued delegation and managed planning
+with every listed pair, with each new release of one package and every listed version of the
+other, and with the newest new pair. `bash scripts/omo-compat.sh candidates` and
+`bash scripts/joint-compat.sh candidates` print the releases or pairs a run would select as
+JSON, without installing anything. To reproduce an exact pair locally, run
+`bash scripts/joint-compat.sh exact 2.4.3 5.1.86`. A version that was never published fails at
+once with exit status 3, a package missing from the registry with 2, and a registry that still
+fails after three attempts with 4.
+Each new release runs promoted: the run lists it in the `qualified` field of a scratch copy of
+the checkout, as it will be once promoted, and never changes the real manifest or lockfile. A
+new OpenCode CLI also keeps an unlisted run from the workspace checkout, which covers the
+original-bytes image fallback, and its promoted runs first type-check omsago's sources against
+that release's own `@opencode/*` packages and `effect`. `bash scripts/host-compat.sh listed 2.4.3`
+runs a host check locally; use `unlisted` and `promoted` for a release the list does not name.
+Each run ends with one JSON verdict naming the versions, whether they ran as qualified, the
+failing stage (`install`, `identity`, `types`, `scenario` or `notices`) and the result. The
+workflows add it to the job summary and upload it as an artifact; locally it is the last line on
+stdout, and `OMSAGO_COMPAT_VERDICT=/absolute/path.json` also writes it to that file.
 
 ## Compatibility boundaries
 
