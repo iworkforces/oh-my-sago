@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { type Json, json } from "../../src/domains/value.js";
+import { compatNoticesReporter } from "./compat-notices.js";
 
 const pluginInventory = z.object({
   data: z.array(
@@ -58,10 +59,16 @@ export interface CliHost extends AsyncDisposable {
   waitForPlugins(plugins: readonly string[]): Promise<void>;
 }
 
+export interface CliHostOptions {
+  /** Reports the host's retained notices on stderr under this scenario name before it stops. */
+  readonly notices?: string;
+}
+
 export async function cliHost(
   directory: string,
   plugins: readonly string[] = [fileURLToPath(new URL("./domain-plugin/", import.meta.url))],
   settings: Readonly<Record<string, Json>> = {},
+  options: CliHostOptions = {},
 ): Promise<CliHost> {
   const installed = cliInstall();
   const version = Bun.spawn([installed.executable, "--version"], {
@@ -119,7 +126,11 @@ export async function cliHost(
   const stderr = new Response(child.stderr).text();
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
+  const reportNotices =
+    options.notices === undefined ? undefined : compatNoticesReporter(options.notices);
+  let endpoint: Pick<CliHost, "url" | "locationFetch"> | undefined;
   const stop = async () => {
+    await reportNotices?.(endpoint);
     await child.stdin.end();
     if (child.exitCode === null) child.kill();
     const exitCode = await child.exited;
@@ -160,6 +171,8 @@ export async function cliHost(
       located.headers.set("authorization", authorization);
       return fetch(located);
     };
+    const locationFetch = Object.assign(scoped, { preconnect: fetch.preconnect });
+    endpoint = { url: base, locationFetch };
     const request = async (
       path: string,
       body?: Json,
@@ -217,7 +230,7 @@ export async function cliHost(
       password,
       runtime,
       url: base,
-      locationFetch: Object.assign(scoped, { preconnect: fetch.preconnect }),
+      locationFetch,
       request,
       waitForPlugins,
       async [Symbol.asyncDispose]() {
