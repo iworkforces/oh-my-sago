@@ -5,25 +5,32 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import manifest from "../../package.json" with { type: "json" };
 import { cliInstall } from "./cli-host.js";
+import { compatIdentity, compatUnlisted, requireExplainedNotices } from "./compat-notices.js";
 import { mainReceipt } from "./omsago-receipts.js";
 import { runScenario } from "./run-scenario.js";
 
-const requested = z.string().min(1).parse(process.argv[2]);
-const candidate = realpathSync(z.string().min(1).parse(process.argv[3]));
-const { name, version } = z
-  .object({ name: z.literal("oh-my-openagent"), version: z.string() })
-  .parse(JSON.parse(readFileSync(join(candidate, "package.json"), "utf8")));
-assert.equal(version, requested, "installed OmO differs from requested version");
+const installed = await compatIdentity(() => {
+  const requested = z.string().min(1).parse(process.argv[2]);
+  const candidate = realpathSync(z.string().min(1).parse(process.argv[3]));
+  const { name, version } = z
+    .object({ name: z.literal("oh-my-openagent"), version: z.string() })
+    .parse(JSON.parse(readFileSync(join(candidate, "package.json"), "utf8")));
+  assert.equal(version, requested, "installed OmO differs from requested version");
 
-// The real CLI plugin wrapper imports src/index.ts from this same isolated checkout.
-const source = fileURLToPath(new URL("../../src/", import.meta.url));
-const entry = realpathSync(Bun.resolveSync(name, source));
-assert.ok(entry.startsWith(`${candidate}${sep}`), `server source resolved another OmO: ${entry}`);
-console.log(JSON.stringify({ name, requested, version, entry, source }));
+  // The real CLI plugin wrapper imports src/index.ts from this same isolated checkout.
+  const source = fileURLToPath(new URL("../../src/", import.meta.url));
+  const entry = realpathSync(Bun.resolveSync(name, source));
+  assert.ok(entry.startsWith(`${candidate}${sep}`), `server source resolved another OmO: ${entry}`);
+  console.log(JSON.stringify({ name, requested, version, entry, source }));
 
-const installed = cliInstall();
-assert.equal(installed.runtime, `opencode v${manifest.devDependencies["@opencode/cli"]}`);
-const child = await runScenario("./omsago-scenario.ts");
+  const cli = cliInstall();
+  assert.equal(cli.runtime, `opencode v${manifest.devDependencies["@opencode/cli"]}`);
+  return cli;
+});
+
+const script = "./omsago-scenario.ts";
+const child = await runScenario(script);
+requireExplainedNotices(script, child, { unlisted: compatUnlisted(installed.runtime) });
 assert.equal(child.exitCode, 0, child.stderr);
 const receipt = JSON.stringify(installed);
 assert.ok(child.stderr.split("\n").includes(receipt), `missing child host receipt: ${receipt}`);
