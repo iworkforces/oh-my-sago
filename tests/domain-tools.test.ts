@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { tool, type Hooks } from "@opencode-ai/plugin";
@@ -8,11 +8,13 @@ import { Session } from "@opencode/schema/session";
 import { SessionMessage } from "@opencode/schema/session-message";
 import { Effect } from "effect";
 import { z } from "zod";
-import { ToolContentKind } from "../src/enums.js";
+import { LegacyTool, PlanStep, ToolContentKind } from "../src/enums.js";
+import { completedChild } from "../src/domains/fathos-plan.js";
 import { legacyAction, nativeAction } from "../src/domains/permissions.js";
 import { prepareTools, registerTools, type LegacyObserver } from "../src/domains/tools.js";
 import { legacyArguments, legacyName, nativeArguments, nativeName } from "../src/domains/value.js";
 import { NativeToolHook } from "../src/hooks.js";
+import { retainedNotices } from "../src/toast.js";
 
 type LegacyExecute = NonNullable<Hooks["tool"]>[string]["execute"];
 
@@ -49,6 +51,15 @@ async function prepareProgressTool(
   const hooks: Hooks = {
     tool: { report: tool({ description: "Report progress.", args: {}, execute }) },
   };
+  return await preparedCall(hooks, {}, toolMetadata);
+}
+
+/** Calls the first prepared legacy tool with the input, as the host would in a fixture session. */
+async function preparedCall(
+  hooks: Hooks,
+  input: Readonly<Record<string, unknown>>,
+  toolMetadata?: LegacyObserver["toolMetadata"],
+) {
   const definition = await prepareLegacy(hooks, toolMetadata);
   assert.ok(
     typeof definition === "object" &&
@@ -70,9 +81,25 @@ async function prepareProgressTool(
         },
       },
     };
-    const result: unknown = await Reflect.apply(executePrepared, definition, [{}, context]);
+    const result: unknown = await Reflect.apply(executePrepared, definition, [input, context]);
     return result;
   };
+}
+
+/** The details of the warnings logged while `run` runs, which the console doesn't show. */
+async function warningsDuring(run: () => Promise<void>): Promise<unknown[]> {
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  try {
+    await run();
+    return warn.mock.calls.map(([, details]: unknown[]) => details);
+  } finally {
+    warn.mockRestore();
+  }
+}
+
+async function contractNotices(contract: string): Promise<number> {
+  const { notices } = await retainedNotices();
+  return notices.filter(({ noticeID }) => noticeID === `contract\n${contract}`).length;
 }
 
 test.each(["success", "error", "cancellation"] as const)(
@@ -422,3 +449,81 @@ test.each(dispatched)(
     await Reflect.apply(dispose, undefined, []);
   },
 );
+
+test("a skill header this build can't read under OmO's anchor reports drift once and passes through", async () => {
+  const load = async (returned: string) => {
+    const skill = tool({
+      description: "Load a skill.",
+      args: { name: tool.schema.string() },
+      execute: async () => returned,
+    });
+    const call = await preparedCall({ tool: { [LegacyTool.Skill]: skill } }, { name: "fixture" });
+    return await call({ signal: new AbortController().signal, progress: () => Promise.resolve() });
+  };
+  // A base directory other than the working directory needs nothing, and an error isn't a header.
+  const foreign = "## Skill: fixture\n\n**Base directory**: /fixture/skills/fixture\n\nbody";
+  const failure = 'Skill or command "fixture" not found.';
+  const quiet = await warningsDuring(async () => {
+    expect(await load(foreign)).toMatchObject({ output: foreign, content: foreign });
+    expect(await load(failure)).toMatchObject({ output: failure, content: failure });
+  });
+  expect(quiet).toEqual([]);
+
+  const drifted = `## Skill: fixture\n**Base directory**: ${process.cwd()}\n\nbody`;
+  const reported = await warningsDuring(async () => {
+    expect(await load(drifted)).toMatchObject({ output: drifted, content: drifted });
+    expect(await load(drifted)).toMatchObject({ output: drifted, content: drifted });
+  });
+  expect(reported).toEqual([{ contract: "skill header", anchor: "## Skill: " }]);
+  expect(await contractNotices("skill header")).toBe(1);
+});
+
+test("a completed task whose footer this build can't read reports drift once and stays unverified", async () => {
+  const reads: string[] = [];
+  const read = (method: string) => () => {
+    reads.push(method);
+    return Promise.reject(new Error("unexpected session read"));
+  };
+  const context = { session: { get: read("get"), context: read("context") } };
+  const request = {
+    handoff: { step: PlanStep.Preflight, brief: "fixture goal" },
+    agent: "fixture-metis",
+    prompt: "fixture prompt",
+  };
+  const child = async (output: unknown): Promise<unknown> => {
+    const verified: unknown = await Reflect.apply(completedChild, undefined, [
+      context,
+      { parentID: "ses_fixture", started: 0, output, request },
+    ]);
+    return verified;
+  };
+  const footer = (...lines: string[]) =>
+    ["", "", "<task_metadata>", ...lines, "</task_metadata>"].join("\n");
+  const completed = "Task completed in 2s.\n\nAgent: fixture-metis\n\n---\n\nfixture advice";
+  // A failure and a background launch carry no completion line, and another agent isn't drift.
+  const quiet = await warningsDuring(async () => {
+    expect(await child("Error: fixture failure")).toBeUndefined();
+    expect(
+      await child(
+        "Background task launched.\n\nBackground Task ID: bg_0000f001" +
+          footer("session_id: ses_child", "subagent: fixture-metis"),
+      ),
+    ).toBeUndefined();
+    expect(
+      await child(
+        completed +
+          footer("session_id: ses_child", "task_id: ses_child", "subagent: fixture-momus"),
+      ),
+    ).toBeUndefined();
+  });
+  expect(quiet).toEqual([]);
+
+  const drifted = completed + footer("session_id: ses_child", "subagent: fixture-metis");
+  const reported = await warningsDuring(async () => {
+    expect(await child(drifted)).toBeUndefined();
+    expect(await child(drifted)).toBeUndefined();
+  });
+  expect(reported).toEqual([{ contract: "task footer", anchor: "Task completed in" }]);
+  expect(await contractNotices("task footer")).toBe(1);
+  expect(reads).toEqual([]);
+});

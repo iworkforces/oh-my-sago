@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
 import { assertNever } from "../client/errors.js";
 import { abortedBy } from "../client/signal.js";
+import { driftedContract } from "../drift.js";
 import { ContentKind, PlanStep, RecordType, SessionEventType, SessionOutcome } from "../enums.js";
 
 export const fathos = "fathos";
@@ -180,6 +181,7 @@ export async function completedChild(
 ): Promise<ChildText | undefined> {
   if (typeof call.output !== "string" || !completion.test(call.output)) return undefined;
   const [, id, effectiveAgent] = footer.exec(call.output) ?? [];
+  if (id === undefined) driftedContract("task footer", { anchor: "Task completed in" });
   if (id === undefined || effectiveAgent !== call.request.agent) return undefined;
   const child = await context.session.get({ sessionID: id });
   if (
