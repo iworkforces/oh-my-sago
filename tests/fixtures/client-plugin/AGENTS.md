@@ -32,9 +32,14 @@ covers shared CLI startup and cleanup.
 ## Probe support
 
 - [events.ts](events.ts): `EventLog` captures legacy events and lets probes wait from a
-  recorded mark; use the session-specific idle and compaction matchers.
+  recorded mark; use the session-specific idle and compaction matchers. `StepWatch` reports the
+  host's native text starts, which `model.hold()` waits for.
 - [model.ts](model.ts): scripted responses, abort and hold controls, retry timing,
-  captured variant and override requests, and the todo inputs.
+  captured variant and override requests, and the todo inputs. `hold()` begins the held response
+  and settles `entered` only after the host publishes that session's `session.text.started`,
+  because OpenCode 2.4.4 starts a step only on the first content part. If none arrives within
+  10 s, `entered` rejects with "Timed out waiting for the host to start the held step of
+  <session>"; fix the hold, never the expected JSON.
 - [system.ts](system.ts): native hooks around the legacy system transform check that
   metadata and cache hints stay with the original parts.
 - [warnings.ts](warnings.ts): records OmO contract drift warnings from setup on and checks that

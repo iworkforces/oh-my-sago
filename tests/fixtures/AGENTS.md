@@ -50,6 +50,9 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
    Start [cliHost](cli-host.ts) with `await using`; pass the fixture plugin paths and settings
    the scenario needs. Use [scripted-provider.ts](scripted-provider.ts) for local
    `omsago-test/scripted` generation. Keep test turns offline and credential-free.
+   `scriptedProvider` takes a one-parameter `Script`, or a `StreamScript` that also receives
+   `response`: calling `response.begin()` streams the answer's first text part early, so the host
+   records the step while the script waits. Only the client plugin does this.
 3. Use `host.request` for JSON routes or `host.locationFetch` for the SDK. The host checks the
    installed platform CLI against its package version, binds to `127.0.0.1` on an ephemeral port,
    and adds a generated Basic auth credential and `location[directory]` to each request. Startup waits
@@ -161,8 +164,8 @@ in an independent temporary directory with `--ignore-scripts`, temporary HOME an
 Only the host prefix is forwarded into the isolated scenario environment. The runner checks a
 missing child install cannot fall back to an ancestor and reports each validated child executable.
 
-The packed server/API/TUI and mention fixtures run on every leg. Only the hosts the running
-checkout's manifest lists, including a promoted candidate, are qualified for private
+The packed server/API/TUI, mention and client bridge fixtures run on every leg. Only the hosts
+the running checkout's manifest lists, including a promoted candidate, are qualified for private
 normalized-image identity; other hosts must preserve legacy ID/MIME only
 when the stored bytes match. The fixtures read the list through
 [qualification.ts](../../src/qualification.ts), as the plugin does, and the packed scenario checks
@@ -170,6 +173,9 @@ that the installed `dist` finds it. The cancellation probe checks caller abandon
 work. It checks that aborting during a prerequisite prevents the following permission write or
 prompt, without rolling back a permission write that already completed. It requires every
 candidate to interrupt the native calls themselves when their signal aborts.
+The client scenario covers what the bridge reads from a host's step records, such as when a
+step starts and which model it names, so a release that moves them fails the canary before the
+host pin changes. OpenCode 2.4.4 moved both to the provider's first content part.
 
 ## Upstream OmO canary
 
@@ -207,7 +213,7 @@ newest new host with the newest new OmO. The cap applies to each package before 
 pair left, `candidates` prints "No upstream drift" on stderr and `[]` on stdout, and the
 candidate job is skipped.
 `bash scripts/joint-compat.sh listed` checks every listed host with every listed OmO. To rerun a
-known pair, use `bash scripts/joint-compat.sh exact 2.4.3 5.1.86`. Each scenario reports the actual CLI
+known pair, use `bash scripts/joint-compat.sh exact 2.4.4 5.1.92`. Each scenario reports the actual CLI
 executable and the OmO entry resolved from the plugin source inside that CLI. Every leg runs
 promoted, and a pair whose host the original manifest does not list gets the `types` check after
 its install and before its scenarios.

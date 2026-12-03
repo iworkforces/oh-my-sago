@@ -49,6 +49,7 @@ for (const script of [
   "./domain-mentions-scenario.ts",
   "./packaged-plugin-scenario.ts",
   "./host-cancellation-scenario.ts",
+  "./client-scenario.ts",
 ]) {
   const child = await runScenario(script);
   const expected = designed.get(script);

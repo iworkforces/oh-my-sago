@@ -262,6 +262,13 @@ export async function verifyRetryRecovery(
     "busy after the live resumption context failure",
     liveMark,
   );
+  // The expiry announces that busy without reading, so only the message shows the recovery.
+  await seededLog.until(
+    (event) =>
+      event.type === LegacyEventType.MessageUpdated && event.properties.info.id === assistant.id,
+    "the resumed attempt's message after the live resumption context failure",
+    liveMark,
+  );
   assert.equal(failLiveContext, false);
   assert.deepEqual((await seeded.input.client.session.status()).data?.[child], busy);
   assert.deepEqual(seeded.subagents(parent), running.rows);

@@ -1,6 +1,7 @@
 import type { OpenCodeEvent } from "@opencode/client";
 import type { SelectedEvent } from "@opencode/client/promise/api";
 import { SessionEventType } from "../enums.js";
+import type { RetryStatus } from "./sessions.js";
 
 export const types: readonly SessionEventType[] = Object.values(SessionEventType);
 
@@ -76,13 +77,19 @@ export interface CatchUpRetry {
 }
 /** A held child's idle, announced before its turn ends; see `IdleHolds`. */
 type Early = { readonly early: string };
+/** A pending retry whose time has passed; see `SessionRetries.onExpire`. */
+export interface ExpiredRetry {
+  readonly sessionID: string;
+  readonly expected: RetryStatus;
+}
 export type Queued =
   | NativeEvent
   | typeof seed
   | typeof refresh
   | Resync
   | Early
-  | { readonly catchUpRetry: CatchUpRetry };
+  | { readonly catchUpRetry: CatchUpRetry }
+  | { readonly expireRetry: ExpiredRetry };
 
 function passive(item: Queued | undefined): item is Fragment {
   return typeof item === "object" && "type" in item && isFragment(item);

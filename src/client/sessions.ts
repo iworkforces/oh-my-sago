@@ -70,17 +70,31 @@ export function currentRetry(
     (record) => record.type === RecordType.Assistant || record.type === RecordType.Idle,
   );
   if (current?.type !== RecordType.Assistant || current.time.created < busy) return undefined;
-  return current.retry === undefined ? undefined : retryStatus(current.retry);
+  // OpenCode 2.4.4 announces nothing when it sends a retried attempt, so a retry whose time has
+  // passed is over: the record keeps naming it, and `SessionRetries` expires it on the same clock.
+  if (current.retry === undefined || current.retry.at <= Date.now()) return undefined;
+  return retryStatus(current.retry);
 }
 
 /**
  * Pending provider retries, shared by one bridge's event loop and its status route. Only a busy
- * session reports one, and none survive the bridge's event loop stopping.
+ * session reports one, and none survive the bridge's event loop stopping. A listener hears of each
+ * retry once its time has passed; reading a status never consults the clock.
  */
 export class SessionRetries {
   readonly #pending = new Map<string, RetryStatus>();
+  readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
+  #expired: ((sessionID: string, expected: RetryStatus) => void) | undefined;
   #stopped = false;
 
+  /**
+   * Reports a retry whose time has passed, with the status that was pending. The listener decides
+   * whether it still stands and ends it with `clearIf`. Only a changed retry arms a timer, and only
+   * while a listener is registered.
+   */
+  onExpire(listener: (sessionID: string, expected: RetryStatus) => void): void {
+    this.#expired = listener;
+  }
   set(sessionID: string, status: RetryStatus | undefined): boolean {
     if (this.#stopped) return false;
     if (status === undefined) return this.clear(sessionID);
@@ -92,19 +106,47 @@ export class SessionRetries {
     )
       return false;
     this.#pending.set(sessionID, status);
+    this.#arm(sessionID, status);
     return true;
   }
   clear(sessionID: string): boolean {
+    this.#disarm(sessionID);
     return this.#pending.delete(sessionID);
+  }
+  /** Clears the retry only while `expected` itself is still the pending one. */
+  clearIf(sessionID: string, expected: RetryStatus): boolean {
+    return this.#pending.get(sessionID) === expected && this.clear(sessionID);
   }
   /** Drops every pending retry and ignores later ones, since no event will ever clear them. */
   stop(): void {
     this.#stopped = true;
+    this.#expired = undefined;
+    for (const timer of this.#timers.values()) clearTimeout(timer);
+    this.#timers.clear();
     this.#pending.clear();
   }
   status(session: SessionInfo, owned = true): SessionStatus {
     if (!isBusy(session)) return { type: SessionStatusKind.Idle };
     return (owned ? this.#pending.get(session.id) : undefined) ?? { type: SessionStatusKind.Busy };
+  }
+  #arm(sessionID: string, status: RetryStatus): void {
+    this.#disarm(sessionID);
+    const expired = this.#expired;
+    if (expired === undefined) return;
+    const timer = setTimeout(
+      () => {
+        this.#timers.delete(sessionID);
+        expired(sessionID, status);
+      },
+      Math.max(0, status.next - Date.now()),
+    );
+    // A stalled retry's timer never keeps the process alive.
+    timer.unref();
+    this.#timers.set(sessionID, timer);
+  }
+  #disarm(sessionID: string): void {
+    clearTimeout(this.#timers.get(sessionID));
+    this.#timers.delete(sessionID);
   }
 }
 
