@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { APICallError } from "@ai-sdk/provider";
+import type { Plugin } from "@opencode/plugin";
 import {
   ContentKind,
   MessageRole,
@@ -7,7 +8,19 @@ import {
   ReasoningEffort,
   TodoStatus,
 } from "../../../src/enums.js";
-import { aborted, answer, type Script, testModel, variantHeader } from "../scripted-provider.js";
+import {
+  aborted,
+  answer,
+  type Script,
+  sessionHeader,
+  type StreamScript,
+  testModel,
+  variantHeader,
+} from "../scripted-provider.js";
+import { StepWatch } from "./events.js";
+
+/** How long a held request waits for the host to start its step. */
+const stepWait = 10_000;
 
 export const clientVariants = [
   ReasoningEffort.Low,
@@ -66,17 +79,25 @@ export interface OverrideRequest {
 }
 
 export interface Hold {
-  /** Settles once the next request whose latest user text has `CLIENT_HOLD` is blocked. */
+  /**
+   * Settles once the next request whose latest user text has `CLIENT_HOLD` is blocked mid-answer:
+   * its response has begun and the host has started its step, which OpenCode 2.4.4 does only once
+   * a provider streams content. Rejects if the host starts no step within ten seconds.
+   */
   readonly entered: Promise<void>;
   /** Lets the blocked request answer; an abort fails it instead. */
   release(): void;
 }
 
 export interface ClientModel {
-  readonly script: Script;
+  readonly script: StreamScript;
   /** Settles once the next `CLIENT_CANCEL` request is blocked waiting for its abort signal. */
   blocked(): Promise<void>;
-  /** Blocks the next `CLIENT_HOLD` request until released or aborted. */
+  /** Starts listening for the host's text starts, which `hold` waits for. */
+  observe(context: Plugin.Context): StepWatch;
+  /**
+   * Blocks the next `CLIENT_HOLD` request, once its response has begun, until released or aborted.
+   */
   hold(): Hold;
   /** The retry delay the fixture's retry hook schedules for a session. */
   retryDelay(sessionID: string): number;
@@ -108,10 +129,17 @@ export function clientModel(): ClientModel {
   const overrides: OverrideRequest[] = [];
   const retryDelays = new Map<string, number>();
   let reconnectRetries = 0;
-  let pendingHold: { readonly entered: () => void; readonly release: Promise<void> } | undefined;
+  let steps: StepWatch | undefined;
+  let pendingHold:
+    | {
+        readonly entered: PromiseWithResolvers<void>;
+        readonly release: Promise<void>;
+      }
+    | undefined;
   let retries = 0;
+  let silentRetries = 0;
   let verdicts = 0;
-  const script: Script = async (request) => {
+  const script: StreamScript = async (request, response) => {
     const texts = request.prompt.flatMap((message) =>
       message.role === MessageRole.User
         ? [
@@ -169,7 +197,28 @@ export function clientModel(): ClientModel {
       const signal = request.abortSignal;
       signal?.throwIfAborted();
       const interrupted = aborted(signal);
-      hold.entered();
+      // Begin the response so the host starts this request's step, and report the hold once it has.
+      const sessionID = request.headers?.[sessionHeader];
+      if (sessionID === undefined || steps === undefined) {
+        hold.entered.reject(new Error("A held request needs a session ID header and `observe`"));
+      } else {
+        const started = steps.next(sessionID);
+        response.begin();
+        const expired = Promise.withResolvers<never>();
+        const timer = setTimeout(() => {
+          expired.reject(
+            new Error(`Timed out waiting for the host to start the held step of ${sessionID}`),
+          );
+        }, stepWait);
+        try {
+          await Promise.race([started, interrupted, expired.promise]);
+          hold.entered.resolve();
+        } catch (error) {
+          hold.entered.reject(error);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       await Promise.race([hold.release, interrupted]);
     }
     if (latest.includes("CLIENT_FAIL_ONCE")) throw new ScriptFailure(false);
@@ -177,6 +226,8 @@ export function clientModel(): ClientModel {
     if (latest.includes("CLIENT_RECONNECT_RETRY") && reconnectRetries++ < 2)
       throw new ScriptFailure(true);
     if (text.includes("CLIENT_RETRY") && retries++ === 0) throw new ScriptFailure(true);
+    if (text.includes("CLIENT_SILENT_RESUME") && silentRetries++ === 0)
+      throw new ScriptFailure(true);
     const [marker] = latest.split(/\s/, 1);
     const todo = Object.values(todoStages).find((stage) => stage.prompt === marker);
     if (
@@ -235,10 +286,16 @@ export function clientModel(): ClientModel {
       waiting.push(waiter);
       return waiter.promise;
     },
+    observe(context) {
+      steps = new StepWatch(context);
+      return steps;
+    },
     hold() {
       const entered = Promise.withResolvers<void>();
+      // A failure reaches the scenario through `entered`; this only keeps an early one handled.
+      entered.promise.catch(() => undefined);
       const release = Promise.withResolvers<void>();
-      pendingHold = { entered: entered.resolve, release: release.promise };
+      pendingHold = { entered, release: release.promise };
       return { entered: entered.promise, release: release.resolve };
     },
     retryDelay: (sessionID) => retryDelays.get(sessionID) ?? 10,

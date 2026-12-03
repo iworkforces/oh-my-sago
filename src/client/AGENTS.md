@@ -43,6 +43,16 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   Retry status applies only while native execution is busy. A child held for OmO's notice
   can report idle before the native turn ends; a session waiting on its own background
   work stays busy to OmO. Don't treat another session's work as a reason to keep it busy.
+- OpenCode 2.4.4 publishes `session.step.started` and writes the assistant record only once the
+  provider streams its first content part. Until then a child's row has no model, which is
+  expected: a fixture that needs a running step calls `ScriptResponse.begin()`, and no assertion
+  is relaxed.
+- OpenCode 2.4.4 also announces nothing when it sends a retried attempt, so `SessionRetries`
+  expires a retry once its time has passed and the session reads busy again on the status route,
+  the event stream and the subagent rows. The expiry is queued like a live event and applies only
+  to a busy cached session on a synced stream: a gap decides nothing, since its resync recomputes
+  the state, and `currentRetry` ignores a record whose retry has passed. `status()` never reads
+  the clock. A live retry that arrives after its time is still reported first.
 - An abort of a held child claims the hold instead of interrupting the native turn.
   Keep the waits for the claim and the parent's notice bounded.
 - Link a background child to its OmO task before OmO claims it idle. Task metadata and a

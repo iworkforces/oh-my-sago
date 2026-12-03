@@ -1,5 +1,7 @@
+import type { Plugin } from "@opencode/plugin";
 import type { LegacyEvent, LegacyEventSink } from "../../../src/client/events.js";
-import { LegacyEventType } from "../../../src/enums.js";
+import { abortedBy } from "../../../src/client/signal.js";
+import { LegacyEventType, SessionEventType } from "../../../src/enums.js";
 
 type Match = (event: LegacyEvent) => boolean;
 
@@ -71,5 +73,50 @@ export class EventLog {
     };
     this.#waiters.add(waiter);
     await promise;
+  }
+}
+
+/**
+ * The host's text starts, which a held request waits for. OpenCode 2.4.4 starts a step, and records
+ * its assistant message, only once the provider streams content, and publishes a text start right
+ * after. An attempt that fails before content publishes a step start of its own, late and together
+ * with its retry, but never a text start, so only a response that has begun satisfies a wait.
+ */
+export class StepWatch implements AsyncDisposable {
+  readonly #waiting = new Map<string, PromiseWithResolvers<void>[]>();
+  readonly #stop = new AbortController();
+  readonly #reading: Promise<void>;
+
+  constructor(context: Plugin.Context) {
+    const events = context.event.subscribe({
+      types: [SessionEventType.TextStarted],
+      signal: this.#stop.signal,
+    });
+    const iterator = events[Symbol.asyncIterator]();
+    // Pull at once, so the subscription is live before any request can start a response.
+    const first = iterator.next();
+    this.#reading = (async () => {
+      for (let next = await first; next.done !== true; next = await iterator.next())
+        for (const waiter of this.#waiting.get(next.value.data.sessionID)?.splice(0) ?? [])
+          waiter.resolve();
+    })();
+  }
+
+  /**
+   * Settles when the host next starts a text part of the session. Ask before the response begins.
+   */
+  next(sessionID: string): Promise<void> {
+    const waiter = Promise.withResolvers<void>();
+    this.#waiting.set(sessionID, [...(this.#waiting.get(sessionID) ?? []), waiter]);
+    return waiter.promise;
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    this.#stop.abort();
+    try {
+      await this.#reading;
+    } catch (error) {
+      if (!abortedBy(this.#stop.signal, error)) throw error;
+    }
   }
 }

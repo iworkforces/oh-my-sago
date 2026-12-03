@@ -44,9 +44,9 @@ import { registerSessions } from "../../../src/session/index.js";
 
 const model = clientModel();
 const provider = scriptedProvider(
-  (request) => {
+  (request, response) => {
     observeChatParams(request);
-    return model.script(request);
+    return model.script(request, response);
   },
   [...clientVariants, tunedVariant],
   { [tunedVariant]: tunedVariantSettings },
@@ -60,6 +60,7 @@ export default Plugin.define({
     scope.defer(recordContractWarnings());
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
+    scope.use(model.observe(context));
     const toasts = await context.rpc.register(
       toastRpc,
       toastHandlers(() => ({ ...qualification(context.app.version), unrouted: [] })),

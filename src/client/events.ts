@@ -36,6 +36,7 @@ import {
   types,
   type CatchUpRetry,
   type Connection,
+  type ExpiredRetry,
   type Fragment,
   type NativeEvent,
   type Queued,
@@ -432,6 +433,10 @@ export function clientEvents(
         }
         queue.push(item);
       };
+      // The listener only queues: the ordered consumer decides what an expired retry means.
+      retries.onExpire((sessionID, expected) => {
+        enqueue({ expireRetry: { sessionID, expected } });
+      });
       const cancelCatchUps = (): void => {
         for (const sessionID of catchUpRetries.keys()) cancelCatchUp(sessionID);
       };
@@ -815,6 +820,20 @@ export function clientEvents(
         }
       };
 
+      /**
+       * A retry whose time has passed was sent, though OpenCode 2.4.4 announces an attempt only once
+       * its provider streams. Until then the session reads busy again, on the route, the event
+       * stream and the subagent rows. A stream gap decides nothing: the resync recomputes it.
+       */
+      const expireRetry = async ({ sessionID, expected }: ExpiredRetry): Promise<void> => {
+        const session = sessions.get(sessionID)?.session;
+        if (current?.synced !== true || session === undefined || !isBusy(session)) return;
+        if (!retries.clearIf(sessionID, expected)) return;
+        refreshSubagents([sessionID]);
+        if (holds.status(session, { type: SessionStatusKind.Busy }).type === SessionStatusKind.Busy)
+          await emit(sessionID, status(sessionID, SessionStatusKind.Busy));
+      };
+
       const scheduleCatchUp = (sessionID: string, delay: number): void => {
         const retry: CatchUpRetry = {
           sessionID,
@@ -1116,6 +1135,9 @@ export function clientEvents(
               } else if ("catchUpRetry" in item) {
                 await deliver(events.splice(0));
                 await retryCatchUp(item.catchUpRetry);
+              } else if ("expireRetry" in item) {
+                await deliver(events.splice(0));
+                await expireRetry(item.expireRetry);
               } else if ("early" in item) {
                 await deliver(events.splice(0));
                 await announceHeld(item.early);

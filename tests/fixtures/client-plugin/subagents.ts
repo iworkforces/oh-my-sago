@@ -12,6 +12,7 @@ import { clientEvents } from "../../../src/client/events.js";
 import { createClientBridge } from "../../../src/client/index.js";
 import {
   BackgroundWaits,
+  currentRetry,
   IdleHolds,
   isBusy,
   SessionRetries,
@@ -501,6 +502,73 @@ export async function verifySubagents(
     type: SessionStatusKind.Idle,
   });
   assert.deepEqual(bridge.subagents(retryParent), []);
+
+  // A retried attempt that streams nothing is over once its retry's time has passed. OpenCode 2.4.4
+  // announces an attempt only when its provider streams, so that time is the only signal.
+  const silentParent = await create("subagents silent parent");
+  const silent = await create("silent child", silentParent);
+  model.delayRetries(silent, 2_500);
+  const attempted = model.blocked();
+  const dispatched = log.mark();
+  await start(silent, "CLIENT_SILENT_RESUME CLIENT_CANCEL");
+  await log.until(
+    (event) =>
+      event.type === LegacyEventType.SessionStatus &&
+      event.properties.sessionID === silent &&
+      event.properties.status.type === SessionStatusKind.Retry,
+    "a provider retry that streams nothing",
+    dispatched,
+  );
+  const scheduled = log.mark();
+  const silentRecords = await context.session.context({ sessionID: silent });
+  const silentAssistant = silentRecords.findLast((record) => record.type === RecordType.Assistant);
+  assert.ok(silentAssistant?.retry);
+  const silentRetry = silentAssistant.retry;
+  assert.deepEqual((await client.session.status()).data?.[silent], {
+    type: SessionStatusKind.Retry,
+    attempt: silentRetry.attempt,
+    message: silentRetry.error.message,
+    next: silentRetry.at,
+  });
+  const retryingRows = [
+    {
+      id: silent,
+      title: "silent child",
+      status: "retrying",
+      model: testModel,
+      retry: { attempt: silentRetry.attempt, next: silentRetry.at },
+    },
+  ];
+  assert.deepEqual(bridge.subagents(silentParent), retryingRows);
+  const retrySnapshot = await watch(silentParent);
+  assert.deepEqual(retrySnapshot.rows, retryingRows);
+  // Nothing streams from here on, so only the retry's time passing can make the child busy again.
+  await log.until(
+    (event) =>
+      event.type === LegacyEventType.SessionStatus &&
+      event.properties.sessionID === silent &&
+      event.properties.status.type === SessionStatusKind.Busy,
+    "the retry's time to pass",
+    scheduled,
+  );
+  await raceAbort(AbortSignal.timeout(10_000), attempted);
+  assert.deepEqual((await client.session.status()).data?.[silent], {
+    type: SessionStatusKind.Busy,
+  });
+  const silentRows = [running(silent, "silent child")];
+  assert.deepEqual(bridge.subagents(silentParent), silentRows);
+  assert.deepEqual((await watch(silentParent, retrySnapshot.cursor)).rows, silentRows);
+  // A resync reads the record that still names the passed retry, and must not bring it back.
+  assert.equal(
+    currentRetry(
+      await context.session.get({ sessionID: silent }),
+      await context.session.context({ sessionID: silent }),
+    ),
+    undefined,
+  );
+  assert.equal((await context.session.interrupt({ sessionID: silent })).interrupted, true);
+  await log.until(idleOf(silent), "the silent retry's interrupted idle", dispatched);
+  assert.deepEqual(bridge.subagents(silentParent), []);
 
   // A child idle while its background shell runs waits, until the shell's notice runs it again.
   // Its row names the kinds of work it owns, in a fixed order, and never a descendant's.
