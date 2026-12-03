@@ -58,20 +58,112 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
 4. Emit one JSON result on stdout and put diagnostics on stderr. The caller checks
    `expect(result.exitCode, result.stderr).toBe(0)` before comparing the parsed JSON.
 
+## Canary release selection
+
+The canaries follow every stable release published after the highest `qualified` entry, never
+npm's dist-tags; the `latest` modes are gone. `candidate_versions` in
+[compat-versions.sh](../../scripts/compat-versions.sh) reads the full version list with one
+`npm view NAME versions --json` per attempt, also when the registry answers with a bare string
+for a single version. It keeps the versions that match `stable`, so hyphenated prereleases and
+development snapshots never run, and sorts them by their numbers rather than registry order. A
+stable release with the same numbers as a qualified prerelease counts as newer. When more than
+`candidate_cap` (6) remain, it keeps the oldest five and the newest.
+`require_published` is the publication check of every `exact` run.
+
+These helpers fail with distinct messages naming the package and exit statuses: 1 for invalid
+input, 2 for a package that is not on the registry, 3 for a version that was never published,
+and 4 when all three attempts fail, which takes under 90 s. Only absence from a list the registry
+returned means a version was never published; a failed request never does. The scripts call them
+inside their isolated environment, so the scratch npm cache and registry settings apply.
+
+## Promoted legs and verdicts
+
+A canary leg proves the configuration users get once a release is promoted. Every OmO leg, joint
+leg and host `promoted` leg runs from a scratch copy of the checkout. After the copy's frozen install
+and before any scenario, `promote_qualified` in [compat-versions.sh](../../scripts/compat-versions.sh)
+adds each version the leg runs to the copied manifest's `qualified` list, a no-op for a listed one, so
+the copied sources read it as listed with no source change. The real `package.json` and `bun.lock`
+never change.
+
+A candidate host, one the original manifest does not list, also gets `check_host_types` after its
+install and before its scenarios. In its own scratch copy, never the scenario checkout, it installs
+that host's published `@opencode/*` packages that `src` imports and the `effect` its `@opencode/plugin`
+pins, then runs `tsc -p tsconfig.build.json` with a scratch `--outDir`, so `isolatedDeclarations` errors
+count. `bun run typecheck` is no substitute: it covers tests and uses the repository's own `effect`.
+Listed hosts skip it.
+
+Each leg ends with one JSON verdict, printed as the last line on stdout. When
+`OMSAGO_COMPAT_VERDICT` holds an absolute path, the leg also writes it there, outside the scratch tree
+the script deletes. The script reads the variable before `env -i` and passes it to the isolated leg
+as an argument. The leg writes the verdict from its `EXIT` trap once its versions are resolved, so
+`candidates` and a failed resolution write none.
+
+```text
+{"schema":1,"canary":"joint","result":"fail","stage":"types","checks":[{"host":"2.4.4","omo":"5.1.92","qualified":true,"stage":"types","result":"fail"}]}
+```
+
+`canary` is `host`, `omo` or `joint`. Each check is one CLI and OmO pair the leg ran, and `qualified`
+says whether the manifest the leg ran with lists both. A failed check names its stage, and the
+leg reports the stage of its first failed check:
+
+- `install`: preparing the checkout or installing a package failed.
+- `types`: the candidate host's packages reject the sources.
+- `identity`: the runner could not establish which packages were installed and resolved.
+- `scenario`: a scenario failed, or `tests/omo-files.test.ts` in an OmO leg.
+- `notices`: a scenario retained a notice that neither its design nor the run's unlisted status
+  explains.
+
+The runners report the stage through a private exit status: 20 for identity, 21 for notices and
+any other failure for scenario. The scripts translate it and never forward it: a failed leg
+exits 1, and statuses 2 to 4 still come only from the version resolver. Each workflow job that
+runs legs appends the verdict to its job summary and uploads it as a `verdict-*` artifact, both
+also when the leg fails.
+
+## Retained notices
+
+A scenario that loads omsago's server entry passes `{ notices: "<name>" }` as the fourth argument of
+`cliHost`. As that host stops, `cliHost` reads the notices the plugin retained through the `omsago`
+RPC's `notices` method and writes one `omsago-compat-notices ` line of JSON to stderr: the scenario
+name, the host's number in start order, and its notices, or an error marker when they could not be
+read, never an empty list. [compat-notices.ts](compat-notices.ts) writes and parses these lines
+(`compatNoticesSnapshots`). The receipts on stdout and the scenarios' own assertions don't change.
+
+[omsg.test.ts](../omsg.test.ts) checks that every host of the pinned OmO's scenarios reported and
+holds no `contract\n` drift notice. The three canary runners read the lines before they assert a
+receipt, through `requireExplainedNotices`, and exit with status 21 when a scenario retained a
+notice that neither its design nor the run explains. `qualification` explains itself on an unlisted
+run, which `compatUnlisted` reads from the manifest of the checkout the run executes from, so a
+promoted run that raises it fails. A runner lists the notices a scenario provokes on purpose: the
+packaged scenario keeps `qualification` because it lists only `0.0.0-fixture` as qualified OmO, and
+the mentions scenario keeps the `legacy request` drift because it sends malformed message bodies and
+asserts their 400s. A host that could not report fails a run only when its scenario succeeded, so a
+scenario that died early reports its own failure. The identity assertions run through
+`compatIdentity`, which exits with status 20.
+
 ## Upstream host canary
 
-The separate `host-compat.yml` workflow runs every host in the manifest's `qualified` list plus the
-public npm `latest` stable weekly, one matrix job per version, or one exact version on manual
-dispatch. A `latest` that is already listed still runs: this is the only scheduled run of the
-cancellation probe. It never changes the plugin's locked dependencies or triggers release.
-To run the same probes locally, install `@opencode/cli@<exact-version>` with `npm install --prefix`
+The separate `host-compat.yml` workflow runs weekly every host in the manifest's `qualified` list
+as a `listed` leg and each candidate as two legs, `unlisted` and `promoted`, one matrix job per leg.
+On manual dispatch it runs a listed version as one `listed` leg and any other as the two candidate
+legs. Every listed host keeps running: this is the only scheduled run of the cancellation probe.
+The `versions` job builds the matrix and fails a dispatched version that was never published
+before any install. Each leg runs `bash scripts/host-compat.sh MODE VERSION` in the same `env -i`
+isolation as the other canaries, and the script rejects a mode that disagrees with the list.
+`listed` and `unlisted` legs run from the workspace checkout, whose frozen install only refreshes
+`node_modules`. The unlisted leg keeps the original-bytes image fallback covered on a real host,
+and its verdict says it ran unqualified. A `promoted` leg runs `tests/fixtures/host-compat.ts` from a
+scratch copy whose manifest lists the candidate, after the `types` check, so the candidate gets
+the private image normalization of a listed host. No leg changes the plugin's locked dependencies
+or triggers release.
+To run the same probes without the script, install `@opencode/cli@<exact-version>` with `npm install --prefix`
 in an independent temporary directory with `--ignore-scripts`, temporary HOME and cache. Run
 `OMSAGO_HOST_PREFIX=<absolute-prefix> bun run tests/fixtures/host-compat.ts <exact-version>`.
 Only the host prefix is forwarded into the isolated scenario environment. The runner checks a
 missing child install cannot fall back to an ancestor and reports each validated child executable.
 
-The packed server/API/TUI and mention fixtures run on every candidate. Only the listed hosts are
-qualified for private normalized-image identity; other hosts must preserve legacy ID/MIME only
+The packed server/API/TUI and mention fixtures run on every leg. Only the hosts the running
+checkout's manifest lists, including a promoted candidate, are qualified for private
+normalized-image identity; other hosts must preserve legacy ID/MIME only
 when the stored bytes match. The fixtures read the list through
 [qualification.ts](../../src/qualification.ts), as the plugin does, and the packed scenario checks
 that the installed `dist` finds it. The cancellation probe checks caller abandonment before and during native
@@ -82,14 +174,21 @@ candidate to interrupt the native calls themselves when their signal aborts.
 ## Upstream OmO canary
 
 The separate [OmO compatibility workflow](../../.github/workflows/omo-compat.yml) checks every OmO
-in the manifest's `qualified` list and the public npm `latest` stable weekly, or an exact published
-`oh-my-openagent` version on manual dispatch. The OpenCode CLI stays at the repository's frozen
-pin. To run the same check locally:
+in the manifest's `qualified` list weekly and runs each candidate as its own `exact` job, or an
+exact published `oh-my-openagent` version on manual dispatch. Its `resolve` job lists the
+candidates, and the candidate job is skipped when there are none. The OpenCode CLI stays at the
+repository's frozen pin. Every leg runs promoted, with one verdict check per OmO version. To run
+the same check locally, optionally with `OMSAGO_COMPAT_VERDICT=/absolute/path.json`:
 
 ```sh
+bash scripts/omo-compat.sh candidates
 bash scripts/omo-compat.sh exact 5.1.84
 bash scripts/omo-compat.sh listed
 ```
+
+`candidates` prints one JSON array of versions on stdout, diagnostics on stderr, and installs
+nothing. `exact` first checks the version against the version patterns and then that it was
+published, so `exact 5.1.87` fails at once with exit status 3.
 
 The runner installs each candidate separately, links it only into a disposable frozen checkout,
 and rejects a resolution outside that exact install. `listed` reads the list from that checkout's
@@ -101,11 +200,17 @@ ordinary pinned test suite or triggers a release.
 ## Joint upstream canary
 
 The [joint compatibility workflow](../../.github/workflows/joint-compat.yml) exercises
-queued delegation and managed planning with both candidate packages. Its weekly run skips
-installation only when both npm stable tags are already in the manifest's `qualified` list.
+queued delegation and managed planning with both candidate packages. Its weekly run checks the
+listed pairs and runs each pair from `bash scripts/joint-compat.sh candidates` as its own
+`exact` job: each new host with every listed OmO, each new OmO with every listed host, and the
+newest new host with the newest new OmO. The cap applies to each package before pairing. With no
+pair left, `candidates` prints "No upstream drift" on stderr and `[]` on stdout, and the
+candidate job is skipped.
 `bash scripts/joint-compat.sh listed` checks every listed host with every listed OmO. To rerun a
 known pair, use `bash scripts/joint-compat.sh exact 2.4.3 5.1.86`. Each scenario reports the actual CLI
-executable and the OmO entry resolved from the plugin source inside that CLI.
+executable and the OmO entry resolved from the plugin source inside that CLI. Every leg runs
+promoted, and a pair whose host the original manifest does not list gets the `types` check after
+its install and before its scenarios.
 
 ## Timeouts and cleanup
 

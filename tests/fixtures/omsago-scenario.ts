@@ -65,25 +65,30 @@ const sources = ["./provider-plugin/", "./omsago-plugin/"].map((path) =>
 const defaultAgent = "omsago-own";
 const modelAgent = "omsago-own-model";
 const deniedDirectory = "/omsago-denied/**";
-await using host = await cliHost(directory, sources, {
-  agent: {
-    [defaultAgent]: {
-      mode: AgentMode.Primary,
-      description: "The user's own default agent",
-      model: `${highModel.providerID}/${highModel.id}`,
+await using host = await cliHost(
+  directory,
+  sources,
+  {
+    agent: {
+      [defaultAgent]: {
+        mode: AgentMode.Primary,
+        description: "The user's own default agent",
+        model: `${highModel.providerID}/${highModel.id}`,
+      },
+      [modelAgent]: {
+        mode: AgentMode.Primary,
+        description: "The user's own agent with its own model",
+        model: `${highModel.providerID}/${highModel.id}`,
+      },
     },
-    [modelAgent]: {
-      mode: AgentMode.Primary,
-      description: "The user's own agent with its own model",
-      model: `${highModel.providerID}/${highModel.id}`,
+    default_agent: defaultAgent,
+    permission: {
+      webfetch: PermissionEffect.Deny,
+      external_directory: { [deniedDirectory]: PermissionEffect.Deny },
     },
   },
-  default_agent: defaultAgent,
-  permission: {
-    webfetch: PermissionEffect.Deny,
-    external_directory: { [deniedDirectory]: PermissionEffect.Deny },
-  },
-});
+  { notices: "omsago" },
+);
 const plugins = await host.request("/api/plugin");
 const agents = z
   .object({

@@ -53,9 +53,14 @@ const sources = ["./provider-plugin/", "./omsago-plugin/"].map((path) =>
   fileURLToPath(new URL(path, import.meta.url)),
 );
 // OmO denies `task` globally and allows it for its own primary agents, so native Build opts in.
-await using host = await cliHost(directory, sources, {
-  agent: { [NativeAgentName.Build]: { permission: { task: PermissionEffect.Allow } } },
-});
+await using host = await cliHost(
+  directory,
+  sources,
+  {
+    agent: { [NativeAgentName.Build]: { permission: { task: PermissionEffect.Allow } } },
+  },
+  { notices: "omsago-planning" },
+);
 const stateFiles = async () =>
   (
     await Array.fromAsync(

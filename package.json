@@ -1,6 +1,6 @@
 {
   "name": "omsago",
-  "version": "1.1.123",
+  "version": "1.1.130",
   "description": "It codes like a SWEE would, another lobster way 🦞",
   "keywords": [
     "coding-agent",
@@ -57,11 +57,11 @@
     "@opencode/ai": "2.4.3",
     "@opencode/plugin": "2.4.3",
     "jsonc-parser": "3.3.1",
-    "oh-my-openagent": "5.1.90",
+    "oh-my-openagent": "5.1.92",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@ai-sdk/provider": "4.0.39",
+    "@ai-sdk/provider": "4.0.40",
     "@opencode-ai/plugin": "1.19.6",
     "@opencode/cli": "2.4.3",
     "@opencode/schema": "2.4.3",
@@ -72,7 +72,7 @@
     "@tsconfig/node26": "26.0.2",
     "@types/bun": "1.4.5",
     "@types/node": "26.6.11",
-    "effect": "4.1.7",
+    "effect": "4.2.0",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
@@ -82,7 +82,7 @@
   "peerDependencies": {
     "@opentui/core": "0.9.9 || 0.9.12",
     "@opentui/solid": "0.9.9 || 0.9.12",
-    "effect": "4.1.0 || 4.1.7",
+    "effect": "4.1.0 || 4.2.0",
     "solid-js": "1.9.17 || 1.9.20"
   },
   "peerDependenciesMeta": {
@@ -102,7 +102,7 @@
       "2.4.3"
     ],
     "oh-my-openagent": [
-      "5.1.90"
+      "5.1.92"
     ]
   }
 }

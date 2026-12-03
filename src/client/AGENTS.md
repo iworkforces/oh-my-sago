@@ -105,6 +105,13 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   background task header (it still counts as a notice), a registry task that fails even the
   general `registryTask` shape (later attempts are normal), or an unreadable continuation
   marker (it still means no stop).
+- Report OmO's text only behind a fixed anchor this build knows, so errors and user text stay
+  quiet: task metadata with a `backgroundTaskId` no task shape accepts (`background_output`'s
+  read of a task not yet started is a known shape that needs nothing), and a `call_omo_agent`
+  result that opens with the launch sentence but doesn't parse. Both still do nothing.
+- A Zod rejection the route answers with 400 reports `legacy request` with the operation, named
+  from the method and fixed route names only, and each issue's path and code. Never put IDs,
+  request values or Zod messages in it; the 400's status and body don't change.
 
 See [client.test.ts](../../tests/client.test.ts) for compatibility coverage of route contracts,
 reload handoff, location scoping, and event recovery.

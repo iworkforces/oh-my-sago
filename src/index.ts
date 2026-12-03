@@ -4,14 +4,24 @@ import { legacySkill } from "./client/discovery.js";
 import { createClientBridge } from "./client/index.js";
 import { readOmoConfig } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
-import { warnOnce } from "./drift.js";
+import { forgetWarning, warnOnce } from "./drift.js";
 import { LegacyTool, ToastVariant } from "./enums.js";
 import { routedLegacyHooks, unsupportedLegacyHooks } from "./hooks.js";
 import { pluginID } from "./plugin-id.js";
-import { warnUnqualified } from "./qualification.js";
+import { qualification, warnUnqualified } from "./qualification.js";
 import { registerSessions } from "./session/index.js";
 import { subagentsRpc } from "./subagents.js";
-import { publishNotices, retainNotice, retainedNotices, toastRpc } from "./toast.js";
+import {
+  type CompatibilityNotice,
+  claimedNotices,
+  noHooksNotice,
+  noticeTitles,
+  publishNotices,
+  retainNotice,
+  toastHandlers,
+  toastRpc,
+  withdrawNotice,
+} from "./toast.js";
 import { registerUserDiscovery } from "./user-discovery.js";
 
 const backgroundNotificationHook = "background-notification" satisfies HookName;
@@ -20,7 +30,14 @@ const plugin: Plugin.Plugin = Plugin.define({
   id: pluginID,
   async setup(context) {
     await using stack = new AsyncDisposableStack();
-    const toasts = await context.rpc.register(toastRpc, { notices: retainedNotices });
+    // This location's claims on the notices of causes it meets. The key stays in this process.
+    const claim = context.location.directory;
+    // What `status` reports: the unrouted hooks of this location's last successful setup.
+    let reported: readonly string[] = [];
+    const toasts = await context.rpc.register(
+      toastRpc,
+      toastHandlers(() => ({ ...qualification(context.app.version), unrouted: reported })),
+    );
     stack.defer(toasts.dispose);
     stack.defer(publishNotices(toasts.events));
     warnUnqualified(context.app.version);
@@ -46,20 +63,34 @@ const plugin: Plugin.Plugin = Plugin.define({
     const hooks = await omoPlugin(omoInput, context.options);
     if (hooks.dispose !== undefined) stack.defer(hooks.dispose);
     const hookKeys = Object.keys(hooks);
+    const met = new Set<string>();
     if (hookKeys.length === 0) {
       const message =
         "omsago: OmO did not start. Remove the extra oh-my-openagent or oh-my-opencode entry from your OpenCode plugins; omsago loads OmO itself.";
-      if (retainNotice({ noticeID: "omo.no-hooks", message, variant: ToastVariant.Error }))
-        console.warn(message);
+      const notice: CompatibilityNotice = {
+        noticeID: noHooksNotice,
+        message,
+        variant: ToastVariant.Error,
+        kind: "no-hooks",
+        title: noticeTitles["no-hooks"],
+      };
+      if (retainNotice(notice, claim)) console.warn(message);
+      met.add(noHooksNotice);
     }
     const unrouted = hookKeys
       .filter((key) => !routedLegacyHooks.has(key) && !unsupportedLegacyHooks.has(key))
       .sort();
-    if (unrouted.length > 0)
+    if (unrouted.length > 0) {
+      const noticeID = `unrouted-hooks\n${unrouted.join("\n")}`;
       warnOnce(
-        `unrouted-hooks\n${unrouted.join("\n")}`,
+        "unrouted-hooks",
+        noticeID,
         `omsago: OmO returned hooks this build does not route: ${unrouted.join(", ")}.`,
+        undefined,
+        { claim },
       );
+      met.add(noticeID);
+    }
     // OmO aborts its child sessions through the legacy client while it shuts down, so events stop
     // before its dispose and the transport closes only after it.
     stack.defer(bridge.stop);
@@ -80,6 +111,7 @@ const plugin: Plugin.Plugin = Plugin.define({
     const hashline = edit !== undefined && "filePath" in edit.args && "edits" in edit.args;
     if (hashline)
       warnOnce(
+        "hashline-edit",
         "hashline-edit",
         "omsago: OmO hashline_edit is unsupported on OpenCode v2. Keeping the host's native edit tool when available; set hashline_edit to false to stop this warning.",
       );
@@ -108,6 +140,11 @@ const plugin: Plugin.Plugin = Plugin.define({
       agentTuning: domains.tuning,
     });
     setupSkills = undefined;
+    // Only a successful setup releases this location's claims on the causes it no longer meets. A
+    // notice goes once no location claims it, and its cause can then raise it again.
+    reported = unrouted;
+    for (const noticeID of claimedNotices(claim))
+      if (!met.has(noticeID) && withdrawNotice(noticeID, claim)) forgetWarning(noticeID);
     const owned = stack.move();
     return () => owned.disposeAsync();
   },

@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      versions: ${{ steps.list.outputs.versions }}
+      matrix: ${{ steps.list.outputs.matrix }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,21 +29,32 @@ jobs:
         id: list
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          npm_config_registry: https://registry.npmjs.org
         shell: bash
         run: |
           set -euo pipefail
           source scripts/compat-versions.sh
+          listed=$(qualified_versions package.json @opencode/cli)
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            latest=$(npm view @opencode/cli dist-tags.latest)
-            [[ "$latest" =~ ^$stable$ ]] || { echo 'latest is not an exact stable version' >&2; exit 1; }
-            # A listed latest still runs: this is the only scheduled run of the cancellation probe.
-            listed=$(qualified_versions package.json @opencode/cli)
-            versions=$(printf '%s\n%s\n' "$listed" "$latest" | awk '!seen[$0]++' | jq -Rnc '[inputs]')
+            # Every listed host still runs: this is the only scheduled run of the cancellation probe.
+            # Each stable release above the highest listed one runs as two legs: unlisted from the
+            # workspace checkout and promoted from a scratch copy whose manifest lists it.
+            candidates=$(candidate_versions package.json @opencode/cli)
+            matrix=$(jq -nc --arg listed "$listed" --argjson candidates "$candidates" '{include: (
+              [$listed | split("\n")[] | {version: ., mode: "listed"}]
+              + [$candidates[] | {version: ., mode: ("unlisted", "promoted")}])}')
           else
             [[ "$REQUESTED_VERSION" =~ ^$exact$ ]] || { echo 'Expected an exact CLI version' >&2; exit 1; }
-            versions=$(jq -nc --arg version "$REQUESTED_VERSION" '[$version]')
+            # A version that was never published fails here, before any leg installs anything.
+            require_published @opencode/cli "$REQUESTED_VERSION"
+            modes='["unlisted", "promoted"]'
+            if is_member "$listed" "$REQUESTED_VERSION"; then
+              modes='["listed"]'
+            fi
+            matrix=$(jq -nc --arg version "$REQUESTED_VERSION" --argjson modes "$modes" \
+              '{include: [$modes[] | {$version, mode: .}]}')
           fi
-          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   host-compat:
     needs: versions
@@ -51,8 +62,8 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        version: ${{ fromJSON(needs.versions.outputs.versions) }}
+      # Each leg is one {version, mode} entry; the listed hosts make it non-empty.
+      matrix: ${{ fromJSON(needs.versions.outputs.matrix) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,20 +78,32 @@ jobs:
       - name: Exercise the isolated candidate host
         env:
           VERSION: ${{ matrix.version }}
+          MODE: ${{ matrix.mode }}
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-host-${{ matrix.mode }}-${{ matrix.version }}.json
+        run: bash scripts/host-compat.sh "$MODE" "$VERSION"
+
+      - name: Summarize verdict
+        if: always()
+        env:
+          OMSAGO_COMPAT_VERDICT: ${{ runner.temp }}/verdict-host-${{ matrix.mode }}-${{ matrix.version }}.json
         shell: bash
         run: |
           set -euo pipefail
-          source scripts/compat-versions.sh
-          [[ "$VERSION" =~ ^$exact$ ]] || { echo 'Expected an exact CLI version' >&2; exit 1; }
-          scratch=$(mktemp -d "$RUNNER_TEMP/host-compat.XXXXXXXX")
-          trap 'rm -rf -- "$scratch"' EXIT
-          export HOME="$scratch/home" TMPDIR="$scratch/tmp" OMSAGO_HOST_PREFIX="$scratch/host"
-          export npm_config_cache="$scratch/npm-cache" npm_config_registry=https://registry.npmjs.org
-          export BUN_INSTALL_CACHE_DIR="$scratch/bun-install" NODE_COMPILE_CACHE="$scratch/node-cache"
-          export BUN_RUNTIME_TRANSPILER_CACHE_PATH="$scratch/bun-transpiler"
-          mkdir -p "$HOME" "$TMPDIR" "$OMSAGO_HOST_PREFIX"
+          if [[ -f "$OMSAGO_COMPAT_VERDICT" ]]; then
+            {
+              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none")"' "$OMSAGO_COMPAT_VERDICT"
+              echo '```json'
+              jq . "$OMSAGO_COMPAT_VERDICT"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No verdict at $OMSAGO_COMPAT_VERDICT"
+          fi
 
-          bun install --frozen-lockfile --ignore-scripts
-          npm install --prefix "$OMSAGO_HOST_PREFIX" --ignore-scripts --no-audit --no-fund \
-            --no-save --package-lock=false "@opencode/cli@$VERSION"
-          bun run tests/fixtures/host-compat.ts "$VERSION"
+      - name: Upload verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verdict-host-${{ matrix.mode }}-${{ matrix.version }}
+          path: ${{ runner.temp }}/verdict-host-${{ matrix.mode }}-${{ matrix.version }}.json
+          if-no-files-found: warn

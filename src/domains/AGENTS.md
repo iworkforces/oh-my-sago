@@ -64,6 +64,11 @@ to native OpenCode v2 registrations.
   legacy after-hook fails. Check OmO's `skill` requests by OpenCode skill ID, and OmO's own skill named like one as `omo:<name>`. Check a
   `skill_mcp` call as `skill_mcp` on `<server>_<operation>` before OmO runs it. Report
   `skill://<id>` as the base directory of an OpenCode skill without a file.
+- Report OmO's text through [drift.ts](../drift.ts) only behind a fixed anchor, so error strings and
+  user text stay quiet. A skill result that opens with `## Skill: ` but whose header `withSkillBase` can't
+  read reports `skill header` drift once. A task result that opens with OmO's completion line but
+  whose `task_metadata` footer `completedChild` can't read reports `task footer` drift once. Each
+  still returns what it returned before.
 - [value.ts](value.ts) owns tool aliases and the `path` / `filePath` round trip for
   read, write, and edit. Alias only names that differ: native `shell` is legacy `bash`, and native
   `patch` is legacy `apply_patch`, which takes the same `patchText`. `nativeArguments` restores

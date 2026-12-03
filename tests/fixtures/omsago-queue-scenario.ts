@@ -39,18 +39,23 @@ const sources = ["./queue-provider-plugin/", "./omsago-plugin/"].map((path) =>
   fileURLToPath(new URL(path, import.meta.url)),
 );
 const agent = "queue-parent";
-await using host = await cliHost(directory, sources, {
-  // OmO denies `task` globally and allows it for its own primary agents, as this parent needs.
-  agent: {
-    [agent]: {
-      mode: AgentMode.Primary,
-      description: "The isolated queue test parent",
-      permission: { task: PermissionEffect.Allow },
+await using host = await cliHost(
+  directory,
+  sources,
+  {
+    // OmO denies `task` globally and allows it for its own primary agents, as this parent needs.
+    agent: {
+      [agent]: {
+        mode: AgentMode.Primary,
+        description: "The isolated queue test parent",
+        permission: { task: PermissionEffect.Allow },
+      },
     },
+    default_agent: agent,
+    experimental: { todo: true },
   },
-  default_agent: agent,
-  experimental: { todo: true },
-});
+  { notices: "omsago-queue" },
+);
 
 const session = z.object({
   id: z.string(),

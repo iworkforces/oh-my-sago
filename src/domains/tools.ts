@@ -21,6 +21,7 @@ import { mcpAction } from "./mcp.js";
 import { nativeAction } from "./permissions.js";
 import { LegacyTool, NativeAction, NativeTool, ToolContentKind } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
+import { driftedContract } from "../drift.js";
 import { LegacyHook, NativeSessionHook, NativeToolHook } from "../hooks.js";
 import { nativeTodoListKey } from "../native-todo.js";
 
@@ -33,6 +34,7 @@ const skillMcpCall = z.object({
   resource_name: z.string().optional(),
   prompt_name: z.string().optional(),
 });
+const skillHeader = "## Skill: ";
 const loadedSkill = /^## Skill: (.*)\n\n\*\*Base directory\*\*: (.*)\n/;
 /** Sees what legacy tools and commands do in a session. */
 export interface LegacyObserver {
@@ -86,6 +88,8 @@ function skillResource(skills: readonly SkillInfo[], name: string): string {
  */
 async function withSkillBase(context: Plugin.Context, output: string): Promise<string> {
   const loaded = loadedSkill.exec(output);
+  if (loaded === null && output.startsWith(skillHeader))
+    driftedContract("skill header", { anchor: skillHeader });
   if (loaded === null || loaded[2] !== process.cwd()) return output;
   const [header, name] = loaded;
   let skills: readonly SkillInfo[];

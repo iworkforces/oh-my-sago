@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempDisposableSync,
@@ -14,6 +14,7 @@ import { finishedTasks, isNotice, unknownNoticeHeaders } from "../src/client/not
 import { omoTaskTtlMs, readOmoConfig, stoppedSince } from "../src/client/omo-files.js";
 import { defaultIdleHoldBounds } from "../src/client/sessions.js";
 import { restrictOmoToolPrompt } from "../src/session/omo-tool-prompt.js";
+import { retainedNotices } from "../src/toast.js";
 
 interface ConfigCase {
   readonly directory: string;
@@ -54,6 +55,17 @@ async function readWithOmo(root: string, cases: readonly ConfigCase[]) {
   ]);
   expect(exitCode, stderr).toBe(0);
   return omoBundle.parse(JSON.parse(stdout));
+}
+
+/** The details of the warnings logged while `run` runs, which the console doesn't show. */
+function warningsDuring(run: () => void): unknown[] {
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  try {
+    run();
+    return warn.mock.calls.map(([, details]: unknown[]) => details);
+  } finally {
+    warn.mockRestore();
+  }
 }
 
 function writeConfig(directory: string, name: string, config: string): void {
@@ -277,20 +289,52 @@ test("OmO's cached tool inventory is filtered for each request", async () => {
   const { toolPrompt } = await readWithOmo(realpathSync(fixture.path), []);
   expect(toolPrompt).toContain("- patch: Apply a patch.");
   expect(toolPrompt).toContain("- edit: Edit a file.");
-  const patch = restrictOmoToolPrompt(toolPrompt, new Set(["patch", "grep"]));
-  expect(patch).toContain("- patch: Apply a patch.");
-  expect(patch).toContain("- grep: Search content.");
-  expect(patch).not.toContain("- edit: Edit a file.");
-  expect(patch).toContain("Use `patch` for ALL file edits and creations");
-  const edit = restrictOmoToolPrompt(toolPrompt, new Set(["edit", "write"]));
-  expect(edit).toContain("- edit: Edit a file.");
-  expect(edit).toContain("- write: Write a file.");
-  expect(edit).not.toContain("- patch: Apply a patch.");
-  expect(edit).not.toContain("Specialized search available this turn:");
-  const denied = restrictOmoToolPrompt(toolPrompt, new Set());
-  expect(denied).not.toContain("## Available Tools");
-  expect(denied).not.toContain("for ALL file edits and creations");
-  expect(denied).toContain("Fixture agent role.");
+  // The installed OmO's inventory is what this build reads, so filtering it reports no drift.
+  const warnings = warningsDuring(() => {
+    const patch = restrictOmoToolPrompt(toolPrompt, new Set(["patch", "grep"]));
+    expect(patch).toContain("- patch: Apply a patch.");
+    expect(patch).toContain("- grep: Search content.");
+    expect(patch).not.toContain("- edit: Edit a file.");
+    expect(patch).toContain("Use `patch` for ALL file edits and creations");
+    const edit = restrictOmoToolPrompt(toolPrompt, new Set(["edit", "write"]));
+    expect(edit).toContain("- edit: Edit a file.");
+    expect(edit).toContain("- write: Write a file.");
+    expect(edit).not.toContain("- patch: Apply a patch.");
+    expect(edit).not.toContain("Specialized search available this turn:");
+    const denied = restrictOmoToolPrompt(toolPrompt, new Set());
+    expect(denied).not.toContain("## Available Tools");
+    expect(denied).not.toContain("for ALL file edits and creations");
+    expect(denied).toContain("Fixture agent role.");
+  });
+  expect(warnings).toEqual([]);
+}, 60_000);
+
+test("an inventory OmO lists in a form this build doesn't read reports drift once and stays as is", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-tools-drift-"));
+  const { toolPrompt } = await readWithOmo(realpathSync(fixture.path), []);
+  const heading = "## Available Tools";
+  const start = toolPrompt.indexOf(heading);
+  const inventory = toolPrompt.slice(start, toolPrompt.indexOf("\n## ", start) + 1);
+  const offered = new Set(["patch"]);
+  // OmO lists `(none)` when it has no tools, and a request without OmO's frame, such as a title
+  // request, isn't OmO's inventory.
+  const empty = toolPrompt.replace(inventory, `${heading}\n\n(none)\n\n`);
+  const quiet = warningsDuring(() => {
+    expect(restrictOmoToolPrompt(empty, offered)).toContain(`${heading}\n\n(none)\n`);
+    expect(restrictOmoToolPrompt(inventory, offered)).toBe(inventory);
+  });
+  expect(quiet).toEqual([]);
+
+  const regrouped = inventory.replace("### Search\n", "### Fixture Group\n");
+  expect(regrouped).not.toBe(inventory);
+  const drifted = toolPrompt.replace(inventory, regrouped);
+  const reported = warningsDuring(() => {
+    expect(restrictOmoToolPrompt(drifted, offered)).toContain(regrouped);
+    expect(restrictOmoToolPrompt(drifted, offered)).toContain(regrouped);
+  });
+  expect(reported).toEqual([{ contract: "tool inventory", anchor: heading }]);
+  const { notices } = await retainedNotices();
+  expect(notices.filter(({ noticeID }) => noticeID === "contract\ntool inventory")).toHaveLength(1);
 }, 60_000);
 
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {

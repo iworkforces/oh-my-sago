@@ -9,6 +9,7 @@ import type { LegacyEvent } from "../../../src/client/events.js";
 import { type ClientBridgeOptions, createClientBridge } from "../../../src/client/index.js";
 import { finishedTasks, taskTitles } from "../../../src/client/notices.js";
 import { stoppedSince } from "../../../src/client/omo-files.js";
+import { promptBody } from "../../../src/client/requests.js";
 import { IdleHolds, isBusy } from "../../../src/client/sessions.js";
 import { ClientSessionState, clientMetadata } from "../../../src/client/state.js";
 import { forSession } from "../../../src/client/toast-session.js";
@@ -2004,9 +2005,50 @@ export async function verifyTurns(
     bridge.observer.command(sessionID, "stop-continuation", 0);
     assert.equal(stoppedSince(context.location.directory, sessionID, 0), false);
   }
+  // OmO's background_output names a task it has yet to start without a session or a prompt, and a
+  // failed call_omo_agent launch has no launch sentence; neither is drift. Task metadata missing a
+  // task's fields and a launch sentence naming a malformed task are, and change nothing else.
+  const known = contractWarnings.length;
+  bridge.observer.toolMetadata(driftParent.id, {
+    backgroundTaskId: "bg_0000e001",
+    agent: "explore",
+    category: undefined,
+    description: "pending task",
+  });
+  bridge.observer.toolResult(
+    driftParent.id,
+    "call_omo_agent",
+    "Failed to launch background agent task: fixture failure",
+  );
+  assert.equal(contractWarnings.length, known);
+  for (const sessionID of [driftParent.id, (await create()).id]) {
+    bridge.observer.toolMetadata(sessionID, { backgroundTaskId: "bg_0000e002", agent: "explore" });
+    bridge.observer.toolResult(sessionID, "call_omo_agent", agentResult("bg_drift", drifted));
+  }
+  assert.deepEqual(await reportCounts(driftParent.id, [drifted]), [1]);
+  // A rejected request still answers 400 with the strict schema's message; the agent tuning probe's
+  // rejection reported first.
+  const refusedBody = { parts: [], fallbackModel: "fixture" };
+  const refused = await client.session.promptAsync({
+    path: { id: driftParent.id },
+    body: refusedBody,
+  });
+  assert.equal(refused.response.status, 400);
+  assert.deepEqual(refused.error, {
+    name: ErrorName.BadRequest,
+    data: { message: promptBody.safeParse(refusedBody).error?.message },
+  });
   assert.deepEqual(
     contractWarnings.map(([message, details]) => [message, details]),
     [
+      [
+        "omsago: OmO's legacy request does not match what this build expects",
+        {
+          contract: "legacy request",
+          operation: "POST /session/{id}/prompt_async",
+          issues: [{ path: [], code: "unrecognized_keys" }],
+        },
+      ],
       [
         "omsago: OmO's background task notice header does not match what this build expects",
         { contract: "background task notice header", header: "[BACKGROUND TASK SUPERSEDED]" },
@@ -2024,6 +2066,17 @@ export async function verifyTurns(
         {
           contract: "continuation marker",
           path: join(markers, `${driftParent.id}.json`),
+        },
+      ],
+      [
+        "omsago: OmO's task metadata does not match what this build expects",
+        { contract: "task metadata", anchor: "backgroundTaskId" },
+      ],
+      [
+        "omsago: OmO's call_omo_agent result does not match what this build expects",
+        {
+          contract: "call_omo_agent result",
+          anchor: "Background agent task launched successfully.",
         },
       ],
     ],

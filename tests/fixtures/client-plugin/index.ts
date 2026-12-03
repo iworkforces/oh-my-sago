@@ -6,7 +6,8 @@ import { createClientBridge } from "../../../src/client/index.js";
 import { registerAgents } from "../../../src/domains/agents.js";
 import { PartKind, ReasoningEffort } from "../../../src/enums.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
-import { publishNotices, retainedNotices, toastRpc } from "../../../src/toast.js";
+import { qualification } from "../../../src/qualification.js";
+import { publishNotices, toastHandlers, toastRpc } from "../../../src/toast.js";
 import { scriptedProvider } from "../scripted-provider.js";
 import { verifyClient } from "./contracts.js";
 import {
@@ -29,7 +30,7 @@ import { verifySubagents } from "./subagents.js";
 import { systemPrefix, systemProbe } from "./system.js";
 import { toastProbe, toastPrompt } from "./toasts.js";
 import { verifyRestoredTodos, verifyTodos } from "./todos.js";
-import { recordContractWarnings, verifyRetainedWarnings } from "./warnings.js";
+import { recordContractWarnings, verifyNoticeStore, verifyRetainedWarnings } from "./warnings.js";
 import { stopContinuation, verifyTurns } from "./turns.js";
 import {
   type fixtureJson,
@@ -59,7 +60,10 @@ export default Plugin.define({
     scope.defer(recordContractWarnings());
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
-    const toasts = await context.rpc.register(toastRpc, { notices: retainedNotices });
+    const toasts = await context.rpc.register(
+      toastRpc,
+      toastHandlers(() => ({ ...qualification(context.app.version), unrouted: [] })),
+    );
     scope.defer(toasts.dispose);
     scope.defer(publishNotices(toasts.events));
     const toastsProbe = toastProbe(toasts.events);
@@ -196,6 +200,8 @@ export default Plugin.define({
               const retryRecovery = await verifyRetryRecovery(context, model);
               const subagents = await verifySubagents(context, model);
               await verifyLiveVariants(context, bridge, model);
+              // Before the retained warnings check, which sees the store the probe leaves.
+              const noticeStore = await verifyNoticeStore(context);
               await report(event.sessionID, {
                 ...result,
                 toastSessions,
@@ -204,6 +210,7 @@ export default Plugin.define({
                 ...stop,
                 ...lifecycle,
                 locationScope,
+                ...noticeStore,
                 retainedNotices: await verifyRetainedWarnings(context),
                 retryRecovery,
                 subagents,

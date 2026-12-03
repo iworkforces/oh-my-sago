@@ -11,6 +11,10 @@
 - `context` also corrects OmO's pinned todowrite description on that request only. While OmO's
   `todo-description-override` hook is enabled, a passage the description no longer contains
   reports drift once.
+- The request transforms limit OmO's tool inventory to the tools the request offers, in
+  [`omo-tool-prompt.ts`](./omo-tool-prompt.ts). An inventory heading in OmO's model-core frame
+  followed by groups the section patterns don't consume reports drift once and stays as OmO wrote
+  it. OmO's `(none)` and text outside the frame, such as a title request, are not drift.
 - Stage transformed system text locally. The message hook and history repair must finish
   before committing request messages and system; don't expose a half-transformed request
   when either transform fails.

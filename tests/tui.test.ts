@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import type { LocationRef } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin/tui";
-import { BaseRenderable, RGBA } from "@opentui/core";
+import type { KeymapCommand, KeymapLayer, SlotMap, SlotPath } from "@opencode/plugin/tui/context";
+import { BaseRenderable, type CapturedFrame, RGBA } from "@opentui/core";
 import { testRender } from "@opentui/solid";
-import { createSignal } from "solid-js";
+import { createRoot, createSignal, onCleanup } from "solid-js";
+import { mismatchNoticeID, statusNotices } from "../src/compatibility-status.js";
 import { SubagentStatus, ToastVariant } from "../src/enums.js";
-import { subagentSidebar } from "../src/subagent-sidebar.js";
+import { omsagoVersion } from "../src/qualification.js";
+import { element, subagentSidebar } from "../src/subagent-sidebar.js";
 import {
   type Subagent,
   type SubagentWatchInput,
@@ -15,13 +18,21 @@ import {
   subagentWatchMs,
   subagentsRpc,
 } from "../src/subagents.js";
-import { type CompatibilityNotice, type Toast, toastRpc } from "../src/toast.js";
+import {
+  type CompatibilityNotice,
+  type CompatibilityStatus,
+  statusProtocol,
+  toastRpc,
+} from "../src/toast.js";
 import plugin from "../src/tui.js";
 
-type ToastHandler = (event: { readonly data: Toast }) => void;
+type RpcEvent = "toast" | "withdrawn";
+// The client hands event payloads over unchecked.
+type EventHandler = (event: { readonly data: unknown }) => void;
 
 type NoticesInput = Record<string, never>;
-type Notices = { readonly notices: CompatibilityNotice[] };
+// An older server's notices have neither kind nor title.
+type Notices = { readonly notices: readonly unknown[] };
 
 type Failure = "rpc" | "subscribe";
 
@@ -34,14 +45,49 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
   const events = new EventEmitter();
   const rpc = new EventEmitter();
   const notices = requests<NoticesInput, Notices>();
+  const status = requests<NoticesInput, unknown>();
   // How many toast subscriptions were open as each notices fetch started.
   const subscribedAtFetch: number[] = [];
+  // How many toast and withdrawal subscriptions were open as each status fetch started.
+  const subscribedAtStatus: Record<RpcEvent, number>[] = [];
+  // The status call throws this many times before it asks the server again.
+  const statusCall = { failures: 0 };
   // The toast API throws this many times before it shows a toast again.
   const display = { failures: 0 };
   const toasts: Parameters<Plugin.Context["ui"]["toast"]["show"]>[0][] = [];
   const slots = new Set<Parameters<Plugin.Context["ui"]["slot"]>[0]>();
+  // Like the host, removing a claim or closing a dialog disposes what its render created.
+  const mounted = new Map<object, () => void>();
+  const layers = new Set<KeymapLayer>();
+  const dialogs: { readonly render: () => unknown; readonly onClose?: () => void }[] = [];
+  const closeDialogs = (): void => {
+    for (const dialog of dialogs.splice(0)) {
+      dialog.onClose?.();
+      mounted.get(dialog)?.();
+      mounted.delete(dialog);
+    }
+  };
+  const mount = (owner: object, render: () => unknown): unknown =>
+    createRoot((dispose) => {
+      mounted.set(owner, dispose);
+      return render();
+    });
   const error = new Error("toast forwarding unavailable");
   const router: { route: Route } = { route: { type: "session", sessionID: "ses_open" } };
+  const ink = RGBA.fromInts(255, 255, 255);
+  // A distinct ink per feedback kind and for the scrollbar, so a test can tell which one is drawn.
+  const feedback = {
+    error: { base: RGBA.fromInts(255, 0, 0), muted: ink },
+    warning: { base: RGBA.fromInts(255, 255, 0), muted: ink },
+    success: { base: RGBA.fromInts(0, 255, 0), muted: ink },
+    info: { base: RGBA.fromInts(0, 0, 255), muted: ink },
+  };
+  const theme = {
+    text: { base: ink, muted: ink, feedback },
+    background: { base: RGBA.fromInts(0, 0, 0) },
+    scrollbar: { base: RGBA.fromInts(0, 255, 255) },
+    surface: () => theme,
+  };
   const context = {
     client: {
       rpc(definition: unknown) {
@@ -52,11 +98,22 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
             subscribedAtFetch.push(rpc.listenerCount("toast"));
             return notices.call(input, options);
           },
+          status(input: NoticesInput, options: { readonly signal: AbortSignal }) {
+            subscribedAtStatus.push({
+              toast: rpc.listenerCount("toast"),
+              withdrawn: rpc.listenerCount("withdrawn"),
+            });
+            if (statusCall.failures > 0) {
+              statusCall.failures -= 1;
+              throw new Error("status call unavailable");
+            }
+            return status.call(input, options);
+          },
           events: {
-            on(name: "toast", handler: ToastHandler) {
+            on(name: RpcEvent, handler: EventHandler) {
               if (failure === "subscribe") throw error;
               // Like the OpenCode client, a handler that throws ends its subscription.
-              const listener = (event: { readonly data: Toast }): void => {
+              const listener = (event: { readonly data: unknown }): void => {
                 try {
                   handler(event);
                 } catch {
@@ -73,6 +130,16 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
       },
     },
     renderer,
+    theme,
+    keymap: {
+      layer(factory) {
+        const layer = factory();
+        layers.add(layer);
+        onCleanup(() => {
+          layers.delete(layer);
+        });
+      },
+    },
     data: {
       on(type, handler) {
         events.on(type, handler);
@@ -91,7 +158,17 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
         slots.add(claim);
         return () => {
           slots.delete(claim);
+          mounted.get(claim)?.();
+          mounted.delete(claim);
         };
+      },
+      dialog: {
+        show(render, onClose) {
+          // A new dialog replaces the open one.
+          closeDialogs();
+          dialogs.push(onClose === undefined ? { render } : { render, onClose });
+        },
+        clear: closeDialogs,
       },
       router: {
         current() {
@@ -112,19 +189,24 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
     readonly client: {
       rpc(definition: typeof toastRpc): {
         notices(input: NoticesInput, options: { readonly signal: AbortSignal }): Promise<Notices>;
-        readonly events: { on(name: "toast", handler: ToastHandler): () => void };
+        status(input: NoticesInput, options: { readonly signal: AbortSignal }): Promise<unknown>;
+        readonly events: { on(name: RpcEvent, handler: EventHandler): () => void };
       };
     };
     readonly renderer: object;
+    readonly theme: object;
+    readonly keymap: Pick<Plugin.Context["keymap"], "layer">;
     readonly data: Pick<Plugin.Context["data"], "on"> & {
       readonly session: Pick<Plugin.Context["data"]["session"], "root">;
     };
     readonly ui: Pick<Plugin.Context["ui"], "slot" | "toast"> & {
       readonly router: Pick<Plugin.Context["ui"]["router"], "current">;
+      readonly dialog: Pick<Plugin.Context["ui"]["dialog"], "show" | "clear">;
     };
   };
   return {
     context,
+    theme,
     events,
     rpc,
     router,
@@ -132,8 +214,25 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
     toasts,
     error,
     notices,
+    status,
+    statusCall,
     subscribedAtFetch,
+    subscribedAtStatus,
     display,
+    layers,
+    dialogs,
+    /** Renders the claim appended to a slot, as the host does while it shows that slot. */
+    mountSlot(path: SlotPath, input: SlotMap[SlotPath]): unknown {
+      const claim = [...slots].find((slot) => slot.append === path);
+      assert.ok(claim, `expected a claim on ${path}`);
+      return mount(claim, () => Reflect.apply(claim.render, undefined, [input]));
+    },
+    /** Renders the open dialog, as the host does until it closes. */
+    mountDialog(): unknown {
+      const dialog = dialogs.at(-1);
+      assert.ok(dialog, "expected an open dialog");
+      return mount(dialog, dialog.render);
+    },
   };
 }
 
@@ -151,10 +250,14 @@ async function load(renderer?: object, setup: unknown = plugin.setup) {
   };
 }
 
-test("TUI appends the subagent section to the native sidebar while the plugin is loaded", async () => {
+test("TUI claims the sidebar, the prompt status row and the app while the plugin is loaded", async () => {
   const host = await load();
 
-  expect([...host.slots].map((slot) => slot.append)).toEqual(["sidebar.content"]);
+  expect([...host.slots].map((slot) => slot.append)).toEqual([
+    "sidebar.content",
+    "prompt.footer.status",
+    "app",
+  ]);
 
   await host[Symbol.asyncDispose]();
   expect(host.slots.size).toBe(0);
@@ -292,16 +395,34 @@ const settle = (): Promise<void> =>
   });
 
 const noticeMs = 1_234;
-const notice = (noticeID: string, message: string): CompatibilityNotice => ({
+const notice = (
+  noticeID: string,
+  title: string,
+  message: string,
+  variant: ToastVariant,
+): CompatibilityNotice => ({
   noticeID,
+  kind: "drift",
+  title,
   message,
-  variant: ToastVariant.Warning,
+  variant,
   duration: noticeMs,
 });
-const duplicate = notice("omo.duplicate", "Remove the extra OmO entry from your plugins");
-const drift = notice("drift.session", "OpenCode changed a session contract omsago adapts");
+const duplicate = notice(
+  "omo.duplicate",
+  "Fixture duplicate entry",
+  "Remove the extra OmO entry from your plugins",
+  ToastVariant.Error,
+);
+const drift = notice(
+  "drift.session",
+  "Fixture contract drift",
+  "OpenCode changed a session contract omsago adapts",
+  ToastVariant.Warning,
+);
 // The toast a notice shows: its toast fields, without its ID.
-const shown = ({ message, variant, duration }: CompatibilityNotice) => ({
+const shown = ({ title, message, variant, duration }: CompatibilityNotice) => ({
+  title,
   message,
   variant,
   ...(duration === undefined ? {} : { duration }),
@@ -481,7 +602,7 @@ test.each([
 test.each(["rpc", "subscribe"] as const)(
   "TUI setup unsubscribes its listeners and rethrows when the toast forwarding fails at %s",
   async (failure) => {
-    const { context, events, rpc, error, notices } = fakeHost(failure);
+    const { context, events, rpc, error, notices, status, slots } = fakeHost(failure);
 
     let thrown: unknown;
     try {
@@ -495,9 +616,232 @@ test.each(["rpc", "subscribe"] as const)(
     expect(events.listenerCount("session.created")).toBe(0);
     expect(events.listenerCount("session.execution.succeeded")).toBe(0);
     expect(rpc.listenerCount("toast")).toBe(0);
+    expect(rpc.listenerCount("withdrawn")).toBe(0);
     expect(notices.pending).toHaveLength(0);
+    expect(status.pending).toHaveLength(0);
+    expect(slots.size).toBe(0);
   },
 );
+
+// The status answer a server gives for these notices, from this TUI's own omsago build.
+const statusAnswer = (notices: readonly CompatibilityNotice[]): CompatibilityStatus => ({
+  protocol: statusProtocol,
+  version: omsagoVersion(),
+  host: { version: "0.0.0-host", qualified: false },
+  omo: { version: null, qualified: false },
+  qualified: { hosts: [], omo: [] },
+  unrouted: [],
+  notices: notices.map(({ noticeID, kind, title, variant, message }) => ({
+    noticeID,
+    kind,
+    title,
+    variant,
+    message,
+  })),
+});
+
+const paletteCommand = (layers: ReadonlySet<KeymapLayer>): KeymapCommand => {
+  const command = [...layers]
+    .flatMap(({ commands = [] }) => commands)
+    .find(({ palette }) => palette === true);
+  assert.ok(command, "expected a palette command");
+  return command;
+};
+
+const isEnabled = ({ enabled }: KeymapCommand): boolean =>
+  typeof enabled === "function" ? enabled() : enabled !== false;
+
+test("the TUI reads a status answer in its protocol from its own omsago as the server's notices", () => {
+  const answer = statusAnswer([duplicate, drift]);
+
+  expect(statusNotices(answer, omsagoVersion())).toEqual(answer.notices);
+  expect(() => statusNotices({ notices: answer.notices }, omsagoVersion())).toThrow();
+  expect(() =>
+    statusNotices({ ...answer, notices: [{ unreadable: true }] }, omsagoVersion()),
+  ).toThrow();
+});
+
+test.each([
+  ["status protocol", { protocol: statusProtocol + 1, notices: [{ unreadable: true }] }, []],
+  ["omsago version", { version: "0.0.0-mismatch" }, [duplicate.noticeID]],
+  [
+    "omsago version, whose notices this build cannot read",
+    { version: "0.0.0-mismatch", notices: [{ unreadable: true }] },
+    [],
+  ],
+] as const)(
+  "a server with another %s gets the TUI's mismatch notice first",
+  (_, change, readable) => {
+    const notices = statusNotices({ ...statusAnswer([duplicate]), ...change }, omsagoVersion());
+
+    expect(notices.map(({ noticeID }) => noticeID)).toEqual([mismatchNoticeID, ...readable]);
+    for (const value of Object.values(change))
+      if (typeof value !== "object") expect(notices[0]?.message).toContain(String(value));
+  },
+);
+
+test("TUI subscribes to toasts and withdrawals before it fetches the status", async () => {
+  await using host = await load();
+
+  expect(host.status.next().input).toEqual({});
+  expect(host.subscribedAtStatus).toEqual([{ toast: 1, withdrawn: 1 }]);
+  expect(host.notices.pending).toHaveLength(1);
+});
+
+test("TUI asks for the status again on each notice toast and withdrawal, and only the latest answer counts", async () => {
+  using timers = new DisposableStack();
+  noticeTimers(timers);
+  await using host = await load();
+  host.mountSlot("app", {});
+  const first = host.status.next();
+
+  host.rpc.emit("toast", { data: duplicate });
+  expect(first.signal.aborted).toBe(true);
+  const second = host.status.next();
+  host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
+  expect(second.signal.aborted).toBe(true);
+  const latest = host.status.next();
+  host.rpc.emit("toast", { data: { message: "fallback model", variant: ToastVariant.Warning } });
+  expect(host.status.pending).toHaveLength(0);
+
+  first.resolve(statusAnswer([duplicate]));
+  second.resolve(statusAnswer([duplicate]));
+  await settle();
+  expect(isEnabled(paletteCommand(host.layers))).toBe(false);
+  latest.resolve(statusAnswer([drift]));
+  await settle();
+  expect(isEnabled(paletteCommand(host.layers))).toBe(true);
+
+  // Nothing polls: only the notice toast's display timer was pending.
+  vi.advanceTimersByTime(60_000);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(host.status.pending).toHaveLength(0);
+});
+
+test.each([
+  ["an unavailable RPC", { type: "rpc.unavailable" }],
+  [
+    "a connection loss",
+    Object.assign(new Error("offline"), { name: "ClientError", reason: "Transport" }),
+  ],
+] as const)("after %s the status and the notices share one retry timer", async (_, failure) => {
+  using warn = spyOn(console, "warn").mockImplementation(() => {});
+  using timers = new DisposableStack();
+  noticeTimers(timers);
+  await using host = await load();
+
+  host.status.next().reject(failure);
+  host.notices.next().reject(failure);
+  await settle();
+  // One timer asks again for both.
+  expect(vi.getTimerCount()).toBe(1);
+  expect(host.status.pending).toHaveLength(0);
+
+  vi.advanceTimersByTime(1_000);
+  host.notices.next().resolve({ notices: [] });
+  await settle();
+  expect(host.status.next().input).toEqual({});
+  expect(vi.getTimerCount()).toBe(0);
+  expect(warn).not.toHaveBeenCalled();
+});
+
+type StatusRequest = ReturnType<ReturnType<typeof fakeHost>["status"]["next"]>;
+
+test.each([
+  [
+    "an older server's missing method",
+    (request: StatusRequest) => {
+      request.reject({ type: "rpc.method_not_found" });
+    },
+    0,
+  ],
+  [
+    "a malformed answer",
+    (request: StatusRequest) => {
+      request.resolve({ protocol: "one" });
+    },
+    2,
+  ],
+] as const)("after %s the status sets no retry timer", async (_, end, warnings) => {
+  using warn = spyOn(console, "warn").mockImplementation(() => {});
+  using timers = new DisposableStack();
+  noticeTimers(timers);
+  await using host = await load();
+
+  end(host.status.next());
+  await settle();
+  host.notices.next().resolve({ notices: [] });
+  await settle();
+  end(host.status.next());
+  await settle();
+
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(60_000);
+  expect(host.status.pending).toHaveLength(0);
+  expect(host.notices.pending).toHaveLength(0);
+  expect(warn).toHaveBeenCalledTimes(warnings);
+});
+
+test("a status answer to a live event cancels the pending status retry", async () => {
+  using timers = new DisposableStack();
+  noticeTimers(timers);
+  await using host = await load();
+  host.status.next().reject({ type: "rpc.unavailable" });
+  await settle();
+  expect(vi.getTimerCount()).toBe(1);
+
+  host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
+  host.status.next().resolve(statusAnswer([]));
+  await settle();
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(1_000);
+  expect(host.status.pending).toHaveLength(0);
+});
+
+test("disposal cancels a pending status retry", async () => {
+  using timers = new DisposableStack();
+  noticeTimers(timers);
+  const host = await load();
+  host.status.next().reject({ type: "rpc.unavailable" });
+  await settle();
+  expect(vi.getTimerCount()).toBe(1);
+
+  await host[Symbol.asyncDispose]();
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(1_000);
+  expect(host.status.pending).toHaveLength(0);
+});
+
+test("a server reloaded without the status method clears what an earlier status reported", async () => {
+  await using host = await load();
+  host.mountSlot("app", {});
+  host.status.next().resolve(statusAnswer([duplicate]));
+  await settle();
+  expect(isEnabled(paletteCommand(host.layers))).toBe(true);
+
+  host.rpc.emit("toast", { data: drift });
+  host.status.next().reject({ type: "rpc.method_not_found" });
+  await settle();
+
+  expect(isEnabled(paletteCommand(host.layers))).toBe(false);
+  expect(host.status.pending).toHaveLength(0);
+});
+
+test("TUI keeps its subscriptions when the status call throws inside its handlers", async () => {
+  using warn = spyOn(console, "warn").mockImplementation(() => {});
+  await using host = await load();
+  host.statusCall.failures = 2;
+
+  host.rpc.emit("toast", { data: duplicate });
+  host.rpc.emit("withdrawn", { data: null });
+  host.rpc.emit("toast", { data: { message: "next", variant: ToastVariant.Info } });
+  await settle();
+
+  expect(host.rpc.listenerCount("toast")).toBe(1);
+  expect(host.rpc.listenerCount("withdrawn")).toBe(1);
+  expect(host.toasts.at(-1)).toEqual({ message: "next", variant: "info" });
+  expect(warn).toHaveBeenCalledTimes(2);
+});
 
 function requests<Input, Output>() {
   const pending: (PromiseWithResolvers<Output> & {
@@ -613,20 +957,19 @@ async function mountSidebar(deadlineMs?: number) {
 // Bun normally resolves Solid's SSR entry, where effects do not run. Exercise the real
 // renderer in an isolated Bun process with its reactive entry, not a mocked Solid runtime.
 if (import.meta.resolve("solid-js").endsWith("/server.js")) {
-  test("Subagent sidebar lifecycle runs with reactive Solid", () => {
+  const reactive = (pattern: string, timeout: number): void => {
     const run = Bun.spawnSync(
-      [
-        process.execPath,
-        "--conditions=browser",
-        "test",
-        import.meta.path,
-        "-t",
-        "^Subagent sidebar",
-      ],
-      { stdout: "pipe", stderr: "pipe", timeout: 4000 },
+      [process.execPath, "--conditions=browser", "test", import.meta.path, "-t", pattern],
+      { stdout: "pipe", stderr: "pipe", timeout },
     );
     assert.equal(run.exitCode, 0, run.stdout.toString() + run.stderr.toString());
+  };
+  test("Subagent sidebar lifecycle runs with reactive Solid", () => {
+    reactive("^Subagent sidebar", 4000);
   });
+  test("Compatibility status rendering runs with reactive Solid", () => {
+    reactive("^Compatibility status", 8000);
+  }, 10_000);
 } else {
   describe("Subagent sidebar", () => {
     test("keeps one quiet watch and removes the last row on an empty answer", async () => {
@@ -863,6 +1206,443 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       host.list.next().resolve([waiting()]);
 
       expect(await host.frame()).toMatch(/Waiting {2}Media child *\nModel pending/);
+    });
+  });
+
+  const homeFooter = { mode: "normal", showDetails: true } as const;
+  const sessionFooter = { ...homeFooter, sessionID: "ses_open" } as const;
+
+  // The ink of the first drawn text on a screen's first row.
+  const firstInk = (screen: { captureSpans(): CapturedFrame }): RGBA | undefined =>
+    screen.captureSpans().lines[0]?.spans.find(({ text }) => text.trim() !== "")?.fg;
+  const inks = (screen: { captureSpans(): CapturedFrame }): RGBA[] =>
+    screen.captureSpans().lines.flatMap(({ spans }) => spans.map(({ fg }) => fg));
+
+  // The dialog's own keys, by binding.
+  const dialogKeys = (layers: ReadonlySet<KeymapLayer>): Map<string, KeymapCommand> => {
+    const keys = [...layers].find(({ mode }) => mode === "modal");
+    assert.ok(keys, "expected the dialog's keys");
+    return new Map(
+      (keys.commands ?? []).flatMap((command): [string, KeymapCommand][] =>
+        typeof command.bind === "string" ? [[command.bind, command]] : [],
+      ),
+    );
+  };
+
+  // Mounts the TUI and renders its status indicator and app claims as the host would.
+  async function mountStatus(route: Route = { type: "session", sessionID: "ses_open" }) {
+    const host = await load();
+    host.router.route = route;
+    const input = route.type === "session" ? sessionFooter : homeFooter;
+    const screen = await testRender(
+      () => {
+        const node = host.mountSlot("prompt.footer.status", input);
+        assert.ok(node instanceof BaseRenderable);
+        return node;
+      },
+      { width: 48, height: 1 },
+    );
+    host.mountSlot("app", {});
+    return {
+      ...host,
+      screen,
+      async indicator() {
+        await settle();
+        await screen.renderOnce();
+        return screen.captureCharFrame().trim();
+      },
+      async dialog(size = { width: 60, height: 24 }) {
+        const view = await testRender(() => {
+          const node = host.mountDialog();
+          assert.ok(node instanceof BaseRenderable);
+          return node;
+        }, size);
+        await view.renderOnce();
+        return view;
+      },
+      async [Symbol.asyncDispose]() {
+        await host[Symbol.asyncDispose]();
+        screen.renderer.destroy();
+      },
+    };
+  }
+
+  describe("Compatibility status", () => {
+    test.each([
+      ["home", { type: "home" }],
+      ["session", { type: "session", sessionID: "ses_open" }],
+    ] as const)(
+      "shows the indicator on the %s route only while notices exist",
+      async (_, route) => {
+        await using host = await mountStatus(route);
+        expect(await host.indicator()).toBe("");
+
+        host.status.next().resolve(statusAnswer([duplicate]));
+        expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+        host.notices.next().resolve({ notices: [] });
+        await settle();
+        host.status.next().resolve(statusAnswer([]));
+        expect(await host.indicator()).toBe("");
+      },
+    );
+
+    test("names one notice in its ink and counts several in the most severe one's", async () => {
+      await using host = await mountStatus();
+
+      host.status.next().resolve(statusAnswer([drift]));
+      expect(await host.indicator()).toBe(`omsago: ${drift.title}`);
+      expect(firstInk(host.screen)).toEqual(host.theme.text.feedback[drift.variant].base);
+
+      host.rpc.emit("toast", { data: duplicate });
+      const both = [drift, duplicate];
+      host.status.next().resolve(statusAnswer(both));
+      expect(await host.indicator()).toBe(`omsago: ${both.length} notices`);
+      expect(firstInk(host.screen)).toEqual(host.theme.text.feedback[duplicate.variant].base);
+    });
+
+    test("gives up its width before a footer item beside it", async () => {
+      await using host = await mountStatus();
+      const claim = [...host.slots].find(({ append }) => append === "prompt.footer.status");
+      assert.ok(claim);
+      const hints = "fixture hints";
+      await using footer = await testRender(
+        () =>
+          element("box", {
+            flexDirection: "row",
+            gap: 2,
+            children: [
+              (() => {
+                const node: unknown = Reflect.apply(claim.render, undefined, [homeFooter]);
+                assert.ok(node instanceof BaseRenderable);
+                return node;
+              })(),
+              element("text", { flexShrink: 0, children: hints }),
+            ],
+          }),
+        { width: 30, height: 1 },
+      );
+
+      host.status.next().resolve(statusAnswer([duplicate]));
+      await settle();
+      await footer.renderOnce();
+      const line = footer.captureCharFrame().split("\n")[0] ?? "";
+      // The item beside it keeps every cell; the indicator, still drawn, is truncated.
+      expect(line.trimEnd().endsWith(hints)).toBe(true);
+      expect(line.slice(0, line.indexOf(hints)).trim()).not.toBe("");
+      expect(line).not.toContain(`omsago: ${duplicate.title}`);
+    });
+
+    test("lists each notice's title in its ink and its message in a read-only dialog", async () => {
+      await using host = await mountStatus();
+      const command = paletteCommand(host.layers);
+      expect(isEnabled(command)).toBe(false);
+      host.status.next().resolve(statusAnswer([duplicate, drift]));
+      await settle();
+      expect(isEnabled(command)).toBe(true);
+
+      await command.run();
+      const view = await host.dialog();
+      const frame = view.captureCharFrame();
+      for (const { title, message } of [duplicate, drift]) {
+        expect(frame).toContain(title);
+        expect(frame).toContain(message);
+      }
+      expect(frame.indexOf(duplicate.title)).toBeLessThan(frame.indexOf(drift.title));
+      const titleInks = view
+        .captureSpans()
+        .lines.flatMap(({ spans }) => spans)
+        .filter(({ text }) => text.includes(duplicate.title) || text.includes(drift.title))
+        .map(({ fg }) => fg);
+      expect(titleInks).toEqual([
+        host.theme.text.feedback[duplicate.variant].base,
+        host.theme.text.feedback[drift.variant].base,
+      ]);
+      // A list that fits shows no scrollbar.
+      expect(inks(view)).not.toContainEqual(host.theme.scrollbar.base);
+      // Choosing a notice only closes the dialog, which also removes its keys.
+      const keys = dialogKeys(host.layers);
+      await keys.get("return")?.run();
+      expect(host.dialogs).toHaveLength(0);
+      expect([...host.layers].some(({ mode }) => mode === "modal")).toBe(false);
+      view.renderer.destroy();
+
+      // The indicator opens it too, and clicking a notice closes it.
+      await host.screen.mockMouse.click(0, 0);
+      expect(host.dialogs).toHaveLength(1);
+      const clicked = await host.dialog();
+      const noticeRow = clicked
+        .captureCharFrame()
+        .split("\n")
+        .findIndex((line) => line.includes(drift.message));
+      await clicked.mockMouse.click(4, noticeRow);
+      expect(host.dialogs).toHaveLength(0);
+      expect(host.status.pending).toHaveLength(0);
+      clicked.renderer.destroy();
+    });
+
+    test("lists the most severe notice first, and notices of one severity in the server's order", async () => {
+      await using host = await mountStatus();
+      const calm = notice(
+        "drift.calm",
+        "Fixture calm title",
+        "Fixture calm message",
+        ToastVariant.Info,
+      );
+      const later = notice(
+        "drift.later",
+        "Fixture later title",
+        "Fixture later message",
+        ToastVariant.Warning,
+      );
+      host.status.next().resolve(statusAnswer([calm, drift, later, duplicate]));
+      await settle();
+      await paletteCommand(host.layers).run();
+      await using view = await host.dialog({ width: 60, height: 40 });
+
+      const frame = view.captureCharFrame();
+      const titles = [duplicate, drift, later, calm].map(({ title }) => frame.indexOf(title));
+      expect(titles).not.toContain(-1);
+      expect(titles).toEqual(titles.toSorted((a, b) => a - b));
+    });
+
+    test("scrolls a list taller than the terminal with its keys and the wheel, behind a scrollbar", async () => {
+      await using host = await mountStatus();
+      const many = [1, 2, 3, 4].map((n) =>
+        notice(`drift.${n}`, `Fixture notice ${n}`, `Fixture message ${n}`, ToastVariant.Info),
+      );
+      const [first] = many;
+      const last = many.at(-1);
+      assert.ok(first && last);
+      host.status.next().resolve(statusAnswer(many));
+      await settle();
+      await paletteCommand(host.layers).run();
+      await using view = await host.dialog({ width: 60, height: 12 });
+      const frame = async (): Promise<string> => {
+        await view.renderOnce();
+        return view.captureCharFrame();
+      };
+      const keys = dialogKeys(host.layers);
+      const press = async (bind: string): Promise<string> => {
+        await keys.get(bind)?.run();
+        return frame();
+      };
+
+      const top = await frame();
+      expect(top).toContain(first.title);
+      expect(top).not.toContain(last.title);
+      expect(inks(view)).toContainEqual(host.theme.scrollbar.base);
+
+      const end = await press("end");
+      expect(end).toContain(last.message);
+      expect(end).not.toContain(first.title);
+      expect(await press("home")).toContain(first.title);
+      expect(await press("pagedown")).not.toContain(first.message);
+      expect(await press("pageup")).toContain(first.title);
+      const down = await press("down");
+      expect(down).not.toContain(first.title);
+      expect(down).toContain(first.message);
+      expect(await press("up")).toContain(first.title);
+      expect(await press("j")).not.toContain(first.title);
+      expect(await press("k")).toContain(first.title);
+
+      const messageRow = top.split("\n").findIndex((line) => line.includes(first.message));
+      for (const _ of many) await view.mockMouse.scroll(4, messageRow, "down");
+      expect(await frame()).not.toContain(first.title);
+      expect(host.dialogs).toHaveLength(1);
+    });
+
+    test("keeps the dialog open when a drag selects message text, and a click still closes it", async () => {
+      await using host = await mountStatus();
+      host.status.next().resolve(statusAnswer([duplicate]));
+      await settle();
+      await paletteCommand(host.layers).run();
+      await using view = await host.dialog();
+      const lines = view.captureCharFrame().split("\n");
+      const messageRow = lines.findIndex((line) => line.includes(duplicate.message));
+      const column = lines[messageRow]?.indexOf(duplicate.message) ?? -1;
+      assert.ok(messageRow >= 0 && column >= 0);
+
+      await view.mockMouse.drag(column, messageRow, column + 10, messageRow);
+      const selected = view.renderer.getSelection()?.getSelectedText() ?? "";
+      expect(selected).not.toBe("");
+      expect(duplicate.message.startsWith(selected)).toBe(true);
+      expect(host.dialogs).toHaveLength(1);
+
+      await view.mockMouse.click(column + 2, messageRow);
+      expect(host.dialogs).toHaveLength(0);
+    });
+
+    test.each([
+      ["status protocol", { protocol: statusProtocol + 1, notices: [{ unreadable: true }] }],
+      ["omsago version", { version: "0.0.0-mismatch" }],
+    ] as const)("shows the mismatch with a server of another %s", async (_, change) => {
+      using warn = spyOn(console, "warn").mockImplementation(() => {});
+      await using host = await mountStatus();
+
+      host.status.next().resolve({ ...statusAnswer([duplicate]), ...change });
+      expect(await host.indicator()).not.toBe("");
+      await paletteCommand(host.layers).run();
+      const view = await host.dialog();
+      const frame = view.captureCharFrame();
+      if ("version" in change) {
+        expect(frame).toContain(change.version);
+        expect(frame).toContain(duplicate.message);
+      } else expect(frame).not.toContain(duplicate.message);
+      expect(warn).not.toHaveBeenCalled();
+      view.renderer.destroy();
+    });
+
+    test("keeps an older server's toasts and sidebar, with no indicator and nothing to retry", async () => {
+      using warn = spyOn(console, "warn").mockImplementation(() => {});
+      using timers = new DisposableStack();
+      await using host = await mountStatus();
+      noticeTimers(timers);
+      const missing = {
+        type: "rpc.method_not_found",
+        message: "Unknown RPC method: omsago.status",
+      };
+      const legacy = { noticeID: "qualification", message: "Unqualified host", variant: "warning" };
+
+      host.status.next().reject(missing);
+      host.notices.next().resolve({ notices: [legacy] });
+      await settle();
+      host.status.next().reject(missing);
+      host.rpc.emit("toast", { data: { message: "fallback model", variant: ToastVariant.Info } });
+
+      expect(host.toasts).toEqual([
+        { message: legacy.message, variant: "warning", duration: 5_000 },
+        { message: "fallback model", variant: "info" },
+      ]);
+      expect(await host.indicator()).toBe("");
+      expect(isEnabled(paletteCommand(host.layers))).toBe(false);
+      expect([...host.slots].map(({ append }) => append)).toContain("sidebar.content");
+      vi.advanceTimersByTime(5_000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(host.status.pending).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ["an unavailable RPC", { type: "rpc.unavailable" }],
+      [
+        "a connection loss",
+        Object.assign(new Error("offline"), { name: "ClientError", reason: "Transport" }),
+      ],
+    ] as const)(
+      "after %s a status refetch retries until the server answers, then stops",
+      async (_, failure) => {
+        using warn = spyOn(console, "warn").mockImplementation(() => {});
+        using timers = new DisposableStack();
+        await using host = await mountStatus();
+        noticeTimers(timers);
+        host.status.next().resolve(statusAnswer([duplicate]));
+        host.notices.next().resolve({ notices: [] });
+        await settle();
+        host.status.next().resolve(statusAnswer([duplicate]));
+        expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+
+        host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
+        host.status.next().reject(failure);
+        await settle();
+        // The indicator keeps the last answer while one timer waits to ask again.
+        expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+        expect(vi.getTimerCount()).toBe(1);
+        expect(host.status.pending).toHaveLength(0);
+
+        vi.advanceTimersByTime(1_000);
+        host.status.next().reject(failure);
+        await settle();
+        expect(vi.getTimerCount()).toBe(1);
+
+        vi.advanceTimersByTime(1_000);
+        host.status.next().resolve(statusAnswer([]));
+        expect(await host.indicator()).toBe("");
+        expect(vi.getTimerCount()).toBe(0);
+        vi.advanceTimersByTime(60_000);
+        expect(host.status.pending).toHaveLength(0);
+        expect(warn).not.toHaveBeenCalled();
+      },
+    );
+
+    test.each([
+      ["a malformed status", { protocol: "one" }],
+      ["a status whose notices fail to parse", { ...statusAnswer([]), notices: [{ noticeID: 1 }] }],
+    ] as const)("keeps the subscriptions alive after %s", async (_, answer) => {
+      using warn = spyOn(console, "warn").mockImplementation(() => {});
+      await using host = await mountStatus();
+
+      host.status.next().resolve(answer);
+      expect(await host.indicator()).toBe("");
+      expect(warn).toHaveBeenCalledTimes(1);
+      host.rpc.emit("toast", { data: { message: "next", variant: ToastVariant.Info } });
+      host.rpc.emit("toast", { data: drift });
+      host.status.next().resolve(statusAnswer([drift]));
+
+      expect(host.toasts).toEqual([{ message: "next", variant: "info" }, shown(drift)]);
+      expect(await host.indicator()).toBe(`omsago: ${drift.title}`);
+    });
+
+    test("closes the dialog and clears the indicator on withdrawal, and toasts a notice raised again", async () => {
+      using timers = new DisposableStack();
+      await using host = await mountStatus();
+      noticeTimers(timers);
+      host.status.next().resolve(statusAnswer([duplicate]));
+      host.notices.next().resolve({ notices: [duplicate] });
+      await settle();
+      host.status.next().resolve(statusAnswer([duplicate]));
+      expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+      await paletteCommand(host.layers).run();
+      expect(host.dialogs).toHaveLength(1);
+
+      host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
+      host.status.next().resolve(statusAnswer([]));
+      expect(await host.indicator()).toBe("");
+      expect(host.dialogs).toHaveLength(0);
+      expect(isEnabled(paletteCommand(host.layers))).toBe(false);
+
+      host.rpc.emit("toast", { data: duplicate });
+      vi.advanceTimersByTime(noticeMs);
+      expect(host.toasts).toEqual([shown(duplicate), shown(duplicate)]);
+      host.status.next().resolve(statusAnswer([duplicate]));
+      expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+    });
+
+    test("disposal removes the claims, keys, dialog and subscriptions, and a late answer does not paint", async () => {
+      using timers = new DisposableStack();
+      const host = await load();
+      const claim = [...host.slots].find(({ append }) => append === "prompt.footer.status");
+      assert.ok(claim);
+      // Rendered apart from the claim, as a host that has not yet unmounted it.
+      await using screen = await testRender(
+        () => {
+          const node: unknown = Reflect.apply(claim.render, undefined, [sessionFooter]);
+          assert.ok(node instanceof BaseRenderable);
+          return node;
+        },
+        { width: 48, height: 1 },
+      );
+      host.mountSlot("app", {});
+      noticeTimers(timers);
+      host.status.next().resolve(statusAnswer([duplicate]));
+      await settle();
+      await paletteCommand(host.layers).run();
+      host.rpc.emit("withdrawn", { data: { noticeID: drift.noticeID } });
+      const late = host.status.next();
+
+      await host[Symbol.asyncDispose]();
+      expect(late.signal.aborted).toBe(true);
+      expect(host.slots.size).toBe(0);
+      expect(host.layers.size).toBe(0);
+      expect(host.dialogs).toHaveLength(0);
+      expect(host.rpc.listenerCount("toast")).toBe(0);
+      expect(host.rpc.listenerCount("withdrawn")).toBe(0);
+      late.resolve(statusAnswer([duplicate, drift]));
+      await settle();
+      await screen.renderOnce();
+      expect(screen.captureCharFrame()).toContain(duplicate.title);
+      expect(screen.captureCharFrame()).not.toContain(`${[duplicate, drift].length} notices`);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(host.status.pending).toHaveLength(0);
     });
   });
 }
