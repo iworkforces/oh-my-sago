@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Exact published @opencode/cli version (for example 2.4.3)
+        description: Exact published @opencode/cli version (for example 2.4.4)
         type: string
         required: true
 

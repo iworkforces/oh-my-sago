@@ -1,6 +1,6 @@
 import { ErrorName } from "../enums.js";
 
-/** What Effect squashes an interrupt-only cause to. OpenCode 2.4.3 rejects an aborted call with it. */
+/** What Effect squashes an interrupt-only cause to. OpenCode 2.4.4 rejects an aborted call with it. */
 const interruptMessage = "All fibers interrupted without error";
 
 /**
@@ -23,7 +23,7 @@ type Outcome<T> = { readonly value: T } | { readonly error: unknown };
 
 /**
  * Settles like `work` unless `signal` aborts first, then rejects with the abort reason. This stops
- * waiting without interrupting native work. OpenCode 2.4.3 honors the native `signal` option, and
+ * waiting without interrupting native work. OpenCode 2.4.4 honors the native `signal` option, and
  * this still bounds the wait on a host that ignores it. Genuine failures from abandoned work are
  * logged, not left unhandled.
  */
