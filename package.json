@@ -1,6 +1,6 @@
 {
   "name": "omsago",
-  "version": "1.1.135",
+  "version": "1.1.136",
   "description": "It codes like a SWEE would, another lobster way 🦞",
   "keywords": [
     "coding-agent",
@@ -57,7 +57,7 @@
     "@opencode/ai": "2.4.4",
     "@opencode/plugin": "2.4.4",
     "jsonc-parser": "3.3.1",
-    "oh-my-openagent": "5.1.92",
+    "oh-my-openagent": "5.1.96",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -67,8 +67,8 @@
     "@opencode/schema": "2.4.4",
     "@opencode/sdk": "2.4.4",
     "@opencode/theme": "2.4.4",
-    "@opentui/core": "0.9.12",
-    "@opentui/solid": "0.9.12",
+    "@opentui/core": "0.9.13",
+    "@opentui/solid": "0.9.13",
     "@tsconfig/node26": "26.0.2",
     "@types/bun": "1.4.5",
     "@types/node": "26.6.11",
@@ -102,7 +102,7 @@
       "2.4.4"
     ],
     "oh-my-openagent": [
-      "5.1.92"
+      "5.1.96"
     ]
   }
 }
