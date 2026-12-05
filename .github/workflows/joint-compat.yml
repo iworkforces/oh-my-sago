@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       host_version:
-        description: Exact published @opencode/cli version (for example 2.4.4)
+        description: Exact published @opencode/cli version (for example 2.4.5)
         type: string
         required: true
       omo_version:
-        description: Exact published oh-my-openagent version (for example 5.1.92)
+        description: Exact published oh-my-openagent version (for example 5.1.96)
         type: string
         required: true
 
