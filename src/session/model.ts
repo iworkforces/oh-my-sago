@@ -51,6 +51,34 @@ export async function offersVariant(
 }
 
 /**
+ * Whether the session, or its agent when the session has no model of its own, selects `variant` for
+ * `model`. The host also carries the variant an earlier request resolved into the next ones, which
+ * is no selection.
+ */
+export async function selectsVariant(
+  context: Plugin.Context,
+  sessionID: string,
+  agentID: string,
+  model: ModelSelection,
+  variant: string,
+): Promise<boolean> {
+  const session = await context.session.get({ sessionID });
+  if (session.model !== undefined)
+    return (
+      session.model.providerID === model.providerID &&
+      session.model.id === model.id &&
+      session.model.variant === variant
+    );
+  const agents = await context.agent.list({ location: { directory: context.location.directory } });
+  const configured = agents.data.find((entry) => entry.id === agentID)?.model;
+  return (
+    configured?.providerID === model.providerID &&
+    configured.id === model.id &&
+    configured.variant === variant
+  );
+}
+
+/**
  * Checks every input of a switch before anything changes, since native switches accept unknown
  * agents and models: the agent exists, the model is listed, and an explicit variant is one it
  * offers. Keep the current variant when offered, except on a new OmO child with no selected effort.
