@@ -35,8 +35,11 @@ to native OpenCode v2 registrations.
   never after a global `*` denial. Skip any that a later rule in the placed list allows a
   selection of, so OmO's LSP selection stands. `watchMcpServers` in
   [mcp.ts](mcp.ts) leaves out a server whose prefix another tool's name shares, or whose
-  namespace held tools before it connected or holds one whose input is not plain JSON Schema,
-  and reloads agents when the prefixes change, since host servers can appear after setup.
+  namespace holds a tool whose input is not plain JSON Schema, and reloads agents when the
+  prefixes change, since host servers can appear after setup. OpenCode registers a server's
+  tools from a saved listing before the server connects and keeps them after its connection
+  drops, so connection state says nothing about who owns a tool. A plugin tool with plain JSON
+  Schema input in a namespace named like a configured server is therefore taken for that server's.
 - [permissions.ts](permissions.ts) maps legacy actions and rule shapes to native ones, and
   `legacyAction` maps native actions back for `permission.ask`. It also owns `placeGlobal`. Keep
   invalid agent-level rules as errors so `agents.ts` can remove the invalid agent.
@@ -82,3 +85,5 @@ to native OpenCode v2 registrations.
 
 - [Domain test](../../tests/domains.test.ts) runs the [CLI fixture](../../tests/fixtures/domain-scenario.ts).
   Start there for command rejection, hook fallback, metadata, MCP isolation, and disposal.
+- [MCP restart test](../../tests/mcp-retained.test.ts) restarts a host whose server holds its
+  startup. Start there for how `watchMcpServers` treats tools registered before a server connects.
