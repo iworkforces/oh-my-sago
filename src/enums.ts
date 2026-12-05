@@ -287,13 +287,6 @@ export const OmoAgentName: {
 } as const satisfies Record<string, AgentName>;
 export type OmoAgentName = (typeof OmoAgentName)[keyof typeof OmoAgentName];
 
-export const PlanStep = {
-  Preflight: "preflight",
-  Draft: "draft",
-  Review: "review",
-  Closed: "closed",
-} as const;
-
 export const ReasoningEffort = {
   Low: "low",
   High: "high",
