@@ -213,7 +213,7 @@ newest new host with the newest new OmO. The cap applies to each package before 
 pair left, `candidates` prints "No upstream drift" on stderr and `[]` on stdout, and the
 candidate job is skipped.
 `bash scripts/joint-compat.sh listed` checks every listed host with every listed OmO. To rerun a
-known pair, use `bash scripts/joint-compat.sh exact 2.4.4 5.1.92`. Each scenario reports the actual CLI
+known pair, use `bash scripts/joint-compat.sh exact 2.4.5 5.1.96`. Each scenario reports the actual CLI
 executable and the OmO entry resolved from the plugin source inside that CLI. Every leg runs
 promoted, and a pair whose host the original manifest does not list gets the `types` check after
 its install and before its scenarios.
