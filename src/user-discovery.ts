@@ -2,7 +2,6 @@ import { readFileSync, realpathSync, statSync, type Dirent, type Stats } from "n
 import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Config } from "@opencode-ai/sdk";
 import type { SkillInfo } from "@opencode/client";
 import { Skill, type Plugin } from "@opencode/plugin";
@@ -204,14 +203,12 @@ export async function registerUserDiscovery(context: Plugin.Context): Promise<Us
       homeFiles.push(file);
     }
   }
-  const bundledSkillRoot = fileURLToPath(new URL("../skills/", import.meta.url));
-  const bundledFiles = await Array.fromAsync(skillFiles(bundledSkillRoot));
   const inventory = (
     await context.skill.list({ location: { directory: context.location.directory } })
   ).data;
   const knownPaths = new Set<string>(inventory.map(({ path }) => path));
   const loaded = new Map<SkillFile, Skill.Info | SkillIdentity | undefined>();
-  for (const file of [...homeFiles, ...bundledFiles]) {
+  for (const file of homeFiles) {
     const entry = await markdown(file, knownPaths.has(file.canonical));
     loaded.set(
       file,
@@ -226,7 +223,7 @@ export async function registerUserDiscovery(context: Plugin.Context): Promise<Us
     const load = (file: SkillFile) => {
       const skill = loaded.get(file);
       if (skill === undefined || "content" in skill) return skill;
-      // Keep the identity for home/bundled precedence. Only a collision in this fresh editor
+      // Keep the identity for precedence between home roots. Only a collision in this fresh editor
       // can suppress the body; a provider may rename or remove its entry on skill-only reload.
       if (editor.get(skill.id) !== undefined || names.has(skill.name)) return skill;
       let text: string;
@@ -246,12 +243,6 @@ export async function registerUserDiscovery(context: Plugin.Context): Promise<Us
     for (const file of homeFiles) {
       const skill = load(file);
       if (skill !== undefined) skills.set(skill.id, skill);
-    }
-    const homeSkillNames = new Set(Array.from(skills.values(), (skill) => skill.name));
-    for (const file of bundledFiles) {
-      const skill = load(file);
-      if (skill === undefined || skills.has(skill.id) || homeSkillNames.has(skill.name)) continue;
-      skills.set(skill.id, skill);
     }
     for (const skill of skills.values()) {
       if (editor.get(skill.id) !== undefined || names.has(skill.name) || !("content" in skill))

@@ -66,7 +66,7 @@ verdict_plan "$version" "$omo"
 if [[ "$mode" == promoted ]]; then
   mkdir -p "$checkout"
   # The packed scenario stages the README and license, which the package ships, from the checkout.
-  cp -R "$repo/src" "$repo/tests" "$repo/skills" "$repo/package.json" "$repo/bun.lock" \
+  cp -R "$repo/src" "$repo/tests" "$repo/package.json" "$repo/bun.lock" \
     "$repo"/tsconfig*.json "$repo/README.md" "$repo/LICENSE" "$checkout/"
 fi
 cd -- "$checkout"

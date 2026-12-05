@@ -8,8 +8,7 @@ import { Session } from "@opencode/schema/session";
 import { SessionMessage } from "@opencode/schema/session-message";
 import { Effect } from "effect";
 import { z } from "zod";
-import { LegacyTool, PlanStep, ToolContentKind } from "../src/enums.js";
-import { completedChild } from "../src/domains/fathos-plan.js";
+import { LegacyTool, ToolContentKind } from "../src/enums.js";
 import { legacyAction, nativeAction } from "../src/domains/permissions.js";
 import { prepareTools, registerTools, type LegacyObserver } from "../src/domains/tools.js";
 import { legacyArguments, legacyName, nativeArguments, nativeName } from "../src/domains/value.js";
@@ -476,54 +475,4 @@ test("a skill header this build can't read under OmO's anchor reports drift once
   });
   expect(reported).toEqual([{ contract: "skill header", anchor: "## Skill: " }]);
   expect(await contractNotices("skill header")).toBe(1);
-});
-
-test("a completed task whose footer this build can't read reports drift once and stays unverified", async () => {
-  const reads: string[] = [];
-  const read = (method: string) => () => {
-    reads.push(method);
-    return Promise.reject(new Error("unexpected session read"));
-  };
-  const context = { session: { get: read("get"), context: read("context") } };
-  const request = {
-    handoff: { step: PlanStep.Preflight, brief: "fixture goal" },
-    agent: "fixture-metis",
-    prompt: "fixture prompt",
-  };
-  const child = async (output: unknown): Promise<unknown> => {
-    const verified: unknown = await Reflect.apply(completedChild, undefined, [
-      context,
-      { parentID: "ses_fixture", started: 0, output, request },
-    ]);
-    return verified;
-  };
-  const footer = (...lines: string[]) =>
-    ["", "", "<task_metadata>", ...lines, "</task_metadata>"].join("\n");
-  const completed = "Task completed in 2s.\n\nAgent: fixture-metis\n\n---\n\nfixture advice";
-  // A failure and a background launch carry no completion line, and another agent isn't drift.
-  const quiet = await warningsDuring(async () => {
-    expect(await child("Error: fixture failure")).toBeUndefined();
-    expect(
-      await child(
-        "Background task launched.\n\nBackground Task ID: bg_0000f001" +
-          footer("session_id: ses_child", "subagent: fixture-metis"),
-      ),
-    ).toBeUndefined();
-    expect(
-      await child(
-        completed +
-          footer("session_id: ses_child", "task_id: ses_child", "subagent: fixture-momus"),
-      ),
-    ).toBeUndefined();
-  });
-  expect(quiet).toEqual([]);
-
-  const drifted = completed + footer("session_id: ses_child", "subagent: fixture-metis");
-  const reported = await warningsDuring(async () => {
-    expect(await child(drifted)).toBeUndefined();
-    expect(await child(drifted)).toBeUndefined();
-  });
-  expect(reported).toEqual([{ contract: "task footer", anchor: "Task completed in" }]);
-  expect(await contractNotices("task footer")).toBe(1);
-  expect(reads).toEqual([]);
 });

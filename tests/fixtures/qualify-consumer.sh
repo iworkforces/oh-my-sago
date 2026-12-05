@@ -36,7 +36,7 @@ for version in "$effect" "$opentui" "$solid"; do
 done
 
 cd "$repo"
-cp -R src tests skills scripts LICENSE README.md package.json bun.lock tsconfig*.json "$scratch/source/"
+cp -R src tests scripts LICENSE README.md package.json bun.lock tsconfig*.json "$scratch/source/"
 cd "$scratch/source"
 bun install --frozen-lockfile --ignore-scripts
 # Vary only the compiler/test install. Pack the checkout's original manifest below.

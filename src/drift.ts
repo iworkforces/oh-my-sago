@@ -61,7 +61,6 @@ type OmoContract =
   | "todowrite description"
   | "tool inventory"
   | "skill header"
-  | "task footer"
   | "task metadata"
   | "call_omo_agent result"
   | "legacy request";

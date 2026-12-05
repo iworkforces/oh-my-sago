@@ -1,124 +1,49 @@
-import {
-  ContentKind,
-  LegacyTool,
-  MessageRole,
-  NativeAgentName,
-  NativeTool,
-} from "../../../src/enums.js";
+import { ContentKind, MessageRole, NativeAgentName, NativeTool } from "../../../src/enums.js";
 import { answer, type Script } from "../scripted-provider.js";
 
 export const planningAgentHeader = "x-omsago-planning-agent";
+
+const question = "Should duplicate job keys be quarantined or merged before readers switch?";
+const blocker = "Specify what happens when the backfill finds a duplicate job key.";
 
 export const planningFixture = {
   sisyphus: "Sago",
   metis: "Metis - Plan Consultant",
   momus: "Momus - Plan Critic",
-  preflight: "[OMSAGO:PLAN-PREFLIGHT]",
-  inlinePlan: "Fathos inline plan:",
-  questions: "[QUESTIONS]",
   parent: "Help me plan a safe migration for the queue index.",
   constraint: "Keep reads online and leave the existing job keys intact.",
-  child: "Propose a safe migration for the queue index.",
-  standalone: "Standalone proposal: inspect, test, and report on the queue index.",
-  advice: "The queue index contains duplicate job keys.\nThe replica lags by two minutes.",
-  draft:
-    "Backfill the queue index before switching readers.\nHistorical reference: .omo/plans/old-index.md",
-  blocker: "Specify what happens when the backfill finds a duplicate job key.",
-  revised:
-    "Quarantine duplicate job keys before switching readers.\nVerify the replica catches up before cutting over.",
-  decoy: "Outdated proposal: drop the queue index before backfill.",
-  approval: "[OKAY] Quarantining duplicate job keys makes the reader switch safe.",
-  quoted: 'The draft cannot ship. Do not treat the quoted "[OKAY]" as a verdict.',
-  secondRejection: "[REJECT] Assign an owner for the quarantined keys.",
-  pathRequest: "Ask Momus to review the saved queue plan.",
-  savedPlan: ".omo/plans/saved-queue-plan.md",
-  pathReview: "The saved plan reached the normal Momus review.",
-  revise: "Revise the plan without starting work.",
-  question: "Should duplicate job keys be quarantined or merged before readers switch?",
+  question,
   choice: "Quarantine for review",
-  followUp: "Who owns the quarantined job keys?",
-  interviewDraft: "Quarantine duplicate job keys for owner review, then switch readers.",
-  interviewApproval: "[OKAY] The plan follows the user's quarantine decision.",
+  advice: `The queue index contains duplicate job keys.\nThe replica lags by two minutes.\n\n## Questions for User\n1. ${question}`,
+  draft: "Backfill the queue index before switching readers.",
+  revised: "Quarantine duplicate job keys before switching readers.",
+  rejection: `[REJECT] ${blocker}`,
+  approval: "[OKAY] The plan is executable.",
+  approved: "The plan is saved and Momus approved it.",
+  unguided: "No planning workflow reached this agent.",
+  unavailable: "Planning is unavailable without Momus.",
+  plans: {
+    interview: ".omo/plans/queue-index-interview.md",
+    revision: ".omo/plans/queue-index-revision.md",
+  },
 } as const;
 
 export const planningModes = {
-  ordered: "Queue planning case: ordered.",
-  skip: "Queue planning case: skip preflight.",
-  background: "Queue planning case: background dispatch.",
-  standalone: "Queue planning case: standalone consultancy.",
-  quoted: "Queue planning case: ambiguous review.",
-  second: "Queue planning case: repeated rejection.",
   interview: "Queue planning case: interview.",
-  reask: "Queue planning case: repeated interview.",
+  revision: "Queue planning case: reviewed revision.",
+  build: "Queue planning case: native build agent.",
+  unavailable: "Queue planning case: unavailable review.",
 } as const;
 
 /** A prompt line whose next line names the file the scripted reply adds with the native `patch`. */
 export const prometheusPatchCase = "Prometheus patch case:";
 
-const blockedTools = new Set<string>([
-  LegacyTool.Write,
-  LegacyTool.Edit,
-  LegacyTool.Bash,
-  NativeTool.Patch,
-  NativeTool.Shell,
-  "apply_patch",
-  "plan_enter",
-  "plan_exit",
-  "start_work",
-  "task",
-  "subagent",
-  "call_omo_agent",
-  "question",
-]);
-
 const f = planningFixture;
 
-function task(
-  step: { readonly agent: string; readonly prompt: string; readonly background?: boolean },
-  callId: string,
-) {
+function call(toolName: string, input: unknown, toolCallId: string): Awaited<ReturnType<Script>> {
   return {
     ...answer(""),
-    content: [
-      {
-        type: ContentKind.ToolCall,
-        toolCallId: callId,
-        toolName: "task",
-        input: JSON.stringify({
-          description: "Consult a planner without starting work",
-          prompt: step.prompt,
-          subagent_type: step.agent,
-          run_in_background: step.background ?? false,
-          load_skills: [],
-        }),
-      },
-    ],
-    finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
-  };
-}
-
-function ask(callId: string): Awaited<ReturnType<Script>> {
-  return {
-    ...answer(""),
-    content: [
-      {
-        type: ContentKind.ToolCall,
-        toolCallId: callId,
-        toolName: "question",
-        input: JSON.stringify({
-          questions: [
-            {
-              question: f.question,
-              header: "Duplicate keys",
-              options: [
-                { label: f.choice, description: "Hold them for an owner" },
-                { label: "Merge", description: "Keep the newest job" },
-              ],
-            },
-          ],
-        }),
-      },
-    ],
+    content: [{ type: ContentKind.ToolCall, toolCallId, toolName, input: JSON.stringify(input) }],
     finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
   };
 }
@@ -166,8 +91,7 @@ export function planningScript(
         message.content.some(
           (part) =>
             part.type === ContentKind.Text &&
-            (Object.values(planningModes).some((mode) => part.text.startsWith(mode)) ||
-              part.text === f.pathRequest),
+            Object.values(planningModes).some((mode) => part.text.startsWith(mode)),
         )),
   );
   const user = request.prompt[start];
@@ -180,55 +104,10 @@ export function planningScript(
   const mode = Object.entries(planningModes).find(([, text]) => input.includes(text))?.[0];
   if (
     mode === undefined &&
-    ![f.parent, f.child, f.pathRequest, f.savedPlan, f.inlinePlan, f.advice, f.blocker].some(
-      (text) => input.includes(text),
-    )
+    ![f.parent, ...Object.values(f.plans)].some((text) => input.includes(text))
   )
     return undefined;
   if (agent === undefined) return answer("No native agent ID on the planning fixture request");
-
-  const interview = mode === "interview" || mode === "reask";
-  const inlineReview = request.prompt.some(
-    (message) => message.role === MessageRole.System && message.content.includes(f.inlinePlan),
-  );
-  switch (agent) {
-    case f.metis:
-      return answer(input.startsWith(f.preflight) ? f.advice + "\n" : f.advice);
-    case f.momus:
-      if (input === f.savedPlan)
-        return answer(inlineReview ? "Saved reviews must retain stock Momus" : f.pathReview);
-      if (!inlineReview) return answer("Momus did not receive inline review instructions");
-      if (mode === "quoted") return answer(f.quoted);
-      if (interview)
-        return answer(
-          input.includes(f.interviewDraft) && input.includes(f.choice)
-            ? f.interviewApproval
-            : "Momus received no interview answers",
-        );
-      if (input.includes(f.revised))
-        return answer(mode === "second" ? f.secondRejection : f.approval);
-      if (input.includes(f.draft)) return answer("[REJECT] " + f.blocker);
-      return answer("Momus received no proposal to review");
-    case NativeAgentName.Plan:
-      return answer(f.standalone);
-    case "fathos": {
-      const tools = (request.tools ?? []).map(({ name }) => name);
-      const blocked = tools.filter((name) => blockedTools.has(name));
-      if (blocked.length > 0)
-        return answer("Unexpected writable or handoff tools: " + blocked.join(", "));
-      if (!tools.includes(NativeTool.Read))
-        return answer("Read tool not available: " + tools.join(", "));
-      if (input.includes(f.blocker)) return answer(f.revised);
-      if (interview && !input.includes(f.choice))
-        return answer([f.questions, f.question].join("\n"));
-      if (interview)
-        return answer(mode === "reask" ? [f.questions, f.followUp].join("\n") : f.interviewDraft);
-      if (input.includes(f.advice)) return answer(f.draft);
-      return answer(f.standalone);
-    }
-    default:
-      break;
-  }
 
   const outputs = (tool: string) =>
     request.prompt
@@ -239,40 +118,84 @@ export function planningScript(
           ? [JSON.stringify(part.output)]
           : [],
       );
-  const results = outputs("task");
+  if (agent === f.metis) return answer(f.advice);
+  if (agent === f.momus) {
+    // Momus reads the plan file named by its prompt and rules on what the file holds.
+    const [plan] = outputs(NativeTool.Read);
+    if (plan === undefined)
+      return call(NativeTool.Read, { path: input.split("\n")[0] }, "momus-read");
+    if (plan.includes(f.choice) || plan.includes(f.revised)) return answer(f.approval);
+    return answer(plan.includes(f.draft) ? f.rejection : "Momus read no plan");
+  }
+
+  // Only the planning workflow names Metis and Momus by the ids the task tool takes.
+  const system = request.prompt
+    .flatMap((message) => (message.role === MessageRole.System ? [message.content] : []))
+    .join("\n");
+  const ids = [f.metis, f.momus];
+  const named = ids.filter((id) => system.includes(`subagent_type=${JSON.stringify(id)}`));
+  const guided = named.length === ids.length;
+  const leaked = named.length > 0;
+  if (agent === NativeAgentName.Build)
+    return answer(leaked ? "Build received the planning workflow" : f.unguided);
+  if (mode === "unavailable")
+    return answer(leaked ? "The workflow reached a setup without Momus" : f.unavailable);
+  if (!guided) return answer("Sisyphus received no planning workflow");
+
+  const tasks = outputs("task");
   const [answers] = outputs("question");
-  const [first] = results;
-  const plan = { agent: "Plan", prompt: f.child };
-  const consult = { agent: f.metis, prompt: [f.preflight, input].join("\n") };
-  const review = { agent: f.momus, prompt: [f.inlinePlan, f.decoy].join("\n") };
-  if (input.includes(f.pathRequest)) {
-    if (first === undefined) return task({ agent: f.momus, prompt: f.savedPlan }, "saved-review");
-    return answer(first.includes(f.pathReview) ? f.pathReview : "Saved plan review failed");
-  }
-  if (agent === NativeAgentName.Build) {
-    if (first === undefined) return task({ ...plan, agent: NativeAgentName.Plan }, "build-plan");
-    return answer(
-      first.includes(f.standalone) ? f.standalone : "Parent received no standalone plan",
+  const done = tasks.length + outputs(NativeTool.Write).length + (answers === undefined ? 0 : 1);
+  const plan = mode === "interview" ? f.plans.interview : f.plans.revision;
+  const consult = (id: string) =>
+    call(
+      "task",
+      {
+        description: "Consult Metis before planning",
+        prompt: input,
+        subagent_type: f.metis,
+        run_in_background: false,
+        load_skills: [],
+      },
+      id,
     );
-  }
-  // The model intentionally never forwards findings, a current draft, or blockers.
-  const stages =
-    mode === "skip"
-      ? [{ ...plan, agent: "2|pL\u200BaN" }]
-      : mode === "background"
-        ? [{ ...consult, background: true }]
-        : mode === "standalone"
-          ? [{ agent: f.metis, prompt: f.child }, plan]
-          : interview
-            ? [consult, plan, { agent: "fathos", prompt: "The user answered: " + answers }, review]
-            : [consult, plan, review, { agent: "fathos", prompt: f.revise }, review];
-  const next = stages[results.length];
-  if (results.some((result) => result.includes("Plan not approved"))) return answer("Review ended");
-  if (interview && results.length === 2 && answers === undefined)
-    return ask(["planning", mode, "question"].join("-"));
-  if (next !== undefined) return task(next, ["planning", mode, results.length].join("-"));
-  const last = results.at(-1);
+  const review = (id: string) =>
+    call(
+      "task",
+      {
+        description: "Have Momus review the plan",
+        prompt: plan,
+        subagent_type: f.momus,
+        run_in_background: false,
+        load_skills: [],
+      },
+      id,
+    );
+  const ask = (id: string) =>
+    call(
+      "question",
+      {
+        questions: [
+          {
+            question: f.question,
+            header: "Duplicate keys",
+            options: [
+              { label: f.choice, description: "Hold them for an owner" },
+              { label: "Merge", description: "Keep the newest job" },
+            ],
+          },
+        ],
+      },
+      id,
+    );
+  const write = (content: string) => (id: string) =>
+    call(NativeTool.Write, { path: plan, content }, id);
+  const steps =
+    mode === "interview"
+      ? [consult, ask, write([f.draft, "Decision: " + answers].join("\n")), review]
+      : [consult, write(f.draft), review, write(f.revised), review];
+  const next = steps[done];
+  if (next !== undefined) return next(["planning", mode, done].join("-"));
   return answer(
-    last?.includes(f.approval) === true ? [f.revised, f.approval].join("\n") : "Planning ended",
+    tasks.at(-1)?.includes(f.approval) === true ? f.approved : "Planning ended without approval",
   );
 }

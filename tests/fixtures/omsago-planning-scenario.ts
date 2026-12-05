@@ -113,6 +113,13 @@ const assistantParts = (messages: z.infer<typeof records>["data"]) =>
   messages.flatMap((message) =>
     message.type === RecordType.Assistant ? (message.content ?? []) : [],
   );
+const completedTool = (messages: z.infer<typeof records>["data"], name: string) =>
+  assistantParts(messages).some(
+    (part) =>
+      part.type === PartKind.Tool &&
+      part.name === name &&
+      part.state?.status === ToolStateStatus.Completed,
+  );
 const goal = (mode: string) => [mode, f.parent, f.constraint].join("\n");
 
 // Answers the turn's one question form, if `choice` is given, with the option labelled `choice`.
@@ -177,192 +184,94 @@ async function turn(id: string, text: string, choice?: string) {
 type Stage = {
   readonly agent: string;
   readonly result: string;
-  readonly firstLine?: string;
-  readonly includes: readonly string[];
-  readonly excludes?: readonly string[];
+  readonly prompt: { readonly firstLine: string } | { readonly includes: string };
+  // Momus reads the plan file from disk before it rules.
+  readonly reads?: true;
 };
 
-async function verify(
-  actual: Awaited<ReturnType<typeof turn>>,
-  stages: readonly Stage[],
-  end: "completed" | "denied" | "not-approved" = "completed",
-) {
+// Each task the parent ran must have launched its own fresh child, in the order of the stages.
+async function verify(actual: Awaited<ReturnType<typeof turn>>, stages: readonly Stage[]) {
   const detail = JSON.stringify(actual);
   assert.equal(actual.children.length, stages.length, detail);
-  if (end === "denied") {
-    const attempted = actual.tasks[stages.length];
-    const parent = await sessionInfo(actual.id);
-    assert.ok(actual.tasks.length <= stages.length + 1, detail);
-    assert.ok(
-      attempted?.state?.status === ToolStateStatus.Error ||
-        parent.outcome === SessionOutcome.Interrupted ||
-        parent.outcome === SessionOutcome.Failed,
-      detail,
-    );
-  } else {
-    const finalReceiptOmitted = end === "not-approved" && actual.tasks.length === stages.length - 1;
-    if (!finalReceiptOmitted) assert.equal(actual.tasks.length, stages.length, detail);
-  }
-
+  assert.equal(actual.tasks.length, stages.length, detail);
   const used = new Set<string>();
   for (const [index, stage] of stages.entries()) {
-    const terminal = end === "not-approved" && index === stages.length - 1;
     const state = actual.tasks[index]?.state;
+    assert.equal(state?.status, ToolStateStatus.Completed, detail);
     const receipt = (state?.content ?? []).map(({ text }) => text).join("\n");
-    if (!terminal) {
-      assert.equal(state?.status, ToolStateStatus.Completed, detail);
-      assert.ok(receipt.includes(stage.result), detail);
-    }
-    // A post-review error can replace the last task receipt. Its fresh reviewer still has host history.
-    const child =
-      actual.children.find(({ id }) =>
-        receipt
-          .split("\n")
-          .some((line) => line === "session_id: " + id || line === "Planning child session: " + id),
-      ) ?? (terminal ? actual.children.find(({ id }) => !used.has(id)) : undefined);
-    assert.ok(child, detail);
-    assert.ok(!used.has(child.id), detail);
+    assert.ok(receipt.includes(stage.result), detail);
+    const child = actual.children.find(({ id }) =>
+      receipt.split("\n").includes("session_id: " + id),
+    );
+    assert.ok(child !== undefined && !used.has(child.id), detail);
     used.add(child.id);
     assert.equal(child.agent, stage.agent, detail);
     assert.equal(child.outcome, SessionOutcome.Succeeded, detail);
     const messages = await history(child.id);
     const prompts = messages.filter((message) => message.type === RecordType.User);
     assert.equal(prompts.length, 1, JSON.stringify({ child, messages }));
-    const prompt = prompts[0]?.text;
-    assert.ok(prompt !== undefined, JSON.stringify({ child, messages }));
-    if (stage.firstLine !== undefined) assert.equal(prompt.split("\n")[0], stage.firstLine, prompt);
-    for (const text of stage.includes)
-      assert.ok(prompt.includes(text), JSON.stringify({ prompt, missing: text }));
-    for (const text of stage.excludes ?? [])
-      assert.ok(!prompt.includes(text), JSON.stringify({ prompt, unexpected: text }));
+    const prompt = prompts[0]?.text ?? "";
+    if ("firstLine" in stage.prompt)
+      assert.equal(prompt.split("\n")[0], stage.prompt.firstLine, prompt);
+    else assert.ok(prompt.includes(stage.prompt.includes), JSON.stringify({ prompt, child }));
     assert.ok(
       assistantParts(messages).some(
         (part) => part.type === PartKind.Text && part.text === stage.result,
       ),
       JSON.stringify({ child, messages }),
     );
-  }
-  if (end === "not-approved") {
-    assert.match(JSON.stringify(actual.messages), /Plan not approved/, detail);
-    assert.doesNotMatch(actual.texts.join("\n"), /\[OKAY\]/, detail);
+    if (stage.reads !== undefined)
+      assert.ok(completedTool(messages, NativeTool.Read), JSON.stringify({ child, messages }));
   }
 }
 
 const agents = await getAgents();
 const modeOf = (id: string) => agents.find((agent) => agent.id === id)?.mode;
 assert.ok(modeOf(sago), "Sisyphus retains its custom name");
-assert.equal(modeOf("fathos"), AgentMode.Subagent);
+assert.equal(modeOf(f.metis), AgentMode.Subagent);
+assert.equal(modeOf(f.momus), AgentMode.Subagent);
 assert.ok(modeOf(NativeAgentName.Plan), "native Plan remains registered");
 assert.equal(modeOf(OmoAgentName.Prometheus), AgentMode.Primary);
 
-const preflight = (mode: string): Stage => ({
+const consult = (mode: string): Stage => ({
   agent: f.metis,
-  result: f.advice + "\n",
-  firstLine: f.preflight,
-  includes: [goal(mode)],
+  result: f.advice,
+  prompt: { includes: goal(mode) },
 });
-const initial: Stage = { agent: "fathos", result: f.draft, includes: [f.advice, f.child] };
-const review = (draft: string, result: string): Stage => ({
+const review = (plan: string, result: string): Stage => ({
   agent: f.momus,
   result,
-  firstLine: f.inlinePlan,
-  includes: [draft, f.parent, f.constraint],
-  excludes: draft === f.revised ? [f.decoy, f.draft] : [f.decoy],
+  prompt: { firstLine: plan },
+  reads: true,
 });
-const rejected = review(f.draft, "[REJECT] " + f.blocker);
-const revision: Stage = {
-  agent: "fathos",
-  result: f.revised,
-  includes: [f.advice, f.child, f.draft, f.blocker, f.revise],
-};
-const asking: Stage = {
-  agent: "fathos",
-  result: [f.questions, f.question].join("\n"),
-  includes: [f.advice, f.child],
-  excludes: [f.choice],
-};
+const planText = (plan: string) => Bun.file(join(directory, plan)).text();
 
-await verify(await turn(await create(), goal(modes.skip)), [], "denied");
+// Metis consults, Sisyphus interviews the user through the question tool and writes the plan
+// file, and Momus reads that file.
 const parent = await create();
-const ordered = await turn(parent, goal(modes.ordered));
-await verify(ordered, [
-  preflight(modes.ordered),
-  initial,
-  rejected,
-  revision,
-  review(f.revised, f.approval),
-]);
-assert.ok(ordered.texts.includes([f.revised, f.approval].join("\n")), JSON.stringify(ordered));
-assert.match(ordered.tasks.at(-1)?.state?.content?.[0]?.text ?? "", /^Plan approved:/);
+const interviewed = await turn(parent, goal(modes.interview), f.choice);
+await verify(interviewed, [consult(modes.interview), review(f.plans.interview, f.approval)]);
+assert.ok(completedTool(interviewed.messages, "question"), JSON.stringify(interviewed.messages));
+assert.ok(completedTool(interviewed.messages, NativeTool.Write), JSON.stringify(interviewed));
+assert.ok(interviewed.texts.includes(f.approved), JSON.stringify(interviewed));
+assert.ok((await planText(f.plans.interview)).includes(f.choice), "the plan records the answer");
 assert.equal((await sessionInfo(parent)).agent, sago, "planning must not switch the parent agent");
 
-// A new user turn on the approved parent must neither inherit approval nor reuse old children.
-await verify(
-  await turn(parent, goal(modes.quoted)),
-  [preflight(modes.quoted), initial, review(f.draft, f.quoted)],
-  "not-approved",
-);
-await verify(
-  await turn(await create(), goal(modes.second)),
-  [preflight(modes.second), initial, rejected, revision, review(f.revised, f.secondRejection)],
-  "not-approved",
-);
-// Fathos interviews the user once, through Sisyphus's question tool, before its first draft.
-const interviewed = await turn(await create(), goal(modes.interview), f.choice);
-await verify(interviewed, [
-  preflight(modes.interview),
-  asking,
-  {
-    agent: "fathos",
-    result: f.interviewDraft,
-    includes: [f.advice, f.child, f.question, f.choice],
-  },
-  {
-    agent: f.momus,
-    result: f.interviewApproval,
-    firstLine: f.inlinePlan,
-    includes: [f.interviewDraft, f.question, f.choice, f.parent, f.constraint],
-    excludes: [f.decoy],
-  },
+// A rejection sends Sisyphus back to the same file, and the next review is a fresh session.
+const revised = await turn(await create(), goal(modes.revision));
+await verify(revised, [
+  consult(modes.revision),
+  review(f.plans.revision, f.rejection),
+  review(f.plans.revision, f.approval),
 ]);
-assert.match(interviewed.tasks.at(-1)?.state?.content?.[0]?.text ?? "", /^Plan approved:/);
-assert.ok(
-  assistantParts(interviewed.messages).some(
-    (part) =>
-      part.type === PartKind.Tool &&
-      part.name === "question" &&
-      part.state?.status === ToolStateStatus.Completed,
-  ),
-  JSON.stringify(interviewed.messages),
-);
-await verify(
-  await turn(await create(), goal(modes.reask), f.choice),
-  [
-    preflight(modes.reask),
-    asking,
-    { agent: "fathos", result: [f.questions, f.followUp].join("\n"), includes: [f.choice] },
-  ],
-  "not-approved",
-);
-await verify(await turn(await create(), goal(modes.background)), [], "denied");
-await verify(
-  await turn(await create(), goal(modes.standalone)),
-  [{ agent: f.metis, result: f.advice, firstLine: f.child, includes: [] }],
-  "denied",
-);
+assert.equal(await planText(f.plans.revision), f.revised);
+assert.ok(revised.texts.includes(f.approved), JSON.stringify(revised));
+assert.deepEqual(await stateFiles(), [...filesAtStartup, ...Object.values(f.plans)].sort());
 
-const build = await turn(await create(NativeAgentName.Build), goal(modes.ordered));
-await verify(build, [{ agent: NativeAgentName.Plan, result: f.standalone, includes: [f.child] }]);
-assert.ok(build.texts.includes(f.standalone), JSON.stringify(build));
-
-await mkdir(join(directory, ".omo", "plans"), { recursive: true });
-await Bun.write(join(directory, f.savedPlan), "# Saved queue plan\n");
-const saved = await turn(parent, f.pathRequest);
-await verify(saved, [
-  { agent: f.momus, result: f.pathReview, firstLine: f.savedPlan, includes: [] },
-]);
-assert.ok(saved.texts.includes(f.pathReview), JSON.stringify(saved));
-assert.deepEqual(await stateFiles(), [...filesAtStartup, f.savedPlan].sort());
+// Only Sisyphus gets the workflow, though Build is allowed the task tool too.
+const build = await turn(await create(NativeAgentName.Build), goal(modes.build));
+assert.deepEqual(build.texts, [f.unguided], JSON.stringify(build));
+assert.equal(build.children.length, 0, JSON.stringify(build));
 
 await writeConfig([OmoAgentName.Momus]);
 await host.request("/api/location/reload", {});
@@ -370,8 +279,9 @@ await host.waitForPlugins(sources);
 assert.ok((await getAgents()).every(({ id }) => id !== f.momus && id !== OmoAgentName.Momus));
 // OmO can back up its config when it reloads; only the planning turn must leave no files.
 const filesAfterReload = await stateFiles();
-const missing = await turn(await create(), goal(modes.ordered));
-await verify(missing, [], "denied");
+const missing = await turn(await create(), goal(modes.unavailable));
+assert.deepEqual(missing.texts, [f.unavailable], JSON.stringify(missing));
+assert.equal(missing.children.length, 0, JSON.stringify(missing));
 assert.deepEqual(await stateFiles(), filesAfterReload);
 
 // Prometheus writes plan Markdown only, also through the native `patch` a GPT model is offered.

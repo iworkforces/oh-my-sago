@@ -214,7 +214,7 @@ ordinary pinned test suite or triggers a release.
 ## Joint upstream canary
 
 The [joint compatibility workflow](../../.github/workflows/joint-compat.yml) exercises
-queued delegation and managed planning with both candidate packages. Its weekly run checks the
+queued delegation and the planning workflow with both candidate packages. Its weekly run checks the
 listed pairs and runs each pair from `bash scripts/joint-compat.sh candidates` as its own
 `exact` job: each new host with every listed OmO, each new OmO with every listed host, and the
 newest new host with the newest new OmO. The cap applies to each package before pairing. With no
