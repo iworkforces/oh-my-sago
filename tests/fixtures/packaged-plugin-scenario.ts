@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFile, cp, mkdir, realpath, symlink } from "node:fs/promises";
+import { copyFile, mkdir, realpath, symlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,19 +11,6 @@ import { subagentsRpc } from "../../src/subagents.js";
 import { compatibilityStatus, noticeTitles, statusProtocol, toastRpc } from "../../src/toast.js";
 import { cliHost } from "./cli-host.js";
 import { testModel } from "./scripted-provider.js";
-
-const mediaSkillIds: ReadonlySet<string> = new Set(["generate-image", "generate-video"]);
-const skillsSchema = z.object({
-  data: z.array(
-    z.object({
-      id: z.string(),
-      name: z.string(),
-      path: z.string(),
-      content: z.string(),
-      description: z.string().optional(),
-    }),
-  ),
-});
 
 function run(command: readonly string[], cwd: string): void {
   const result = Bun.spawnSync([...command], {
@@ -52,7 +39,6 @@ if (consumerPlugin === undefined) {
   for (const path of ["package.json", "README.md", "LICENSE"]) {
     await copyFile(join(repository, path), join(stage, path));
   }
-  await cp(join(repository, "skills"), join(stage, "skills"), { recursive: true });
   run([process.execPath, "run", "build", "--outDir", join(stage, "dist")], repository);
   const archive = join(stage, "omsago.tgz");
   run([process.execPath, "pm", "pack", "--ignore-scripts", "--filename", "omsago.tgz"], stage);
@@ -107,14 +93,6 @@ if (consumerPlugin === undefined) {
       ...packedManifest,
       qualified: { ...packedManifest.qualified, "oh-my-openagent": ranWith.omo },
     }),
-  );
-}
-
-const installedSkills = join(installed, "skills");
-for (const skillId of mediaSkillIds) {
-  assert.ok(
-    await Bun.file(join(installedSkills, skillId, "SKILL.md")).exists(),
-    `Tarball is missing skills/${skillId}/SKILL.md`,
   );
 }
 
@@ -205,37 +183,6 @@ const startupStatus = async () => {
 };
 const status = await startupStatus();
 
-const nativeSkills = async () => {
-  const { data } = skillsSchema.parse(await host.request("/api/skill"));
-  return Promise.all(
-    data
-      .filter(({ id }) => mediaSkillIds.has(id))
-      .map(async (skill) => ({
-        ...skill,
-        path: await realpath(skill.path),
-        content: skill.content.trim(),
-      })),
-  );
-};
-const builtIns = await nativeSkills();
-for (const skillId of mediaSkillIds) {
-  const matches = builtIns.filter(({ id }) => id === skillId);
-  assert.deepEqual(
-    matches.map(({ id, name, path }) => ({ id, name, path })),
-    [{ id: skillId, name: skillId, path: join(installedSkills, skillId, "SKILL.md") }],
-    `Expected exactly one installed native skill: ${skillId}`,
-  );
-  assert.notEqual(matches[0]?.content ?? "", "", `Native skill has no content: ${skillId}`);
-}
-
-const overrideId = "generate-image";
-const overridePath = join(workspace, "skills", overrideId, "SKILL.md");
-const overrideContent = "Project image skill instructions.";
-await mkdir(dirname(overridePath), { recursive: true });
-await Bun.write(
-  overridePath,
-  `---\nname: generate-image\ndescription: Project image skill\n---\n${overrideContent}\n`,
-);
 // A watch the server holds when its plugin reloads ends at once: the host answers it with the
 // snapshot or reports the RPC unavailable, and never an internal failure.
 const held = client
@@ -259,26 +206,6 @@ assert.deepEqual(await startupStatus(), status);
 const ended = await held;
 if ("value" in ended) assert.deepEqual(ended.value, snapshot);
 else assert.equal(z.object({ type: z.string() }).parse(ended.error).type, "rpc.unavailable");
-const reloaded = await nativeSkills();
-assert.deepEqual(
-  reloaded
-    .filter(({ id }) => id === overrideId)
-    .map(({ id, name, path, content }) => ({ id, name, path, content })),
-  [
-    {
-      id: overrideId,
-      name: "generate-image",
-      path: await realpath(overridePath),
-      content: overrideContent,
-    },
-  ],
-  "The project skill should replace the bundled skill with the same ID",
-);
-assert.deepEqual(
-  reloaded.filter(({ id }) => id === "generate-video"),
-  builtIns.filter(({ id }) => id === "generate-video"),
-  "Reload should retain the non-overridden skill",
-);
 
 const session = { location: { directory: workspace }, model: testModel };
 const parent = await client.session.create({ ...session, title: "Packed parent" });

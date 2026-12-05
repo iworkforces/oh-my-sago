@@ -51,23 +51,6 @@ Named and category-based OmO subagents use the model OmO selects. A configured
 reasoning effort or a variant selected for the launch takes precedence over the
 `xhigh` default. If the model does not offer `xhigh`, its normal settings apply.
 
-## Built-in media skills
-
-Ask [OpenCode](https://github.com/anomalyco/opencode) to generate media directly, or name the skill in your request:
-
-| Skill            | Example request                                                                                                       |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `generate-image` | “Use the generate-image skill to make the background of `assets/product.png` pale blue without changing the product.” |
-| `generate-video` | “Use the generate-video skill to create a five-second clip starting on `assets/cup.png`.”                             |
-
-These skills are defaults. To replace one, use the same [OpenCode](https://github.com/anomalyco/opencode) skill ID, for example
-`skills/generate-image/SKILL.md` in your project. The skills apply to actual generation,
-not prompt writing or media analysis.
-They use [OpenCode](https://github.com/anomalyco/opencode) 2.x's native `generate_image` and `generate_video` tools, which require
-an available [provider and model](https://opencode.ai/docs/providers/) for the requested media
-type and permission to use the tool and its inputs and outputs. A submission starts a background
-job; [OpenCode](https://github.com/anomalyco/opencode)'s later notice reports the saved path(s) or a failure.
-
 ## [OpenCode](https://github.com/anomalyco/opencode) sidebar
 
 The single server config entry also enables the sidebar and toasts. The

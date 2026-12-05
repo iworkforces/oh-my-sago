@@ -42,10 +42,6 @@ await writeSkill(
   "earlier home root",
 );
 await writeSkill(homeOverride, "opencode-home", "later home root");
-const bundledIdOverride = join(bridgeRoot, "generate-image", "SKILL.md");
-const bundledNameOverride = join(bridgeRoot, "video-override", "SKILL.md");
-await writeSkill(bundledIdOverride, "home-image", "overrides bundled ID");
-await writeSkill(bundledNameOverride, "generate-video", "overrides bundled name");
 
 const nativeFixture = join(directory, "native-skill-paths.json");
 await Bun.write(
@@ -113,11 +109,6 @@ assert.equal(before.find(({ id }) => id === "bridge-only")?.path, bridgePath);
 assert.equal(before.find(({ id }) => id === "native-1")?.name, "native-1");
 assert.ok(before.every(({ id }) => id !== "later-native-2"));
 assert.equal(before.find(({ id }) => id === "shared/home-override")?.path, homeOverride);
-assert.equal(before.find(({ id }) => id === "generate-image")?.path, bundledIdOverride);
-assert.deepEqual(
-  before.filter(({ name }) => name === "generate-video").map(({ path }) => path),
-  [bundledNameOverride],
-);
 
 const client = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });
 const replayedReads = await client

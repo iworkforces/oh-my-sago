@@ -86,7 +86,7 @@ for host in $hosts; do
     verdict_plan "$host" "$omo"
   done
 done
-cp -R "$repo/src" "$repo/tests" "$repo/skills" .
+cp -R "$repo/src" "$repo/tests" .
 bun install --frozen-lockfile --ignore-scripts
 # The leg runs promoted: the copied manifest lists each candidate, as it will once promoted.
 for host in $hosts; do
