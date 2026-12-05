@@ -9,7 +9,7 @@ export type ExpandedCommand = {
     | undefined;
 };
 
-/** Text-only expansion follows the native OpenCode 2.4.4 config command evaluator. */
+/** Text-only expansion follows the native OpenCode 2.4.5 config command evaluator. */
 export function expandCommand(template: string, input: string): ExpandedCommand {
   const args = (input.match(/\[Image\s+\d+\]|"[^"]*"|'[^']*'|[^\s"']+/gi) ?? []).map((arg) =>
     arg.replace(/^["']|["']$/g, ""),

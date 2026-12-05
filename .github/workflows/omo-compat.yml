@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Exact published oh-my-openagent version (for example 5.1.92)
+        description: Exact published oh-my-openagent version (for example 5.1.96)
         type: string
         required: true
 

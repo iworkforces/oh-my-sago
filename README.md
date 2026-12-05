@@ -162,7 +162,7 @@ did not select a named reasoning variant. No tmux configuration is needed.
   plugin, children are held as usual. A child whose goal cannot be read is not
   held, and omsago logs the first of such failures in a row. When OmO's config
   disables its `background-notification` hook, OmO sends no notices, so omsago
-  holds no child's idle. omsago reads OmO's config files the way OmO 5.1.92
+  holds no child's idle. omsago reads OmO's config files the way OmO 5.1.96
   does, with the same JSONC parser, and leaves out a file OmO cannot parse.
 - When OmO aborts a child it created while the child's root parent is busy, the
   parent reports `idle` to OmO until OmO's notices have named every child it
@@ -245,14 +245,14 @@ with every listed pair, with each new release of one package and every listed ve
 other, and with the newest new pair. `bash scripts/omo-compat.sh candidates` and
 `bash scripts/joint-compat.sh candidates` print the releases or pairs a run would select as
 JSON, without installing anything. To reproduce an exact pair locally, run
-`bash scripts/joint-compat.sh exact 2.4.4 5.1.92`. A version that was never published fails at
+`bash scripts/joint-compat.sh exact 2.4.5 5.1.96`. A version that was never published fails at
 once with exit status 3, a package missing from the registry with 2, and a registry that still
 fails after three attempts with 4.
 Each new release runs promoted: the run lists it in the `qualified` field of a scratch copy of
 the checkout, as it will be once promoted, and never changes the real manifest or lockfile. A
 new OpenCode CLI also keeps an unlisted run from the workspace checkout, which covers the
 original-bytes image fallback, and its promoted runs first type-check omsago's sources against
-that release's own `@opencode/*` packages and `effect`. `bash scripts/host-compat.sh listed 2.4.4`
+that release's own `@opencode/*` packages and `effect`. `bash scripts/host-compat.sh listed 2.4.5`
 runs a host check locally; use `unlisted` and `promoted` for a release the list does not name.
 Each run ends with one JSON verdict naming the versions, whether they ran as qualified, the
 failing stage (`install`, `identity`, `types`, `scenario` or `notices`) and the result. The
@@ -316,15 +316,16 @@ settings natively:
   tools and its `grep_app` denial. A server named after the tools of
   OpenCode or a plugin, such as `automation` or `session`, stays unavailable
   to it.
-- On OpenCode 2.4.4 the host starts a step, and so reports a model, only once
-  the provider streams its first content. Until then a running subagent row has
-  no model, and the sidebar shows "Model pending". The host also announces
-  nothing when it sends a retried attempt, so omsago reports a session as busy
-  again once the retry's scheduled time has passed.
+- On OpenCode 2.4.5 the host starts a step, and so reports a model, only once
+  the provider streams its first content, or when an attempt that failed before
+  streaming is about to be retried. Until then a running subagent row has no
+  model, and the sidebar shows "Model pending". The host also announces nothing
+  when it sends a retried attempt, so omsago reports a session as busy again
+  once the retry's scheduled time has passed.
 
 File edits use OpenCode's native `edit` tool and its configured formatter.
 If you enable OmO's `hashline_edit`, omsago warns and keeps the native editor:
-OpenCode 2.4.4 gives a plugin tool no authorized file target, which
+OpenCode 2.4.5 gives a plugin tool no authorized file target, which
 the replacement would need. Use the native `path`, `oldString`, and
 `newString` arguments; hashline operations are not supported. Formatter
 commands, environment values, and `file_edited` hooks are not copied into the
@@ -348,7 +349,7 @@ started last. omsago cannot scope that state without changing OmO.
 
 Cancelling an SDK request and interrupting a session are different operations.
 An already-aborted SDK request does not start the route. Aborting a request
-in flight stops the caller waiting, and OpenCode 2.4.4 interrupts the native
+in flight stops the caller waiting, and OpenCode 2.4.5 interrupts the native
 call. If a prompt changes session permissions before an abort, that change
 stays in place; the bridge does not send the subsequent prompt. Use
 `session.abort` to request a session interruption.
@@ -384,8 +385,8 @@ list and one for development. A release profile takes Effect from that release's
 
 | Profile        | Effect | `@opentui/core` and `@opentui/solid` | `solid-js` |
 | -------------- | ------ | ------------------------------------ | ---------- |
-| OpenCode 2.4.4 | 4.1.0  | 0.9.12                               | 1.9.17     |
-| Development    | 4.2.0  | 0.9.12                               | 1.9.20     |
+| OpenCode 2.4.5 | 4.1.0  | 0.9.13                               | 1.9.17     |
+| Development    | 4.2.0  | 0.9.13                               | 1.9.20     |
 
 Server-only consumers need Effect, not the renderer peers. For `omsago/tui`,
 use all three renderer peers from the same profile as the host.

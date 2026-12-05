@@ -160,16 +160,14 @@ export async function watchMcpServers(
   changed: () => Promise<void>,
 ): Promise<McpServers> {
   const location = { directory: context.location.directory };
-  const connected = new Set<string>();
   const shared = new Set<string>();
   const list = async (): Promise<ReadonlySet<string>> => {
-    // A server's tools register only after it connects, and take plain JSON Schema as input. A
-    // tool listed before its namespace's server shows as connected, or with another input, belongs
-    // to OpenCode or a plugin.
+    // OpenCode registers a server's tools from a saved listing before the server connects, and
+    // keeps them after its connection drops, so connection state does not show who owns a tool.
+    // A server's tools take plain JSON Schema as input; a tool in its namespace with another
+    // input belongs to OpenCode or a plugin.
     const registered = await context.tool.list();
     const servers = (await context.mcp.list({ location })).data;
-    for (const { name, status } of servers)
-      if (status.status === "connected") connected.add(actionPrefix(name));
     const prefixes = new Set(
       [...Object.keys(config.mcp ?? {}), ...servers.map(({ name }) => name)].map(actionPrefix),
     );
@@ -177,8 +175,7 @@ export async function watchMcpServers(
     for (const { id, options, input } of registered) {
       const namespace =
         options?.namespace === undefined ? undefined : actionPrefix(options.namespace);
-      if (namespace !== undefined && (!connected.has(namespace) || !plainInput(input)))
-        shared.add(namespace);
+      if (namespace !== undefined && !plainInput(input)) shared.add(namespace);
       if (namespace === undefined || !prefixes.has(namespace)) others.push(id);
     }
     return new Set(
