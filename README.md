@@ -240,7 +240,7 @@ against the pinned CLI and checks real delegation and completion. Each weekly ru
 one job per release, every stable release published after the highest listed one, in semver
 order and without prereleases or development snapshots. npm's `latest` tag no longer picks
 what runs. At most 6 releases of a package run: the oldest ones and the newest. The
-[joint check](.github/workflows/joint-compat.yml) runs queued delegation and managed planning
+[joint check](.github/workflows/joint-compat.yml) runs queued delegation and the planning workflow
 with every listed pair, with each new release of one package and every listed version of the
 other, and with the newest new pair. `bash scripts/omo-compat.sh candidates` and
 `bash scripts/joint-compat.sh candidates` print the releases or pairs a run would select as
