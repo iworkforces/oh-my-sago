@@ -1,56 +1,29 @@
 import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
-import { mkdir, symlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/client";
 import { z } from "zod";
 import { OmoAgentName, PartKind, ToolStateStatus } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
+import {
+  agents,
+  effectOf,
+  explore,
+  exploreAllows,
+  mcpFixture,
+  writeOmoConfig,
+} from "./mcp-fixture.js";
 import { omoSkillsRoot } from "./omo-install.js";
 import { testModel } from "./scripted-provider.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
-const receipt = crypto.randomUUID();
-using mcp = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    if (request.method !== "POST") return new Response(null, { status: 405 });
-    const { method, id, params } = z
-      .object({
-        method: z.string(),
-        id: z.union([z.number(), z.string()]).optional(),
-        params: z.record(z.string(), z.unknown()).optional(),
-      })
-      .parse(await request.json());
-    if (id === undefined) return new Response(null, { status: 202 });
-    const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
-    switch (method) {
-      case "initialize":
-        return reply({
-          protocolVersion: params?.["protocolVersion"],
-          capabilities: { tools: {} },
-          serverInfo: { name: "fixture", version: "1" },
-        });
-      case "tools/list":
-        return reply({ tools: [{ name: "ping", inputSchema: { type: "object" } }] });
-      case "tools/call":
-        assert.equal(params?.["name"], "ping");
-        return reply({ content: [{ type: "text", text: receipt }] });
-      default:
-        return Response.json({
-          jsonrpc: "2.0",
-          id,
-          error: { code: -32601, message: "Unknown method" },
-        });
-    }
-  },
-});
+await using mcp = mcpFixture();
+const { receipt } = mcp;
 
 const source = join(directory, "custom-collection", "selected");
 const skill = (name: string) =>
-  `---\nname: ${name}\ndescription: Local fixture\nmcp:\n  ${name}:\n    url: ${mcp.url.href}\n---\nFixture skill.`;
+  `---\nname: ${name}\ndescription: Local fixture\nmcp:\n  ${name}:\n    url: ${mcp.url()}\n---\nFixture skill.`;
 await Bun.write(join(source, "SKILL.md"), skill("fixture-mcp-selected"));
 // The native scanner stops at SKILL.md. Passing its directory to OmO would also load sibling.md.
 await Bun.write(join(source, "sibling.md"), skill("fixture-mcp-sibling"));
@@ -59,25 +32,7 @@ for (const name of ["base", "denied"])
     join(directory, ".claude", "skills", name, "SKILL.md"),
     skill(`fixture-mcp-${name}`),
   );
-await Bun.write(
-  join(directory, ".omo", "omo.json"),
-  JSON.stringify({
-    "[opencode]": {
-      telemetry: false,
-      model_fallback: false,
-      disabled_mcps: ["websearch", "context7", "grep_app"],
-      agents: Object.fromEntries(
-        [OmoAgentName.Sisyphus, OmoAgentName.Explore].map((name) => [
-          name,
-          { model: "omsago-test/scripted" },
-        ]),
-      ),
-    },
-  }),
-);
-// cliHost pins OPENCODE_CONFIG; use the same .opencode document for both config readers.
-await mkdir(join(directory, ".opencode"));
-await symlink(join(".opencode", "opencode.json"), join(directory, "opencode.json"));
+await writeOmoConfig(directory);
 const plugins = ["./skill-mcp-plugin/", "./omsago-plugin/"].map((path) =>
   fileURLToPath(new URL(path, import.meta.url)),
 );
@@ -93,7 +48,7 @@ await using host = await cliHost(
       servers: Object.fromEntries(
         ["fixture", "session", "automation"].map((name) => [
           name,
-          { type: "remote", url: mcp.url.href },
+          { type: "remote", url: mcp.url() },
         ]),
       ),
     },
@@ -189,44 +144,6 @@ refused(toolCall(loaded, "skill", "Report"));
 // both a skill MCP and a host MCP server.
 const opencode = inventory.find(({ id }) => id === "opencode");
 assert.ok(opencode !== undefined && !isAbsolute(opencode.path), JSON.stringify(opencode));
-const agentInventory = z.object({
-  data: z.array(
-    z.object({
-      id: z.string(),
-      permissions: z.array(
-        z.object({ action: z.string(), resource: z.string(), effect: z.string() }),
-      ),
-    }),
-  ),
-});
-const agents = async () => agentInventory.parse(await host.request("/api/agent")).data;
-const explore = async () => {
-  const found = (await agents()).find(({ id }) => id === OmoAgentName.Explore);
-  assert.ok(found);
-  return found;
-};
-// The host connects the fixture server after setup; wait for the agent update that lets explore
-// reach it.
-const reachable = async () => {
-  const watching = new AbortController();
-  try {
-    const stream = native.event.subscribe({
-      types: ["agent.updated"],
-      signal: AbortSignal.any([watching.signal, AbortSignal.timeout(20_000)]),
-    });
-    const updates = stream[Symbol.asyncIterator]();
-    const next = async () => {
-      const result = await updates.next();
-      assert.ok(result.done !== true, "The agent subscription ended");
-      return result.value;
-    };
-    assert.equal((await next()).type, "server.connected");
-    while (!(await explore()).permissions.some(({ action }) => action === "fixture_*"))
-      await next();
-  } finally {
-    watching.abort();
-  }
-};
 // Explore still may not edit, use the LSP tools OmO leaves out of its selection, or reach OmO's
 // session tools or OpenCode's automation tools through a server that shares their prefix.
 const actions = [
@@ -239,18 +156,17 @@ const actions = [
 ];
 const expected = ["deny", "deny", "deny", "deny", "allow", "allow"];
 const effects = async () => {
-  const { permissions } = await explore();
-  const effect = (action: string) =>
-    permissions.findLast(
-      (rule) =>
-        rule.resource === "*" &&
-        (rule.action === action ||
-          (rule.action.endsWith("*") && action.startsWith(rule.action.slice(0, -1)))),
-    )?.effect;
-  assert.deepEqual(actions.map(effect), expected, JSON.stringify(permissions));
+  const { permissions } = await explore(host);
+  assert.deepEqual(
+    actions.map((action) => effectOf(permissions, action)),
+    expected,
+    JSON.stringify(permissions),
+  );
 };
-await reachable();
-const sisyphus = (await agents()).find(({ id }) =>
+// The host connects the fixture server after setup; wait for the agent update that lets explore
+// reach it.
+await exploreAllows(host, "fixture_*");
+const sisyphus = (await agents(host)).find(({ id }) =>
   id.toLowerCase().startsWith(OmoAgentName.Sisyphus),
 );
 assert.ok(sisyphus);
@@ -278,7 +194,7 @@ await effects();
 // A reload finds the servers connected, and still tells OpenCode's tools from a server's.
 await host.request("/api/location/reload", {});
 await host.waitForPlugins(plugins);
-await reachable();
+await exploreAllows(host, "fixture_*");
 await effects();
 console.log(
   JSON.stringify({
