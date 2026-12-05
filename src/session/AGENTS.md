@@ -32,7 +32,9 @@
   agent. Don't save an unchanged inherited agent, model, or variant as a per-turn override or a
   session switch.
 - In [`index.ts`](./index.ts), `experimental.model.resolve` applies a stored primary-turn
-  variant only if the resolved model offers it.
+  variant only if the resolved model offers it. With no stored variant, it drops one the host
+  carried over from an earlier request unless the session's model or the agent's model selects it
+  (`selectsVariant`), so a turn's override never reaches later native prompts.
 - [`model.ts`](./model.ts) projects the resolved request's variant into the legacy
   `chat.params` message. It validates the agent, target model, and any explicit variant in
   `resolveSwitch` before `applySwitch` changes session state. With no explicit variant,

@@ -10,7 +10,13 @@ import { forSession } from "../client/toast-session.js";
 import { driftedContract } from "../drift.js";
 import { ContentKind, NativeTool, SessionRequestKind } from "../enums.js";
 import { LegacyHook, NativeSessionHook } from "../hooks.js";
-import { offersVariant, requestContext, requestModel, seedAgentOptions } from "./model.js";
+import {
+  offersVariant,
+  requestContext,
+  requestModel,
+  seedAgentOptions,
+  selectsVariant,
+} from "./model.js";
 import { restrictOmoToolPrompt } from "./omo-tool-prompt.js";
 import { stripPromptMarkers } from "./markers.js";
 import { cleanInternalPrompts, transformMessages } from "./messages.js";
@@ -126,6 +132,16 @@ export async function registerSessions(
         const variant = await state.variant(sessionID, () =>
           context.session.context({ sessionID }),
         );
+        const carried = event.model.variant;
+        // A turn's variant override must not outlive it through the model the host carries over.
+        if (
+          variant === undefined &&
+          carried !== undefined &&
+          !(await selectsVariant(context, sessionID, event.agent, event.model, carried))
+        ) {
+          event.model = Model.Ref.make({ providerID: event.model.providerID, id: event.model.id });
+          return;
+        }
         if (
           variant === undefined ||
           variant === event.model.variant ||
