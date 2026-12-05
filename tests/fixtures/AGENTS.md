@@ -35,6 +35,14 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   `skill_mcp` and as a host MCP in Code Mode, and stay denied `edit`, `lsp_rename`, OmO's
   `session_list`, and OpenCode's `automation_create`, whose prefixes two more servers share,
   also after a location reload.
+- [MCP restart](../mcp-retained.test.ts) runs the
+  [retained-listing scenario](mcp-retained-scenario.ts) with its
+  [probe plugin](mcp-retained-plugin/). It shares [mcp-fixture.ts](mcp-fixture.ts) with the skill
+  MCP scenario: the fake server, whose `initialize` a gate can hold, OmO's config, and explore's
+  rules. After a restart OpenCode registers a server's saved tools while the server still holds
+  its startup, and the probe reports it. Adding another server makes omsago list the tools again,
+  so the scenario adds one before and one after the first server connects, and explore must keep
+  the first server's `<server>_*` allow after each.
 - [Formatter coverage](../formatter.test.ts) uses the [edit scenario](formatter-scenario.ts)
   to distinguish a native formatter run from a no-op and an OmO hashline edit.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)
