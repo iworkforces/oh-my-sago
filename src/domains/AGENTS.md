@@ -25,10 +25,9 @@ to native OpenCode v2 registrations.
   permissions last. The global rules keep their order: tool denials, then permissions. A global
   rule that doesn't deny goes before the agent's first native rule for the same action, so a
   native ask or denial wins, and follows the native rules when the agent has none. Global denials
-  follow every native rule, so they still narrow access. [fathos.ts](fathos.ts) places its
-  globals the same way, among its own `*` denial, read allows, and the host's rules. Don't apply
-  the global rules separately to untouched native agents. Deny invalid global rules at the
-  affected action and resource instead of skipping them.
+  follow every native rule, so they still narrow access. Don't apply the global rules separately
+  to untouched native agents. Deny invalid global rules at the affected action and resource
+  instead of skipping them.
   A legacy definition with its own prompt replaces a native agent of the same name. If a `*`
   denial among the native rules confines that agent, as for OmO's explore, insert allows for
   `skill`, `skill_mcp`, `execute`, and each MCP server's `<server>_*` right after the denial,
@@ -54,6 +53,12 @@ to native OpenCode v2 registrations.
   Toggle-only entries update existing servers. Honor `enabled: false` for an existing
   server even if the rest of the legacy entry is malformed. Map a legacy server definition's
   `timeout` to startup, catalog, and execution timeouts.
+- [planning.ts](planning.ts) gives OmO's Sisyphus the planning workflow: consult Metis, interview
+  the user, write the plan to `.omo/plans/`, and have Momus review that path. `registerAgents`
+  passes it the Metis and Momus IDs that are callable after the agent transform, since OmO may
+  rename them. A Sisyphus request that offers `task` gets the workflow as one more system part,
+  or a note to report the limitation when either agent is unavailable. No other agent gets it.
+  The model runs the steps, so a test checks that the IDs reach the request, never the wording.
 
 ## Tools and values
 
@@ -69,9 +74,7 @@ to native OpenCode v2 registrations.
   `skill://<id>` as the base directory of an OpenCode skill without a file.
 - Report OmO's text through [drift.ts](../drift.ts) only behind a fixed anchor, so error strings and
   user text stay quiet. A skill result that opens with `## Skill: ` but whose header `withSkillBase` can't
-  read reports `skill header` drift once. A task result that opens with OmO's completion line but
-  whose `task_metadata` footer `completedChild` can't read reports `task footer` drift once. Each
-  still returns what it returned before.
+  read reports `skill header` drift once and still returns what it returned before.
 - [value.ts](value.ts) owns tool aliases and the `path` / `filePath` round trip for
   read, write, and edit. Alias only names that differ: native `shell` is legacy `bash`, and native
   `patch` is legacy `apply_patch`, which takes the same `patchText`. `nativeArguments` restores
