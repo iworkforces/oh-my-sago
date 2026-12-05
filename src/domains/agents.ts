@@ -18,13 +18,7 @@ import {
   placeGlobal,
 } from "./permissions.js";
 import { errorMessage, jsonRecord } from "./value.js";
-import {
-  addFathos,
-  fathos,
-  fathosCollaborators,
-  type FathosCollaborators,
-  registerFathosHooks,
-} from "./fathos.js";
+import { planningCollaborators, type PlanningCollaborators, registerPlanning } from "./planning.js";
 
 /** Every legacy agent field the update applies, including the extras the SDK type omits. */
 const agentSettings = z.object({
@@ -219,8 +213,7 @@ export async function registerAgents(
   )
     ? (await context.model.list({ location: { directory: context.location.directory } })).data
     : [];
-  let fathosEnabled = false;
-  let collaborators: FathosCollaborators | undefined;
+  let collaborators: PlanningCollaborators | undefined;
   await using scope = new AsyncDisposableStack();
   const servers = await watchMcpServers(context, config, tools, () => context.agent.reload());
   scope.defer(servers.dispose);
@@ -273,8 +266,7 @@ export async function registerAgents(
         agent.permissions = [...head, ...tail, ...permissions];
       });
     }
-    fathosEnabled = !removals.includes(fathos) && addFathos(editor, global);
-    collaborators = fathosEnabled ? fathosCollaborators(editor, config.agent) : undefined;
+    collaborators = planningCollaborators(editor, config.agent);
     if (defaultAgent === undefined || editor.get(defaultAgent) === undefined) {
       if (requested !== undefined)
         console.warn("omsago: Keeping the native default agent", {
@@ -288,12 +280,7 @@ export async function registerAgents(
   scope.defer(agents.dispose);
   // Stop watching before the transform goes, so servers closing at shutdown reload nothing.
   scope.defer(servers.dispose);
-  scope.defer(
-    await registerFathosHooks(context, config.agent, () => ({
-      enabled: fathosEnabled,
-      collaborators,
-    })),
-  );
+  scope.defer(await registerPlanning(context, config.agent, () => collaborators));
   const tuning = new Map(
     overrides.flatMap(({ name, settings }) => {
       const options = agentOptions(settings);
