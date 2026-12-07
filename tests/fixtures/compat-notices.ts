@@ -85,7 +85,7 @@ export async function compatIdentity<T>(check: () => T | Promise<T>): Promise<T>
   }
 }
 
-const omoPackage = "oh-my-openagent";
+const omoPackage = "oh-my-opencode";
 const runtimePrefix = "opencode v";
 const packageIdentity = z.object({ name: z.string(), version: z.string() });
 

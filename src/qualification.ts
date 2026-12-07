@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { warnOnce } from "./drift.js";
 
-const omoPackage = "oh-my-openagent";
+const omoPackage = "oh-my-opencode";
 // One flag for the process, shared by every plugin instance across reloads and locations.
 const warnedKey = Symbol.for("omsago.qualification.warned.v1");
 // omsago's own version when its manifest can't be read.

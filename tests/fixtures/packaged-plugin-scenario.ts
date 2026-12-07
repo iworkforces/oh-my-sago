@@ -67,7 +67,7 @@ const packedManifest = z
     version: z.string(),
     qualified: z.object({
       "@opencode/cli": z.array(z.string()).min(1),
-      "oh-my-openagent": z.array(z.string()).min(1),
+      "oh-my-opencode": z.array(z.string()).min(1),
     }),
   })
   .parse(await installedManifest.json());
@@ -78,20 +78,20 @@ const packed = z
   .parse(await import(pathToFileURL(join(installed, "dist", "qualification.js")).href));
 const qualified = packed.qualifiedVersions();
 assert.deepEqual([...qualified.hosts], packedManifest.qualified["@opencode/cli"]);
-assert.deepEqual([...qualified.omo], packedManifest.qualified["oh-my-openagent"]);
+assert.deepEqual([...qualified.omo], packedManifest.qualified["oh-my-opencode"]);
 // What the packed plugin runs with. An ordinary run lists only a fixture OmO, so the isolated copy
 // retains a qualification warning; a consumer run keeps the packed lists.
 const ranWith = {
   hosts: packedManifest.qualified["@opencode/cli"],
   omo:
-    consumerPlugin === undefined ? ["0.0.0-fixture"] : packedManifest.qualified["oh-my-openagent"],
+    consumerPlugin === undefined ? ["0.0.0-fixture"] : packedManifest.qualified["oh-my-opencode"],
 };
 if (consumerPlugin === undefined) {
   await Bun.write(
     installedManifest,
     JSON.stringify({
       ...packedManifest,
-      qualified: { ...packedManifest.qualified, "oh-my-openagent": ranWith.omo },
+      qualified: { ...packedManifest.qualified, "oh-my-opencode": ranWith.omo },
     }),
   );
 }

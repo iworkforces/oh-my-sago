@@ -37,9 +37,9 @@ case "$#:$mode" in
     # install. Each new release meets every listed one of the other package, and the newest new
     # host meets the newest new OmO. The cap applies to each package before pairing.
     new_hosts=$(candidate_versions "$repo/package.json" @opencode/cli)
-    new_omos=$(candidate_versions "$repo/package.json" oh-my-openagent)
+    new_omos=$(candidate_versions "$repo/package.json" oh-my-opencode)
     listed_hosts=$(qualified_versions "$repo/package.json" @opencode/cli)
-    listed_omos=$(qualified_versions "$repo/package.json" oh-my-openagent)
+    listed_omos=$(qualified_versions "$repo/package.json" oh-my-opencode)
     pairs=$(jq -nc --argjson new_hosts "$new_hosts" --argjson new_omos "$new_omos" \
       --arg listed_hosts "$listed_hosts" --arg listed_omos "$listed_omos" '
       [ ($new_hosts[] as $host | $listed_omos | split("\n")[] | {$host, omo: .}),
@@ -48,7 +48,7 @@ case "$#:$mode" in
         then {host: $new_hosts[-1], omo: $new_omos[-1]} else empty end ]
       | reduce .[] as $pair ([]; if any(.[]; . == $pair) then . else . + [$pair] end)')
     if [[ "$pairs" == '[]' ]]; then
-      echo 'No upstream drift: no stable @opencode/cli or oh-my-openagent release is above the qualified ones.' >&2
+      echo 'No upstream drift: no stable @opencode/cli or oh-my-opencode release is above the qualified ones.' >&2
     else
       printf 'Upstream drift: %s unqualified pairs to check.\n' "$(jq length <<< "$pairs")" >&2
     fi
@@ -63,7 +63,7 @@ case "$#:$mode" in
       echo 'Expected exact CLI and OmO versions' >&2; exit 1
     }
     require_published @opencode/cli "$hosts"
-    require_published oh-my-openagent "$omos"
+    require_published oh-my-opencode "$omos"
     ;;
   *) echo 'Usage: bash scripts/joint-compat.sh candidates | exact CLI_VERSION OMO_VERSION | listed' >&2; exit 1 ;;
 esac
@@ -75,7 +75,7 @@ cp "$repo/package.json" "$repo/bun.lock" .
 listed_hosts=$(qualified_versions package.json @opencode/cli)
 if [[ "$mode" == listed ]]; then
   hosts=$listed_hosts
-  omos=$(qualified_versions package.json oh-my-openagent)
+  omos=$(qualified_versions package.json oh-my-opencode)
 fi
 
 # From here on, every exit writes the leg's verdict.
@@ -93,11 +93,11 @@ for host in $hosts; do
   promote_qualified package.json @opencode/cli "$host"
 done
 for omo in $omos; do
-  promote_qualified package.json oh-my-openagent "$omo"
+  promote_qualified package.json oh-my-opencode "$omo"
 done
 jq -r '"Qualified in the scratch checkout: \(.qualified | tojson)"' package.json
 # All other checkout dependencies remain frozen; only the direct OmO import changes.
-mv node_modules/oh-my-openagent "$scratch/frozen-omo"
+mv node_modules/oh-my-opencode "$scratch/frozen-omo"
 
 # Every command is checked: a failing command inside a function called from `if` does not stop it.
 # Each check moves verdict_stage along, so a failure names the stage it reached.
@@ -105,12 +105,12 @@ check() {
   local host=$1 omo=$2
   local prefix="$scratch/candidate/$1/$2"
   local status=0
-  printf 'Checking @opencode/cli@%s and oh-my-openagent@%s\n' "$host" "$omo"
+  printf 'Checking @opencode/cli@%s and oh-my-opencode@%s\n' "$host" "$omo"
   verdict_stage=install
   mkdir -p "$prefix" || return 1
   npm install --prefix "$prefix" --ignore-scripts --strict-peer-deps --no-audit --no-fund \
-    --no-save --package-lock=false "@opencode/cli@$host" "oh-my-openagent@$omo" || return 1
-  ln -sfn "$prefix/node_modules/oh-my-openagent" node_modules/oh-my-openagent || return 1
+    --no-save --package-lock=false "@opencode/cli@$host" "oh-my-opencode@$omo" || return 1
+  ln -sfn "$prefix/node_modules/oh-my-opencode" node_modules/oh-my-opencode || return 1
   if ! is_member "$listed_hosts" "$host"; then
     verdict_stage=types
     check_host_types "$repo" "$host" "$scratch/types/$host" || return 1

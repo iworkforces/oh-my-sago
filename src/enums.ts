@@ -34,7 +34,7 @@ import type {
   ToolPart,
   TuiShowToastData,
 } from "@opencode-ai/sdk";
-import type { AgentName } from "oh-my-openagent";
+import type { AgentName } from "oh-my-opencode";
 
 /**
  * String-literal vocabularies shared by the native v2 and legacy SDK shapes.

@@ -2,7 +2,7 @@ import type { GenerationOptionsFields } from "@opencode/ai/effect";
 import { Model, type Plugin } from "@opencode/plugin";
 import type { SessionContext, SessionRequest } from "@opencode/plugin/promise/session";
 import type { Hooks } from "@opencode-ai/plugin";
-import type { HookName } from "oh-my-openagent";
+import type { HookName } from "oh-my-opencode";
 import type { ClientSessionState, Turn } from "../client/state.js";
 import type { AgentTuning } from "../domains/agents.js";
 import type { LegacyObserver } from "../domains/tools.js";

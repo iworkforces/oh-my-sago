@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin";
-import { type HookName, omoPlugin } from "oh-my-openagent";
+import { type HookName, omoPlugin } from "oh-my-opencode";
 import { legacySkill } from "./client/discovery.js";
 import { createClientBridge } from "./client/index.js";
 import { readOmoConfig } from "./client/omo-files.js";
@@ -66,7 +66,7 @@ const plugin: Plugin.Plugin = Plugin.define({
     const met = new Set<string>();
     if (hookKeys.length === 0) {
       const message =
-        "omsago: OmO did not start. Remove the extra oh-my-openagent or oh-my-opencode entry from your OpenCode plugins; omsago loads OmO itself.";
+        "omsago: OmO did not start. Remove any separate oh-my-opencode or oh-my-openagent entry from your OpenCode plugins; omsago loads OmO itself.";
       const notice: CompatibilityNotice = {
         noticeID: noHooksNotice,
         message,
