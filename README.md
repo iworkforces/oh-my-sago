@@ -26,7 +26,7 @@ the `omsago@1.1.121` postinstall script, you can leave it blocked: it only creat
 If you installed omsago globally with npm, run `omsago --version` to check that installed version.
 
 Use a specific version such as
-`omsago@1.1.16` to pin it. Do not load either `oh-my-opencode` or `oh-my-openagent`
+`omsago` to pin it. Do not load either `oh-my-opencode` or `oh-my-openagent`
 alongside `omsago`; it starts OmO itself. [OpenCode](https://github.com/anomalyco/opencode) watches for config changes.
 To force a reload, run `/reload` in the TUI or `opencode reload` from a shell.
 
