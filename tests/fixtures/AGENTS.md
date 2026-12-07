@@ -189,7 +189,7 @@ host pin changes. OpenCode 2.4.4 moved both to the provider's first content part
 
 The separate [OmO compatibility workflow](../../.github/workflows/omo-compat.yml) checks every OmO
 in the manifest's `qualified` list weekly and runs each candidate as its own `exact` job, or an
-exact published `oh-my-openagent` version on manual dispatch. Its `resolve` job lists the
+exact published `oh-my-opencode` version on manual dispatch. Its `resolve` job lists the
 candidates, and the candidate job is skipped when there are none. The OpenCode CLI stays at the
 repository's frozen pin. Every leg runs promoted, with one verdict check per OmO version. To run
 the same check locally, optionally with `OMSAGO_COMPAT_VERDICT=/absolute/path.json`:
