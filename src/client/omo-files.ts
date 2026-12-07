@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type ParseError, parse } from "jsonc-parser";
-import type { OhMyOpenCodeConfig } from "oh-my-openagent";
+import type { OhMyOpenCodeConfig } from "oh-my-opencode";
 import { z } from "zod";
 import { driftedContract } from "../drift.js";
 

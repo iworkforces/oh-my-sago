@@ -19,7 +19,7 @@ const { host, omo, installed, source, entry } = await compatIdentity(() => {
   const manifest = z.object({ name: z.string(), version: z.string() });
   for (const [name, version] of [
     ["@opencode/cli", cliVersion],
-    ["oh-my-openagent", omoVersion],
+    ["oh-my-opencode", omoVersion],
   ] as const) {
     const path = join(modules, name, "package.json");
     assert.equal(realpathSync(path), path, `${name} package escaped candidate prefix`);
@@ -34,9 +34,9 @@ const { host, omo, installed, source, entry } = await compatIdentity(() => {
   );
   assert.equal(realpathSync(cli.executable), cli.executable, "platform CLI escaped prefix");
   const sources = fileURLToPath(new URL("../../src/", import.meta.url));
-  const resolved = realpathSync(Bun.resolveSync("oh-my-openagent", sources));
+  const resolved = realpathSync(Bun.resolveSync("oh-my-opencode", sources));
   assert.ok(
-    resolved.startsWith(`${join(modules, "oh-my-openagent")}${sep}`),
+    resolved.startsWith(`${join(modules, "oh-my-opencode")}${sep}`),
     `source resolved another OmO: ${resolved}`,
   );
   return { host: cliVersion, omo: omoVersion, installed: cli, source: sources, entry: resolved };

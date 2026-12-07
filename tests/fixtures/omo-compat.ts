@@ -13,7 +13,7 @@ const installed = await compatIdentity(() => {
   const requested = z.string().min(1).parse(process.argv[2]);
   const candidate = realpathSync(z.string().min(1).parse(process.argv[3]));
   const { name, version } = z
-    .object({ name: z.literal("oh-my-openagent"), version: z.string() })
+    .object({ name: z.literal("oh-my-opencode"), version: z.string() })
     .parse(JSON.parse(readFileSync(join(candidate, "package.json"), "utf8")));
   assert.equal(version, requested, "installed OmO differs from requested version");
 

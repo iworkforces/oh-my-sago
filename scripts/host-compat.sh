@@ -52,7 +52,7 @@ elif [[ "$mode" == listed ]]; then
 fi
 require_published @opencode/cli "$version"
 # OmO stays at the checkout's frozen pin.
-omo=$(jq -er '.dependencies["oh-my-openagent"]' "$repo/package.json")
+omo=$(jq -er '.dependencies["oh-my-opencode"]' "$repo/package.json")
 checkout=$repo
 if [[ "$mode" == promoted ]]; then
   checkout="$scratch/checkout"

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 
 /** Resolve the runtime from the selected public package, including npm's wrapper layout. */
 export function omoRuntime(): string {
-  const entry = realpathSync(Bun.resolveSync("oh-my-openagent", import.meta.dir));
+  const entry = realpathSync(Bun.resolveSync("oh-my-opencode", import.meta.dir));
   return /^export\s+\*\s+from\s+["']oh-my-opencode["']/m.test(readFileSync(entry, "utf8"))
     ? realpathSync(Bun.resolveSync("oh-my-opencode", dirname(entry)))
     : entry;

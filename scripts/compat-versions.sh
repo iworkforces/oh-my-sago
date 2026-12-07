@@ -235,7 +235,7 @@ verdict_record() {
   local qualified=false
   if jq -e --arg host "$1" --arg omo "$2" '
     any(.qualified["@opencode/cli"][]?; . == $host)
-    and any(.qualified["oh-my-openagent"][]?; . == $omo)' "$verdict_manifest" > /dev/null; then
+    and any(.qualified["oh-my-opencode"][]?; . == $omo)' "$verdict_manifest" > /dev/null; then
     qualified=true
   fi
   verdict_checks=$(jq -c --arg host "$1" --arg omo "$2" --arg stage "${3:-}" \

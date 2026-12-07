@@ -12,7 +12,7 @@ export default Plugin.define({
     if (process.env["OMSAGO_HOST_PREFIX"] !== undefined) {
       // Emit from the CLI's plugin process, resolving OmO from the real source importer's directory.
       const source = fileURLToPath(new URL("../../../src/", import.meta.url));
-      const entry = realpathSync(Bun.resolveSync("oh-my-openagent", source));
+      const entry = realpathSync(Bun.resolveSync("oh-my-opencode", source));
       const executable = realpathSync(process.execPath);
       process.stderr.write(
         `joint package provenance ${JSON.stringify({ executable, source, entry })}\n`,
