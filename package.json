@@ -72,7 +72,7 @@
     "@types/bun": "1.4.5",
     "@types/node": "26.6.11",
     "effect": "4.2.1",
-    "oxfmt": "0.81.0",
+    "oxfmt": "0.82.0",
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
     "solid-js": "1.9.20",
