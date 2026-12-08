@@ -10,7 +10,7 @@ import {
   UserMessage,
 } from "@opencode/ai";
 import { Model } from "@opencode/plugin";
-import type { SessionRequest } from "@opencode/plugin/promise/session";
+import type { SessionRequest, SessionRequestMessage } from "@opencode/plugin/promise/session";
 import { Session } from "@opencode/schema/session";
 import type { Hooks } from "@opencode-ai/plugin";
 import type { Part } from "@opencode-ai/sdk";
@@ -29,10 +29,16 @@ import { hideMarkers, markerMetadata, showMarkers } from "../src/session/markers
 import { cleanInternalPrompts, transformMessages } from "../src/session/messages.js";
 
 // Keep fixture content and metadata references rather than having the schema normalize them.
+type AssistantHookMessage = Extract<
+  SessionRequestMessage,
+  { readonly role: typeof MessageRole.Assistant }
+>;
 const userMessage = (
   fields: Pick<UserMessage, "id" | "content"> & { readonly metadata?: Record<string, unknown> },
 ) => Object.assign(new UserMessage({ role: MessageRole.User, content: [] }), fields);
-const assistantMessage = (fields: Pick<AssistantMessage, "id" | "content" | "providerMetadata">) =>
+const assistantMessage = (
+  fields: Pick<AssistantHookMessage, "id" | "content" | "providerMetadata">,
+): AssistantHookMessage =>
   Object.assign(new AssistantMessage({ role: MessageRole.Assistant, content: [] }), fields);
 const toolMessage = (fields: Pick<ToolMessage, "id" | "content">) =>
   Object.assign(new ToolMessage({ role: MessageRole.Tool, content: [] }), fields);
@@ -640,13 +646,15 @@ test("a hook that drops a tool message leaves every call answered", async () => 
   expectPaired(event.messages);
 });
 
-test("a hook that drops a tool call also drops its orphaned result", async () => {
-  const kept = readCall("call-1", "/kept");
-  const assistant = assistantMessage({
+test("dropping a tool call drops its orphaned result and keeps the surviving message metadata", async () => {
+  const kept = { ...readCall("call-1", "/kept"), providerMetadata: undefined };
+  const assistant = {
+    role: MessageRole.Assistant,
     id: "assistant",
     providerMetadata: { test: { message: "signed" } },
+    native: { test: { message: "replacement" } },
     content: [textPart("reading"), kept, readCall("call-2", "/dropped")],
-  });
+  } satisfies AssistantHookMessage;
   const keptTool = toolMessage({
     id: "tool-1",
     content: [readResult("call-1", "kept")],
@@ -673,6 +681,7 @@ test("a hook that drops a tool call also drops its orphaned result", async () =>
   expect(rebuilt?.role === MessageRole.Assistant && rebuilt.providerMetadata).toBe(
     assistant.providerMetadata,
   );
+  expect(rebuilt?.role === MessageRole.Assistant && rebuilt.native).toBe(assistant.native);
   expect(event.messages[2]).toBe(keptTool);
   expectPaired(event.messages);
 });

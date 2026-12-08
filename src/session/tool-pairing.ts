@@ -1,16 +1,14 @@
-import type {
-  AssistantMessage,
-  ContentPart,
-  ToolCallPart,
-  ToolMessage,
-  ToolResultPart,
-} from "@opencode/ai";
 import type { SessionRequest } from "@opencode/plugin/promise/session";
 import { assertNever } from "../client/errors.js";
 import { ContentKind, MessageRole, ToolResultKind } from "../enums.js";
 import { answering } from "./message-restore.js";
 
 export type RequestMessage = SessionRequest["messages"][number];
+export type RequestPart = RequestMessage["content"][number];
+export type ToolCallPart = Extract<RequestPart, { readonly type: typeof ContentKind.ToolCall }>;
+export type ToolResultPart = Extract<RequestPart, { readonly type: typeof ContentKind.ToolResult }>;
+type AssistantMessage = Extract<RequestMessage, { readonly role: typeof MessageRole.Assistant }>;
+type ToolMessage = Extract<RequestMessage, { readonly role: typeof MessageRole.Tool }>;
 
 class ByCallID<T> {
   readonly #queues = new Map<string, { readonly items: T[]; next: number }>();
@@ -94,7 +92,7 @@ export function pairResults(messages: readonly RequestMessage[]): SourcePairs {
 
 export type RestoredPairing = {
   readonly source: SourcePairs;
-  readonly origins: ReadonlyMap<ContentPart, ToolCallPart | ToolResultPart>;
+  readonly origins: ReadonlyMap<RequestPart, ToolCallPart | ToolResultPart>;
   readonly edits: ReadonlyMap<ToolResultPart, ToolResultPart>;
 };
 

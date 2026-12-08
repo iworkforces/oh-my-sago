@@ -53,8 +53,8 @@
   },
   "dependencies": {
     "@opencode-ai/sdk": "1.19.6",
-    "@opencode/ai": "2.4.5",
-    "@opencode/plugin": "2.4.5",
+    "@opencode/ai": "2.4.6",
+    "@opencode/plugin": "2.4.6",
     "jsonc-parser": "3.3.1",
     "oh-my-opencode": "5.1.101",
     "zod": "4.6.7"
@@ -62,10 +62,10 @@
   "devDependencies": {
     "@ai-sdk/provider": "4.0.40",
     "@opencode-ai/plugin": "1.19.6",
-    "@opencode/cli": "2.4.5",
-    "@opencode/schema": "2.4.5",
-    "@opencode/sdk": "2.4.5",
-    "@opencode/theme": "2.4.5",
+    "@opencode/cli": "2.4.6",
+    "@opencode/schema": "2.4.6",
+    "@opencode/sdk": "2.4.6",
+    "@opencode/theme": "2.4.6",
     "@opentui/core": "0.9.17",
     "@opentui/solid": "0.9.17",
     "@tsconfig/node26": "26.0.2",
@@ -98,7 +98,7 @@
   "packageManager": "bun@1.4.5",
   "qualified": {
     "@opencode/cli": [
-      "2.4.5"
+      "2.4.6"
     ],
     "oh-my-opencode": [
       "5.1.101"
