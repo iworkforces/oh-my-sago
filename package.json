@@ -1,6 +1,6 @@
 {
   "name": "omsago",
-  "version": "1.1.141",
+  "version": "1.1.142",
   "description": "It codes like a SWEE would, another lobster way 🦞",
   "keywords": [
     "coding-agent",
@@ -53,8 +53,8 @@
   },
   "dependencies": {
     "@opencode-ai/sdk": "1.19.6",
-    "@opencode/ai": "2.4.5",
-    "@opencode/plugin": "2.4.5",
+    "@opencode/ai": "2.4.6",
+    "@opencode/plugin": "2.4.6",
     "jsonc-parser": "3.3.1",
     "oh-my-opencode": "5.1.101",
     "zod": "4.6.7"
@@ -62,25 +62,25 @@
   "devDependencies": {
     "@ai-sdk/provider": "4.0.40",
     "@opencode-ai/plugin": "1.19.6",
-    "@opencode/cli": "2.4.5",
-    "@opencode/schema": "2.4.5",
-    "@opencode/sdk": "2.4.5",
-    "@opencode/theme": "2.4.5",
-    "@opentui/core": "0.9.15",
-    "@opentui/solid": "0.9.15",
+    "@opencode/cli": "2.4.6",
+    "@opencode/schema": "2.4.6",
+    "@opencode/sdk": "2.4.6",
+    "@opencode/theme": "2.4.6",
+    "@opentui/core": "0.9.17",
+    "@opentui/solid": "0.9.17",
     "@tsconfig/node26": "26.0.2",
     "@types/bun": "1.4.5",
     "@types/node": "26.6.11",
     "effect": "4.2.1",
-    "oxfmt": "0.81.0",
-    "oxlint": "1.96.0",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
     "solid-js": "1.9.20",
     "typescript": "7.0.2"
   },
   "peerDependencies": {
-    "@opentui/core": "0.9.15",
-    "@opentui/solid": "0.9.15",
+    "@opentui/core": "0.9.13 || 0.9.17",
+    "@opentui/solid": "0.9.13 || 0.9.17",
     "effect": "4.1.0 || 4.2.1",
     "solid-js": "1.9.17 || 1.9.20"
   },
@@ -98,7 +98,7 @@
   "packageManager": "bun@1.4.5",
   "qualified": {
     "@opencode/cli": [
-      "2.4.5"
+      "2.4.6"
     ],
     "oh-my-opencode": [
       "5.1.101"

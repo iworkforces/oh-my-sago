@@ -1,9 +1,7 @@
-import type { ToolResultPart } from "@opencode/ai";
-import type { SessionRequest } from "@opencode/plugin/promise/session";
 import { assertNever } from "../client/errors.js";
 import { ContentKind, LegacyTool, MessageRole, ToolContentKind, ToolResultKind } from "../enums.js";
+import type { RequestMessage, ToolResultPart } from "./tool-pairing.js";
 
-type RequestMessage = SessionRequest["messages"][number];
 type ResultValue = Exclude<
   ToolResultPart["result"],
   { type: typeof ToolResultKind.Content }

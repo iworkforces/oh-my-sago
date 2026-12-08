@@ -228,14 +228,14 @@ with every listed pair, with each new release of one package and every listed ve
 other, and with the newest new pair. `bash scripts/omo-compat.sh candidates` and
 `bash scripts/joint-compat.sh candidates` print the releases or pairs a run would select as
 JSON, without installing anything. To reproduce an exact pair locally, run
-`bash scripts/joint-compat.sh exact 2.4.5 5.1.101`. A version that was never published fails at
+`bash scripts/joint-compat.sh exact 2.4.6 5.1.101`. A version that was never published fails at
 once with exit status 3, a package missing from the registry with 2, and a registry that still
 fails after three attempts with 4.
 Each new release runs promoted: the run lists it in the `qualified` field of a scratch copy of
 the checkout, as it will be once promoted, and never changes the real manifest or lockfile. A
 new OpenCode CLI also keeps an unlisted run from the workspace checkout, which covers the
 original-bytes image fallback, and its promoted runs first type-check omsago's sources against
-that release's own `@opencode/*` packages and `effect`. `bash scripts/host-compat.sh listed 2.4.5`
+that release's own `@opencode/*` packages and `effect`. `bash scripts/host-compat.sh listed 2.4.6`
 runs a host check locally; use `unlisted` and `promoted` for a release the list does not name.
 Each run ends with one JSON verdict naming the versions, whether they ran as qualified, the
 failing stage (`install`, `identity`, `types`, `scenario` or `notices`) and the result. The
@@ -368,8 +368,8 @@ list and one for development. A release profile takes Effect from that release's
 
 | Profile        | Effect | `@opentui/core` and `@opentui/solid` | `solid-js` |
 | -------------- | ------ | ------------------------------------ | ---------- |
-| OpenCode 2.4.5 | 4.1.0  | 0.9.13                               | 1.9.17     |
-| Development    | 4.2.0  | 0.9.13                               | 1.9.20     |
+| OpenCode 2.4.6 | 4.1.0  | 0.9.13                               | 1.9.17     |
+| Development    | 4.2.1  | 0.9.17                               | 1.9.20     |
 
 Server-only consumers need Effect, not the renderer peers. For `omsago/tui`,
 use all three renderer peers from the same profile as the host.

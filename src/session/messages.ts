@@ -1,12 +1,4 @@
-import {
-  AssistantMessage,
-  type ContentPart,
-  SystemMessage,
-  type ToolCallPart,
-  ToolMessage,
-  type ToolResultPart,
-  UserMessage,
-} from "@opencode/ai";
+import { AssistantMessage, SystemMessage, ToolMessage, UserMessage } from "@opencode/ai";
 import type { SessionRequest } from "@opencode/plugin/promise/session";
 import type { Hooks } from "@opencode-ai/plugin";
 import type { Message as LegacyMessage, Part, ToolPart } from "@opencode-ai/sdk";
@@ -29,8 +21,11 @@ import {
   answerTurn,
   pairResults,
   type RequestMessage,
+  type RequestPart,
   type RestoredPairing,
   splitTurns,
+  type ToolCallPart,
+  type ToolResultPart,
 } from "./tool-pairing.js";
 
 type RecordMessage = { info: LegacyMessage; parts: Part[] };
@@ -86,7 +81,7 @@ function resultState(result: ToolResultPart, input: JsonRecord): ToolPart["state
 }
 
 function project(
-  part: ContentPart,
+  part: RequestPart,
   identity: Pick<Part, "id" | "sessionID" | "messageID">,
   result?: ToolResultPart,
 ): Part {
@@ -159,6 +154,7 @@ function nativeFields(native: RequestMessage) {
     ...("id" in native ? { id: native.id } : {}),
     ...("metadata" in native ? { metadata: native.metadata } : {}),
     ...("providerMetadata" in native ? { providerMetadata: native.providerMetadata } : {}),
+    ...("native" in native ? { native: native.native } : {}),
   };
 }
 
@@ -166,9 +162,9 @@ function nativeFields(native: RequestMessage) {
 // to preserve references to restored native parts and metadata.
 function withNativeParts<M extends RequestMessage>(
   instance: M,
-  content: NoInfer<M["content"]>,
+  content: NoInfer<Extract<RequestMessage, { readonly role: M["role"] }>["content"]>,
   fields?: ReturnType<typeof nativeFields>,
-): M {
+): RequestMessage {
   return Object.assign(instance, fields, { content });
 }
 
@@ -176,7 +172,7 @@ function message(
   info: LegacyMessage,
   native: RequestMessage | undefined,
   claimed: Set<RequestMessage>,
-  content: ContentPart[],
+  content: RequestPart[],
 ): RequestMessage {
   const legacyRole =
     native?.role === MessageRole.System
@@ -244,7 +240,7 @@ function restoreTurns(
             ),
       );
     }
-    const claimed = new Set<ToolMessage>();
+    const claimed = new Set<RequestMessage>();
     for (const { native, content } of batches) {
       const owner = native !== undefined && !claimed.has(native) ? native : undefined;
       if (owner !== undefined) {
@@ -415,7 +411,7 @@ export async function transformMessages(event: SessionRequest, hooks: Hooks): Pr
   };
   await hook({}, output);
   const edits = new Map<ToolResultPart, ToolResultPart>();
-  const origins = new Map<ContentPart, ToolCallPart | ToolResultPart>();
+  const origins = new Map<RequestPart, ToolCallPart | ToolResultPart>();
   const converted = output.messages.map((record) => ({
     record,
     content: record.parts.flatMap((part) => {

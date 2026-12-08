@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import type { ContentPart, ToolCallPart, ToolResultPart } from "@opencode/ai";
 import type { Part, ToolPart } from "@opencode-ai/sdk";
 import { assertNever } from "../client/errors.js";
 import { CompatibilityError, nativeArguments, nativeName } from "../domains/value.js";
@@ -10,9 +9,10 @@ import {
   ToolResultKind,
   ToolStateStatus,
 } from "../enums.js";
+import type { RequestPart, ToolCallPart, ToolResultPart } from "./tool-pairing.js";
 
 export type Backing = {
-  readonly native: ContentPart;
+  readonly native: RequestPart;
   readonly before: Part;
   readonly result?: ToolResultPart;
 };
@@ -78,7 +78,7 @@ function editResult(base: ResultBase, part: ToolPart): ToolResultPart {
   }
 }
 
-function answered(call: ToolCallPart, part: ToolPart): ContentPart[] {
+function answered(call: ToolCallPart, part: ToolPart): RequestPart[] {
   switch (part.state.status) {
     case ToolStateStatus.Pending:
     case ToolStateStatus.Running:
@@ -99,7 +99,7 @@ export function restore(
   part: Part,
   backing: Backing | undefined,
   edits: Map<ToolResultPart, ToolResultPart>,
-): ContentPart[] {
+): RequestPart[] {
   if (backing !== undefined && isDeepStrictEqual(part, backing.before)) return [backing.native];
   switch (part.type) {
     case PartKind.Text:
