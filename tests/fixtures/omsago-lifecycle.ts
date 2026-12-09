@@ -49,27 +49,29 @@ export async function verifyGuard(
   return { guard: "passed" } as const;
 }
 
+const lifecycleReceipt = z.object({
+  id: z.literal("omsago"),
+  event: z.enum(["setup", "cleanup"]),
+  instance: z.string(),
+  directory: z.string(),
+});
+
+export async function lifecycleReceipts(
+  directory: string,
+): Promise<readonly z.infer<typeof lifecycleReceipt>[]> {
+  return (await readFile(join(directory, "cleanup.jsonl"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => lifecycleReceipt.parse(JSON.parse(line)));
+}
+
 export async function verifyLifecycle(
   host: CliHost,
   directory: string,
   plugins: readonly string[],
 ): Promise<Readonly<Record<"lifecycle", "passed">>> {
-  const receipts = async () =>
-    (await readFile(join(directory, "cleanup.jsonl"), "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) =>
-        z
-          .object({
-            id: z.literal("omsago"),
-            event: z.enum(["setup", "cleanup"]),
-            instance: z.string(),
-            directory: z.string(),
-          })
-          .parse(JSON.parse(line)),
-      );
   const active = async () => {
-    const events = await receipts();
+    const events = await lifecycleReceipts(directory);
     return events.filter(
       (event) =>
         event.event === "setup" &&
@@ -77,7 +79,7 @@ export async function verifyLifecycle(
     );
   };
   const closed = async (instances: Awaited<ReturnType<typeof active>>) => {
-    const events = await receipts();
+    const events = await lifecycleReceipts(directory);
     assert.ok(instances.length > 0);
     for (const instance of instances)
       assert.equal(

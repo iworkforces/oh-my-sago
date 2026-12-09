@@ -17,6 +17,7 @@ import { highModel } from "./scripted-provider.js";
 import { verifyAgentTasks, verifyDelegation, writeDelegationConfig } from "./omsago-delegation.js";
 import { verifyGuard, verifyLifecycle } from "./omsago-lifecycle.js";
 import type { MainReceipt } from "./omsago-receipts.js";
+import { sisyphusTuning, verifyAgentTuning } from "./omsago-tuning.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 const home = z.string().min(1).parse(process.env["OPENCODE_TEST_HOME"]);
@@ -41,7 +42,10 @@ await Bun.write(
           OmoAgentName.Prometheus,
           OmoAgentName.Atlas,
           OmoAgentName.MultimodalLooker,
-        ].map((name) => [name, { model: "omsago-test/scripted" }]),
+        ].map((name) => [
+          name,
+          { model: "omsago-test/scripted", ...(name === OmoAgentName.Sisyphus && sisyphusTuning) },
+        ]),
       ),
       categories: Object.fromEntries(
         [
@@ -121,6 +125,7 @@ assert.ok(
 );
 const selected = agents.find((agent) => agent.id.toLowerCase().startsWith(OmoAgentName.Sisyphus));
 assert.ok(selected);
+const agentTuning = await verifyAgentTuning(host, selected.id);
 const session = z.object({ data: z.object({ id: z.string() }) }).parse(
   await host.request("/api/session", {
     location: { directory },
@@ -243,6 +248,7 @@ console.log(
     skill: "passed",
     sessions: "passed",
     agentModel: "passed",
+    agentTuning,
     ...delegation,
     agentTasks,
     ...guard,

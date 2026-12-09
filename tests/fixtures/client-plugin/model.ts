@@ -32,15 +32,15 @@ export const tunedVariant = "tuned";
 export const tunedVariantSettings = { textVerbosity: "low", reasoningEffort: "max" } as const;
 /** OmO agents with their own model and tuning, each run without a session model. */
 export const ClientAgent = { Tuned: "client-tuned", TunedVariant: "client-tuned-variant" } as const;
+const thinking = { type: "enabled", budgetTokens: 2048 } as const;
 const tuning = {
   model: "omsago-test/scripted",
   temperature: 0.4,
   top_p: 0.6,
   maxTokens: 10_000_000,
-  thinking: { type: "enabled", budgetTokens: 2048 },
   reasoningEffort: "low",
   textVerbosity: "high",
-  options: { fixtureAgentOption: true },
+  options: { fixtureAgentOption: true, thinking, textVerbosity: "medium" },
 };
 export const clientAgents = {
   [ClientAgent.Tuned]: tuning,

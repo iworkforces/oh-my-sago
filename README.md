@@ -51,6 +51,12 @@ Named and category-based OmO subagents use the model OmO selects. A configured
 reasoning effort or a variant selected for the launch takes precedence over the
 `xhigh` default. If the model does not offer `xhigh`, its normal settings apply.
 
+Agent `providerOptions` override OmO's generated defaults; a selected variant
+or per-turn setting still takes precedence. In OmO 5.1.101, put a custom
+thinking budget in `providerOptions.thinking` under your `[opencode]` agent.
+OmO may drop a top-level `thinking` during config migration and still filters
+thinking out for models that do not support it.
+
 ## [OpenCode](https://github.com/anomalyco/opencode) sidebar
 
 The single server config entry also enables the sidebar and toasts. The
@@ -186,13 +192,13 @@ did not select a named reasoning variant. No tmux configuration is needed.
 - Tools that OmO's configuration turns off in `tools`, such as `grep_app_*` or
   the task tools that its task system replaces, become native deny rules, so the
   model does not see them. OmO's per-agent permissions can still allow them.
-- When [OpenCode](https://github.com/anomalyco/opencode) reloads the plugin, it closes the old instance before the new
-  one finishes starting, while tool calls from a turn already under way can
-  still be running in the old OmO runtime. A closed instance forwards those
-  client calls to the newer instance for the same directory, waiting up to 10
-  seconds for it to open, and fails with HTTP 503 only if none does. A late call
-  from the old runtime therefore still takes effect: it can prompt or abort the
-  session it names. The hand-off matches calls by method, path, headers, and
+- When [OpenCode](https://github.com/anomalyco/opencode) reloads, it rebuilds every
+  loaded location. Tool calls already under way can still be running in the old
+  OmO runtime, and OmO aborts its running background children when disposed.
+  A closed instance forwards those client calls to the newer instance for the
+  same directory, waiting up to 10 seconds for it to open and failing with HTTP
+  503 only if none does. A late call from the old runtime can still prompt or
+  abort the session it names. The hand-off matches calls by method, path, headers, and
   body, not by omsago's internal client address, so instances of different
   omsago versions can hand calls to each other. The next instance in the same
   directory also takes over children still under the same parent, waits for
@@ -203,10 +209,12 @@ did not select a named reasoning variant. No tmux configuration is needed.
 
 The native CLI integration suite exercises a real OmO agent turn and skill,
 protected writes, synchronous delegation, background completion and failure,
-interruption, and replacement/unload/reload. Models are deterministic local
-fixtures; the tests do not use credentials or call a model service. A failed
-background model can take about 30 seconds to settle because OmO's existing
-manager confirms generic idle errors over multiple observations.
+interruption, and replacement/unload/reload. It also checks that, through a
+host-wide reload, background children report only to their own parent in each
+of two loaded directories. Models are deterministic local fixtures; the tests
+do not use credentials or call a model service. A failed background model can
+take about 30 seconds to settle because OmO's existing manager confirms
+generic idle errors over multiple observations.
 The `qualified` field of `package.json` lists the exact OpenCode and OmO versions omsago
 is checked against. On startup omsago warns once per process if the running OpenCode or
 the installed OmO is not listed, and an unlisted OpenCode keeps prompt images as the original bytes.

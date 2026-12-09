@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { compatNoticesSnapshots } from "./fixtures/compat-notices.js";
-import { mainReceipt, planningReceipt, queueReceipt } from "./fixtures/omsago-receipts.js";
+import {
+  mainReceipt,
+  planningReceipt,
+  queueReceipt,
+  reloadReceipt,
+} from "./fixtures/omsago-receipts.js";
 import { runScenario } from "./fixtures/run-scenario.js";
 
 // Each started CLI host reports once, and the pinned OmO has no drift report among its notices.
@@ -26,6 +31,7 @@ test("the real OmO factory runs its agent and skill tool on the pinned OpenCode 
     skill: "passed",
     sessions: "passed",
     agentModel: "passed",
+    agentTuning: "passed",
     delegation: "passed",
     background: "passed",
     failure: "passed",
@@ -41,6 +47,13 @@ test("a queued OmO task wakes its idle parent to update native Todo before it fi
   const result = await runScenario("./omsago-queue-scenario.ts");
   expect(result.exitCode, result.stderr).toBe(0);
   expect(queueReceipt.parse(JSON.parse(result.stdout))).toEqual({ queuedStart: "passed" });
+  expectNoDriftPerHost(result.stderr);
+}, 110_000);
+
+test("a host-wide reload keeps OmO background child reports scoped to their own parent", async () => {
+  const result = await runScenario("./omsago-reload-scenario.ts");
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(reloadReceipt.parse(JSON.parse(result.stdout))).toEqual({ locationReload: "passed" });
   expectNoDriftPerHost(result.stderr);
 }, 110_000);
 

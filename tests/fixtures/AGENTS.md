@@ -24,6 +24,8 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   The [queue scenario](omsago-queue-scenario.ts) pairs the same server wrapper with
   [queue-provider-plugin](queue-provider-plugin/) to check that a queued task wakes its idle
   parent and updates native Todo before it finishes.
+  The [reload scenario](omsago-reload-scenario.ts) holds OmO children in two directories on one
+  host and checks that each reports exactly once to its own parent through a host-wide reload.
 - [Runtime skills](../skill-mcp.test.ts) run the [skill MCP scenario](skill-mcp-scenario.ts)
   against a fixture-owned MCP server. The configured skill and a base skill must reach it;
   an unlisted Markdown sibling must not, and a user rule must refuse another skill's server.
@@ -60,12 +62,13 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
    `omsago-test/scripted` generation. Keep test turns offline and credential-free.
    `scriptedProvider` takes a one-parameter `Script`, or a `StreamScript` that also receives
    `response`: calling `response.begin()` streams the answer's first text part early, so the host
-   records the step while the script waits. Only the client plugin does this.
+   records the step while the script waits.
 3. Use `host.request` for JSON routes or `host.locationFetch` for the SDK. The host checks the
    installed platform CLI against its package version, binds to `127.0.0.1` on an ephemeral port,
    and adds a generated Basic auth credential and `location[directory]` to each request. Startup waits
    for the configured local plugin paths to be active in `/api/plugin`. After location reload,
-   call `host.waitForPlugins` with the paths expected in the new config.
+   call `host.waitForPlugins` with the paths expected in the new config. `host.at(directory)`
+   scopes requests on the same host; include `location` in a session-create body for that directory.
 4. Emit one JSON result on stdout and put diagnostics on stderr. The caller checks
    `expect(result.exitCode, result.stderr).toBe(0)` before comparing the parsed JSON.
 

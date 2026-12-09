@@ -5,6 +5,7 @@ const passed = z.literal("passed");
 // The JSON line each OmO scenario child prints on stdout. Producers check their literal against
 // the inferred type; consumers parse the child's stdout with the schema.
 export const queueReceipt = z.strictObject({ queuedStart: passed });
+export const reloadReceipt = z.strictObject({ locationReload: passed });
 export const planningReceipt = z.strictObject({ planning: passed, prometheusPatch: passed });
 export const mainReceipt = z.strictObject({
   activation: passed,
@@ -12,6 +13,7 @@ export const mainReceipt = z.strictObject({
   skill: passed,
   sessions: passed,
   agentModel: passed,
+  agentTuning: passed,
   delegation: passed,
   background: passed,
   failure: passed,
@@ -22,5 +24,6 @@ export const mainReceipt = z.strictObject({
 });
 
 export type QueueReceipt = z.infer<typeof queueReceipt>;
+export type ReloadReceipt = z.infer<typeof reloadReceipt>;
 export type PlanningReceipt = z.infer<typeof planningReceipt>;
 export type MainReceipt = z.infer<typeof mainReceipt>;
