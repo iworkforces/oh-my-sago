@@ -49,14 +49,19 @@ export function cliVersion(): string {
   return cliInstall().runtime;
 }
 
-export interface CliHost extends AsyncDisposable {
+export interface CliLocation {
+  readonly locationFetch: typeof globalThis.fetch;
+  request(path: string, body?: Json): Promise<Json | undefined>;
+  waitForPlugins(plugins: readonly string[]): Promise<void>;
+}
+
+export interface CliHost extends CliLocation, AsyncDisposable {
   readonly executable: string;
   readonly password: string;
   readonly runtime: string;
   readonly url: string;
-  readonly locationFetch: typeof globalThis.fetch;
-  request(path: string, body?: Json): Promise<Json | undefined>;
-  waitForPlugins(plugins: readonly string[]): Promise<void>;
+  /** Targets another location on this host without owning its subprocess. */
+  at(directory: string): CliLocation;
 }
 
 export interface CliHostOptions {
@@ -163,76 +168,79 @@ export async function cliHost(
     }
     const base = address;
     const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
-    const scoped = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-      const request = input instanceof Request ? input : new Request(input.toString(), init);
-      const url = new URL(request.url);
-      url.searchParams.set("location[directory]", directory);
-      const located = new Request(url.toString(), request);
-      located.headers.set("authorization", authorization);
-      return fetch(located);
-    };
-    const locationFetch = Object.assign(scoped, { preconnect: fetch.preconnect });
-    endpoint = { url: base, locationFetch };
-    const request = async (
-      path: string,
-      body?: Json,
-      signal = AbortSignal.timeout(60_000),
-    ): Promise<Json | undefined> => {
-      const url = new URL(path, base);
-      const response = await scoped(url, {
-        method: body === undefined ? "GET" : "POST",
-        headers: { "content-type": "application/json" },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal,
-      });
-      const text = await response.text();
-      assert.ok(response.ok, `${response.status} ${url.pathname}: ${text}`);
-      return text === "" ? undefined : json.parse(JSON.parse(text));
-    };
-    const waitForPlugins = async (paths: readonly string[]): Promise<void> => {
-      const expected = new Set(paths.map((path) => resolve(directory, path)));
-      if (expected.size === 0) return;
-      let missing = [...expected];
-      const signal = AbortSignal.timeout(5_000);
-      try {
-        for (;;) {
-          assert.equal(child.exitCode, null, "CLI exited while waiting for fixture plugins");
-          const { data } = pluginInventory.parse(await request("/api/plugin", undefined, signal));
-          const active = new Set<string>();
-          for (const { source, state } of data) {
-            if (!("path" in source)) continue;
-            const path = resolve(directory, source.path);
-            if (!expected.has(path)) continue;
-            switch (state.status) {
-              case "active":
-                active.add(path);
-                break;
-              case "failed":
-                return assert.fail(`Fixture plugin failed: ${path}: ${state.error}`);
-              default:
-                return state satisfies never;
-            }
-          }
-          missing = [...expected].filter((path) => !active.has(path));
-          if (missing.length === 0) return;
-          await delay(25, undefined, { signal });
-        }
-      } catch (error) {
-        if (!signal.aborted) throw error;
-        throw new Error(`Timed out waiting for active fixture plugins: ${missing.join(", ")}`, {
-          cause: error,
+    const at = (locationDirectory: string): CliLocation => {
+      const scoped = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        const request = input instanceof Request ? input : new Request(input.toString(), init);
+        const url = new URL(request.url);
+        url.searchParams.set("location[directory]", locationDirectory);
+        const located = new Request(url.toString(), request);
+        located.headers.set("authorization", authorization);
+        return fetch(located);
+      };
+      const locationFetch = Object.assign(scoped, { preconnect: fetch.preconnect });
+      const request = async (
+        path: string,
+        body?: Json,
+        signal = AbortSignal.timeout(60_000),
+      ): Promise<Json | undefined> => {
+        const url = new URL(path, base);
+        const response = await scoped(url, {
+          method: body === undefined ? "GET" : "POST",
+          headers: { "content-type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          signal,
         });
-      }
+        const text = await response.text();
+        assert.ok(response.ok, `${response.status} ${url.pathname}: ${text}`);
+        return text === "" ? undefined : json.parse(JSON.parse(text));
+      };
+      const waitForPlugins = async (paths: readonly string[]): Promise<void> => {
+        const expected = new Set(paths.map((path) => resolve(locationDirectory, path)));
+        if (expected.size === 0) return;
+        let missing = [...expected];
+        const signal = AbortSignal.timeout(5_000);
+        try {
+          for (;;) {
+            assert.equal(child.exitCode, null, "CLI exited while waiting for fixture plugins");
+            const { data } = pluginInventory.parse(await request("/api/plugin", undefined, signal));
+            const active = new Set<string>();
+            for (const { source, state } of data) {
+              if (!("path" in source)) continue;
+              const path = resolve(locationDirectory, source.path);
+              if (!expected.has(path)) continue;
+              switch (state.status) {
+                case "active":
+                  active.add(path);
+                  break;
+                case "failed":
+                  return assert.fail(`Fixture plugin failed: ${path}: ${state.error}`);
+                default:
+                  return state satisfies never;
+              }
+            }
+            missing = [...expected].filter((path) => !active.has(path));
+            if (missing.length === 0) return;
+            await delay(25, undefined, { signal });
+          }
+        } catch (error) {
+          if (!signal.aborted) throw error;
+          throw new Error(`Timed out waiting for active fixture plugins: ${missing.join(", ")}`, {
+            cause: error,
+          });
+        }
+      };
+      return { locationFetch, request, waitForPlugins };
     };
-    await waitForPlugins(plugins);
+    const location = at(directory);
+    endpoint = { url: base, locationFetch: location.locationFetch };
+    await location.waitForPlugins(plugins);
     return {
       executable: installed.executable,
       password,
       runtime,
       url: base,
-      locationFetch,
-      request,
-      waitForPlugins,
+      ...location,
+      at,
       async [Symbol.asyncDispose]() {
         await stop();
       },
