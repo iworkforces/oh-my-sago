@@ -13,6 +13,7 @@ import {
 } from "../scripted-provider.js";
 import { Plugin } from "@opencode/plugin";
 import { agentModelPrompt } from "../identities.js";
+import { tuningPrompt } from "../omsago-tuning.js";
 import { delegationScript } from "./delegation.js";
 import { planningAgentHeader, planningScript } from "./planning.js";
 
@@ -44,6 +45,16 @@ const provider = scriptedProvider(async (request) => {
     };
   }
   if (prompted(request, "omsago_")) return delegationScript(request);
+  if (prompted(request, tuningPrompt)) {
+    const options = request.providerOptions?.[testModel.providerID];
+    return answer(
+      JSON.stringify({
+        maxOutputTokens: request.maxOutputTokens,
+        option: options?.["fixtureAgentOption"] ?? null,
+        thinking: options?.["thinking"] ?? null,
+      }),
+    );
+  }
   if (prompted(request, agentModelPrompt)) return answer("agent model");
   if (prompted(request, "List the sessions.")) {
     if (

@@ -36,6 +36,7 @@ const agentSettings = z.object({
     .optional(),
   steps: z.number().int().positive().optional(),
   options: jsonRecord.optional(),
+  providerOptions: jsonRecord.optional(),
   thinking: jsonRecord.optional(),
   reasoningEffort: z.string().optional(),
   maxTokens: z.number().int().positive().optional(),
@@ -49,20 +50,15 @@ const agentSettings = z.object({
  */
 export type AgentTuning = ReadonlyMap<string, Readonly<Record<string, unknown>>>;
 
-function agentOptions({
-  options,
-  thinking,
-  reasoningEffort,
-  textVerbosity,
-  temperature,
-  top_p: topP,
-  maxTokens,
-}: z.infer<typeof agentSettings>): Record<string, unknown> {
-  // OpenCode v1 gave unknown agent fields to the agent's options, so they win over `options`.
+function agentOptions(settings: z.infer<typeof agentSettings>): Record<string, unknown> {
+  const { options, providerOptions, thinking, reasoningEffort, textVerbosity } = settings;
+  const { temperature, top_p: topP, maxTokens } = settings;
   const fields = { thinking, reasoningEffort, textVerbosity, temperature, topP, maxTokens };
-  return Object.fromEntries(
-    Object.entries({ ...options, ...fields }).filter(([, value]) => value !== undefined),
+  const defined = Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== undefined),
   );
+  // Defined fields beat legacy `options`; OmO's explicit provider overrides beat its defaults.
+  return { ...options, ...defined, ...providerOptions };
 }
 
 const toolToggles = z.record(z.string(), z.boolean());

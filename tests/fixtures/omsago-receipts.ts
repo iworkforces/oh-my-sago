@@ -12,6 +12,7 @@ export const mainReceipt = z.strictObject({
   skill: passed,
   sessions: passed,
   agentModel: passed,
+  agentTuning: passed,
   delegation: passed,
   background: passed,
   failure: passed,
