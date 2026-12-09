@@ -51,6 +51,12 @@ Named and category-based OmO subagents use the model OmO selects. A configured
 reasoning effort or a variant selected for the launch takes precedence over the
 `xhigh` default. If the model does not offer `xhigh`, its normal settings apply.
 
+Agent `providerOptions` override OmO's generated defaults; a selected variant
+or per-turn setting still takes precedence. In OmO 5.1.101, put a custom
+thinking budget in `providerOptions.thinking` under your `[opencode]` agent.
+OmO may drop a top-level `thinking` during config migration and still filters
+thinking out for models that do not support it.
+
 ## [OpenCode](https://github.com/anomalyco/opencode) sidebar
 
 The single server config entry also enables the sidebar and toasts. The
