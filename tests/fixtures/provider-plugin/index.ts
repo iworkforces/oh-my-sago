@@ -1,4 +1,13 @@
-import { ContentKind, MessageRole, RecordType, SessionEventType } from "../../../src/enums.js";
+import assert from "node:assert/strict";
+import { watch } from "node:fs";
+import {
+  ContentKind,
+  MessageRole,
+  OmoAgentName,
+  RecordType,
+  SessionEventType,
+} from "../../../src/enums.js";
+import { raceAbort } from "../../../src/client/signal.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
 import {
   type Script,
@@ -9,6 +18,7 @@ import {
   effortVariants,
   highModel,
   scriptedProvider,
+  sessionHeader,
   testModel,
 } from "../scripted-provider.js";
 import { Plugin } from "@opencode/plugin";
@@ -16,6 +26,13 @@ import { agentModelPrompt } from "../identities.js";
 import { tuningPrompt } from "../omsago-tuning.js";
 import { delegationScript } from "./delegation.js";
 import { planningAgentHeader, planningScript } from "./planning.js";
+
+export const reloadFixture = {
+  launch: "Launch the held reload child",
+  child: "OMSAGO_RELOAD_CHILD",
+  entered: "fixture-reload-child-entered",
+  release: (sessionID: string) => `reload-child-${sessionID}.release`,
+} as const;
 
 function prompted(request: Parameters<Script>[0], text: string): boolean {
   return request.prompt.some(
@@ -25,7 +42,7 @@ function prompted(request: Parameters<Script>[0], text: string): boolean {
   );
 }
 
-const provider = scriptedProvider(async (request) => {
+const script: Script = async (request) => {
   const planning = planningScript(request);
   if (planning !== undefined) return planning;
   if (prompted(request, "omsago_GUARD")) {
@@ -54,6 +71,28 @@ const provider = scriptedProvider(async (request) => {
         thinking: options?.["thinking"] ?? null,
       }),
     );
+  }
+  if (prompted(request, reloadFixture.launch)) {
+    if (request.prompt.some((message) => message.role === MessageRole.Tool))
+      return answer("Held child launched");
+    return {
+      ...answer(""),
+      content: [
+        {
+          type: ContentKind.ToolCall,
+          toolCallId: "omsago-reload-task",
+          toolName: "task",
+          input: JSON.stringify({
+            description: "Check background delegation during a reload",
+            prompt: reloadFixture.child,
+            subagent_type: OmoAgentName.Explore,
+            run_in_background: true,
+            load_skills: [],
+          }),
+        },
+      ],
+      finishReason: { unified: "tool-calls", raw: "tool_calls" },
+    };
   }
   if (prompted(request, agentModelPrompt)) return answer("agent model");
   if (prompted(request, "List the sessions.")) {
@@ -94,11 +133,41 @@ const provider = scriptedProvider(async (request) => {
     ],
     finishReason: { unified: "tool-calls", raw: "tool_calls" },
   };
-});
+};
 
 export default Plugin.define({
-  id: provider.id,
+  id: "omsago-test-provider",
   async setup(context) {
+    const entered = Promise.withResolvers<void>();
+    const provider = scriptedProvider(async (request, response) => {
+      if (!prompted(request, reloadFixture.child)) return script(request);
+      const sessionID = request.headers?.[sessionHeader];
+      assert.ok(
+        sessionID !== undefined && sessionID !== "",
+        "The held provider request must name its session",
+      );
+      const release = reloadFixture.release(sessionID);
+      const signal = AbortSignal.any([
+        ...(request.abortSignal === undefined ? [] : [request.abortSignal]),
+        AbortSignal.timeout(30_000),
+      ]);
+      signal.throwIfAborted();
+      // A running request can outlive the plugin generation that started it.
+      const released = Promise.withResolvers<void>();
+      const watcher = watch(context.location.directory, (_event, file) => {
+        if (file === release) released.resolve();
+      });
+      watcher.once("error", released.reject);
+      try {
+        const waiting = raceAbort(signal, released.promise);
+        response.begin();
+        entered.resolve();
+        await waiting;
+      } finally {
+        watcher.close();
+      }
+      return answer("Held child finished");
+    });
     await using scope = new AsyncDisposableStack();
     const cleanup = await provider.setup(context);
     if (cleanup) scope.defer(cleanup);
@@ -116,6 +185,10 @@ export default Plugin.define({
     scope.defer(
       (
         await context.command.transform((editor) => {
+          editor.add({
+            name: reloadFixture.entered,
+            execute: () => raceAbort(AbortSignal.timeout(10_000), entered.promise),
+          });
           editor.add({
             name: "fixture-wait",
             async execute(event) {
