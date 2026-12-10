@@ -844,8 +844,8 @@ export async function verifyStop(
 
 /**
  * A closed bridge waits for a reloaded one in its directory, gives up with 503 when none opens, and
- * stops waiting when its caller aborts. Only a session read made during a session's work, which
- * every bridge answers alike, does not wait: an open bridge of another directory answers it for the
+ * stops waiting when its caller aborts. Only a session read made during a session's work does not
+ * wait, for as long as the work lasts: an open bridge of another directory answers it for the
  * session's location. The loopback every bridge shares outlives the last of them by that window, so
  * a reloaded bridge shares the address and the closed runtime's session tools keep an answering
  * one; the last release stops it. The registry forgets a directory once its bridges close.
@@ -914,6 +914,7 @@ async function verifySuccessor(context: Plugin.Context): Promise<"passed"> {
   const here = createClientBridge(context, toasts, { successorMs: 0 });
   cleanup.defer(() => here.close());
   const caller = await createSession(here, "a caller elsewhere");
+  cleanup.defer(() => context.session.remove({ sessionID: caller }));
   const guard = AbortSignal.timeout(20_000);
   const gone = createClientBridge(located, toasts, { successorMs: 60_000 });
   await gone.close();
@@ -931,6 +932,10 @@ async function verifySuccessor(context: Plugin.Context): Promise<"passed"> {
     gone.input.client.session.todo({ path: { id: caller }, signal: guard }),
   );
   assert.ok(todos.data, JSON.stringify(todos.error));
+  const found = await forSession(caller, () =>
+    gone.input.client.session.get({ path: { id: caller }, signal: guard }),
+  );
+  assert.equal(found.data?.id, caller, JSON.stringify(found.error));
   // The status map is one bridge's own, and only a session's work reads sessions this way.
   const quick = createClientBridge(located, toasts, { successorMs: 50 });
   await quick.close();
@@ -943,6 +948,55 @@ async function verifySuccessor(context: Plugin.Context): Promise<"passed"> {
     bridgeError(503),
   );
   await assert.rejects(quick.input.client.session.list(), bridgeError(503));
+
+  // The work behind a read can end while a closed bridge still waits. While it lasts, a bridge that
+  // opens elsewhere on a later pass answers, with the client's directory replaced by its own. After
+  // it, nothing asks for a session and that bridge must not answer. The registry is swapped for an
+  // empty one, so that no bridge is open when the wait begins.
+  const lapsing = createClientBridge(located, toasts, { successorMs: 60_000 });
+  await lapsing.close();
+  const elsewhere = `${directory}-elsewhere`;
+  let answered: string[] = [];
+  const fake = (request: Request): Promise<Response> => {
+    answered.push(request.url);
+    return Promise.resolve(Response.json([]));
+  };
+  const empty = new Map<unknown, unknown>();
+  const ended = new AbortController();
+  try {
+    Reflect.set(globalThis, routesKey, empty);
+    const during = nextLookup();
+    const reading = await forSession(caller, async () => {
+      const asking = lapsing.input.client.session.list({ signal: guard });
+      await Promise.race([during, asking]);
+      empty.set(elsewhere, new Set([fake]));
+      return await asking;
+    });
+    assert.deepEqual(reading.data, []);
+    assert.deepEqual(
+      answered.map((url) => new URL(url).searchParams.get("directory")),
+      [elsewhere],
+    );
+
+    empty.clear();
+    answered = [];
+    const began = nextLookup();
+    const started = await forSession(caller, async () => {
+      const asking = lapsing.input.client.session.list({ signal: ended.signal });
+      await Promise.race([began, asking]);
+      return { asking };
+    });
+    // The attribution ends at the next macrotask after the work settles.
+    await setImmediate();
+    empty.set(elsewhere, new Set([fake]));
+    await Promise.race([nextLookup(), started.asking]);
+    assert.deepEqual(answered, [], "a bridge that opened after the work ended answered its read");
+    ended.abort(reason);
+    await assert.rejects(started.asking, (error) => error === reason);
+  } finally {
+    ended.abort(reason);
+    Reflect.set(globalThis, routesKey, routes);
+  }
 
   const last = createClientBridge(located, toasts, { successorMs: 0 });
   await notFound(last.input.serverUrl);

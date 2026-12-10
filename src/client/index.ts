@@ -567,7 +567,7 @@ function isSessionRead(request: Request): boolean {
   );
 }
 
-/** The latest open bridge in any directory, with the directory it serves. */
+/** The last open bridge the registry lists, in any directory, with the directory it serves. */
 function openBridge(): { readonly directory: string; readonly route: Route } | undefined {
   let found: { readonly directory: string; readonly route: Route } | undefined;
   for (const [directory, entries] of sharedRegistry(routesKey))
@@ -589,16 +589,19 @@ function inDirectory(request: Request, from: string, to: string): Request {
  * `successorMs` for a reloaded one, or 503. A session read made during a session's work does not
  * wait for a bridge that may never open: the host unloads an idle location, and OmO's session tools
  * still go through the client of the instance it set up last. An open bridge of another directory
- * answers it for that session's location. It holds only the directory and that window.
+ * answers it for that session's location, for as long as the work lasts. It holds only the
+ * directory and that window.
  */
 function handOffRoute(directory: string, successorMs: number, own: Route): Route {
   return async (request) => {
-    const duringWork = isSessionRead(request) && attributedSession() !== undefined;
+    const sessionRead = isSessionRead(request);
     const deadline = Date.now() + successorMs;
     for (;;) {
       const next = successor(routesKey, directory, own, isRoute);
       if (next !== undefined) return await next(request);
-      const elsewhere = duringWork ? openBridge() : undefined;
+      // Asked on every pass: the work behind a read can end while this waits.
+      const working = sessionRead && attributedSession() !== undefined;
+      const elsewhere = working ? openBridge() : undefined;
       if (elsewhere !== undefined)
         return await elsewhere.route(inDirectory(request, directory, elsewhere.directory));
       const remaining = deadline - Date.now();
