@@ -19,12 +19,15 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   can outlive the closed bridge during that window.
 - A session read made during a session's work (a GET under `/session` other than `status`) does
   not wait for that window when its directory has no open bridge. The closed bridge's route sends
-  it at once to the latest open bridge of another directory and replaces the client's own
-  `directory` query with that bridge's, so `GET /session` answers for the calling session's
-  location. OmO keeps the client of the instance it set up last, and the host unloads an idle
-  location (`experimental.location_idle_timeout`), so without this every other location's session
-  tools would stall for the window and then fail. `status`, every other route and calls from
-  no session's work keep the window and the 503.
+  it at once to an open bridge of another directory and replaces the client's own `directory`
+  query with that bridge's, so `GET /session` answers for the calling session's location. It
+  asks again on each pass of the wait whether the work still runs, so a read that outlives its
+  work waits for a successor like any other call. OmO keeps the client of the instance it set up
+  last, and the host unloads an idle location (`experimental.location_idle_timeout`), so without
+  this every other location's session tools would stall for the window and then fail. `status`,
+  every other route and calls from no session's work keep the window and the 503. A bridge of an
+  older version answers `GET /session` for its own directory, so where versions mix OmO can list
+  nothing instead of waiting for a reload.
 - OmO keeps every legacy client it was given, so build the transport and anything else in
   `input` outside `createClientBridge`'s scope; after `close()` the transport reaches only the
   hand-off route. `stop()` and `close()` run every teardown step and rethrow the first failure.
