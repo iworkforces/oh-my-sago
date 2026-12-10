@@ -63,7 +63,11 @@ export default Plugin.define({
     scope.use(model.observe(context));
     const toasts = await context.rpc.register(
       toastRpc,
-      toastHandlers(() => ({ ...qualification(context.app.version), unrouted: [] })),
+      toastHandlers(() => ({
+        ...qualification(context.app.version),
+        unrouted: [],
+        phase: "started",
+      })),
     );
     scope.defer(toasts.dispose);
     scope.defer(publishNotices(toasts.events));

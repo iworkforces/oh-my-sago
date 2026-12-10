@@ -1,8 +1,12 @@
 import { Plugin } from "@opencode/plugin/tui";
 import type { ClientError } from "@opencode/client";
-import { createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, on } from "solid-js";
 import {
+  type Inspection,
+  type InspectorState,
   type StatusNotice,
+  inspectionOf,
+  legacyInspectionOf,
   statusDialog,
   statusIndicator,
   statusIndicatorSlot,
@@ -22,6 +26,11 @@ const noticeRetryMs = 1_000;
 const statusCommand = "omsago.compatibility.status";
 const clientErrorName = "ClientError" satisfies ClientError["name"];
 const transportErrorReason = "Transport" satisfies ClientError["reason"];
+
+type InspectOptions = {
+  readonly signal: AbortSignal;
+  readonly location?: { readonly directory: string };
+};
 
 function shownNotices(renderer: object): Set<string> {
   const shared: typeof globalThis & { [shownKey]?: WeakMap<object, Set<string>> } = globalThis;
@@ -129,15 +138,30 @@ const plugin: Plugin.Definition = Plugin.define({
     const closeDialog = (): void => {
       if (dialog !== undefined) context.ui.dialog.clear();
     };
+    // What the open dialog shows, and the request that fills it in. Each opening starts afresh and
+    // abandons the request of the opening before it, as navigating, closing and unmounting do.
+    const [inspector, setInspector] = createSignal<InspectorState>({ outcome: "reading" });
+    let inspecting: AbortController | undefined;
+    const abandonInspection = (): void => {
+      inspecting?.abort();
+      inspecting = undefined;
+    };
     const openDialog = (): void => {
       const opened = {};
+      abandonInspection();
+      const request = new AbortController();
+      inspecting = request;
+      setInspector({ outcome: "reading" });
       context.ui.dialog.show(
-        () => statusDialog(context, active, closeDialog),
+        () => statusDialog(context, inspector, closeDialog),
         () => {
+          request.abort();
+          if (inspecting === request) inspecting = undefined;
           if (dialog === opened) dialog = undefined;
         },
       );
       dialog = opened;
+      void inspect(request);
     };
     // A registration that throws unwinds the listeners before it, and the host sees the error.
     using stack = new DisposableStack();
@@ -183,9 +207,7 @@ const plugin: Plugin.Definition = Plugin.define({
         if (request.signal.aborted) return;
         owed.status = false;
         askAgain();
-        const next = statusNotices(answer, ownVersion);
-        setActive(next);
-        if (next.length === 0) closeDialog();
+        setActive(statusNotices(answer, ownVersion));
       } catch (error) {
         const type = rpcErrorType(error);
         if (request.signal.aborted) return;
@@ -196,12 +218,60 @@ const plugin: Plugin.Definition = Plugin.define({
         // An older server reports no status, so this TUI shows its toasts as it always did.
         if (type === RpcErrorKind.MethodNotFound) {
           setActive([]);
-          closeDialog();
           return;
         }
         console.warn("omsago: Could not read the compatibility status", { error });
       } finally {
         if (statusRequest === request) statusRequest = undefined;
+      }
+    };
+    // The open session's location holds that session's setup, and a session the host has not
+    // loaded has no location to ask for yet. Without a session, the client's default location answers.
+    const openLocation = (): { readonly directory: string } | "unloaded" | undefined => {
+      const route = context.ui.router.current();
+      if (route.type !== "session") return undefined;
+      const directory = context.data.session.get(route.sessionID)?.location.directory;
+      return directory === undefined ? "unloaded" : { directory };
+    };
+    // An older server has no inspector, but its status holds everything except the setup phase.
+    const readInspection = async (options: InspectOptions): Promise<Inspection> => {
+      try {
+        return inspectionOf(await rpc.inspect({}, options), ownVersion);
+      } catch (error) {
+        if (rpcErrorType(error) !== RpcErrorKind.MethodNotFound || options.signal.aborted)
+          throw error;
+      }
+      return legacyInspectionOf(await rpc.status({}, options), ownVersion);
+    };
+    // Asked once per opening. Nothing polls it or asks again: the dialog shows what the server said
+    // when it opened, and a failure ends in a line that says so.
+    const inspect = async (request: AbortController): Promise<void> => {
+      try {
+        const location = openLocation();
+        if (location === "unloaded") {
+          setInspector({ outcome: "unloaded" });
+          return;
+        }
+        const inspection = await readInspection({
+          signal: request.signal,
+          ...(location === undefined ? {} : { location }),
+        });
+        if (request.signal.aborted) return;
+        setInspector({ outcome: "answered", inspection });
+      } catch (error) {
+        if (request.signal.aborted) return;
+        const type = rpcErrorType(error);
+        if (type === RpcErrorKind.Unavailable || isTransportError(error)) {
+          setInspector({ outcome: "unavailable" });
+        } else if (type === RpcErrorKind.MethodNotFound) {
+          // The older server has no status either.
+          setInspector({ outcome: "unsupported" });
+        } else {
+          console.warn("omsago: Could not read the compatibility inspection", { error });
+          setInspector({ outcome: "malformed" });
+        }
+      } finally {
+        if (inspecting === request) inspecting = undefined;
       }
     };
     stack.defer(
@@ -244,19 +314,36 @@ const plugin: Plugin.Definition = Plugin.define({
             commands: [
               {
                 id: statusCommand,
-                title: "Show omsago compatibility notices",
+                title: "Inspect omsago compatibility",
                 group: "omsago",
                 palette: true,
-                enabled: () => active().length > 0,
                 run: openDialog,
               },
             ],
           }));
+          // An answer belongs to the route it was asked on. The host changes its route in place, so
+          // this reads it as text, in the claim's own reactive scope.
+          const route = createMemo(() => {
+            const current = context.ui.router.current();
+            if (current.type === "session") return `session ${current.sessionID}`;
+            return current.type === "plugin" ? `plugin ${current.id}` : current.type;
+          });
+          createEffect(
+            on(
+              route,
+              () => {
+                abandonInspection();
+                closeDialog();
+              },
+              { defer: true },
+            ),
+          );
           return null;
         },
       }),
     );
     stack.defer(closeDialog);
+    stack.defer(abandonInspection);
     void refreshStatus();
     // The server keeps the notices raised before this TUI subscribed. Fetching only once subscribed
     // means a notice raised in between arrives live, and its fetched copy is dropped.

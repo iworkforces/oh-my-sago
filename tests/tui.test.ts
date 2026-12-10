@@ -7,7 +7,16 @@ import type { KeymapCommand, KeymapLayer, SlotMap, SlotPath } from "@opencode/pl
 import { BaseRenderable, type CapturedFrame, RGBA } from "@opentui/core";
 import { testRender } from "@opentui/solid";
 import { createRoot, createSignal, onCleanup } from "solid-js";
-import { mismatchNoticeID, statusNotices } from "../src/compatibility-status.js";
+import {
+  factLabels,
+  inspectionOf,
+  inspectorTexts,
+  legacyInspectionOf,
+  mismatchNoticeID,
+  outcomeTexts,
+  phaseTexts,
+  statusNotices,
+} from "../src/compatibility-status.js";
 import { SubagentStatus, ToastVariant } from "../src/enums.js";
 import { omsagoVersion } from "../src/qualification.js";
 import { element, subagentSidebar } from "../src/subagent-sidebar.js";
@@ -19,9 +28,18 @@ import {
   subagentsRpc,
 } from "../src/subagents.js";
 import {
+  type CompatibilityInspection,
   type CompatibilityNotice,
   type CompatibilityStatus,
+  type SetupPhase,
+  type StatusSource,
+  compatibilityInspection,
+  compatibilityStatus,
+  inspectionProtocol,
+  noticeKinds,
+  setupPhases,
   statusProtocol,
+  toastHandlers,
   toastRpc,
 } from "../src/toast.js";
 import plugin from "../src/tui.js";
@@ -33,6 +51,8 @@ type EventHandler = (event: { readonly data: unknown }) => void;
 type NoticesInput = Record<string, never>;
 // An older server's notices have neither kind nor title.
 type Notices = { readonly notices: readonly unknown[] };
+// What the client takes with a call: a signal to abort it, and a location other than its default.
+type RequestOptions = { readonly signal: AbortSignal; readonly location?: LocationRef };
 
 type Failure = "rpc" | "subscribe";
 
@@ -41,11 +61,18 @@ type Route = ReturnType<Plugin.Context["ui"]["router"]["current"]>;
 // The routed session "ses_open" has a child "ses_child"; every other session is its own root.
 const roots = new Map([["ses_child", "ses_open"]]);
 
+// The sessions the host has a record of, and the directory each one runs in.
+const workspaces = new Map([
+  ["ses_open", "/session-workspace"],
+  ["ses_other", "/other-workspace"],
+]);
+
 function fakeHost(failure?: Failure, renderer: object = {}) {
   const events = new EventEmitter();
   const rpc = new EventEmitter();
   const notices = requests<NoticesInput, Notices>();
   const status = requests<NoticesInput, unknown>();
+  const inspect = requests<NoticesInput, unknown>();
   // How many toast subscriptions were open as each notices fetch started.
   const subscribedAtFetch: number[] = [];
   // How many toast and withdrawal subscriptions were open as each status fetch started.
@@ -73,7 +100,16 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
       return render();
     });
   const error = new Error("toast forwarding unavailable");
-  const router: { route: Route } = { route: { type: "session", sessionID: "ses_open" } };
+  // The route sits in a signal, so effects that read it see a change as they do in the host.
+  const [route, setRoute] = createSignal<Route>({ type: "session", sessionID: "ses_open" });
+  const router = {
+    get route(): Route {
+      return route();
+    },
+    set route(next: Route) {
+      setRoute(() => next);
+    },
+  };
   const ink = RGBA.fromInts(255, 255, 255);
   // A distinct ink per feedback kind and for the scrollbar, so a test can tell which one is drawn.
   const feedback = {
@@ -98,7 +134,7 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
             subscribedAtFetch.push(rpc.listenerCount("toast"));
             return notices.call(input, options);
           },
-          status(input: NoticesInput, options: { readonly signal: AbortSignal }) {
+          status(input: NoticesInput, options: RequestOptions) {
             subscribedAtStatus.push({
               toast: rpc.listenerCount("toast"),
               withdrawn: rpc.listenerCount("withdrawn"),
@@ -108,6 +144,9 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
               throw new Error("status call unavailable");
             }
             return status.call(input, options);
+          },
+          inspect(input: NoticesInput, options: RequestOptions) {
+            return inspect.call(input, options);
           },
           events: {
             on(name: RpcEvent, handler: EventHandler) {
@@ -151,6 +190,10 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
         root(sessionID) {
           return roots.get(sessionID) ?? sessionID;
         },
+        get(sessionID) {
+          const directory = workspaces.get(sessionID);
+          return directory === undefined ? undefined : { location: { directory } };
+        },
       },
     },
     ui: {
@@ -189,7 +232,8 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
     readonly client: {
       rpc(definition: typeof toastRpc): {
         notices(input: NoticesInput, options: { readonly signal: AbortSignal }): Promise<Notices>;
-        status(input: NoticesInput, options: { readonly signal: AbortSignal }): Promise<unknown>;
+        status(input: NoticesInput, options: RequestOptions): Promise<unknown>;
+        inspect(input: NoticesInput, options: RequestOptions): Promise<unknown>;
         readonly events: { on(name: RpcEvent, handler: EventHandler): () => void };
       };
     };
@@ -197,7 +241,9 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
     readonly theme: object;
     readonly keymap: Pick<Plugin.Context["keymap"], "layer">;
     readonly data: Pick<Plugin.Context["data"], "on"> & {
-      readonly session: Pick<Plugin.Context["data"]["session"], "root">;
+      readonly session: Pick<Plugin.Context["data"]["session"], "root"> & {
+        get(sessionID: string): { readonly location: LocationRef } | undefined;
+      };
     };
     readonly ui: Pick<Plugin.Context["ui"], "slot" | "toast"> & {
       readonly router: Pick<Plugin.Context["ui"]["router"], "current">;
@@ -215,6 +261,7 @@ function fakeHost(failure?: Failure, renderer: object = {}) {
     error,
     notices,
     status,
+    inspect,
     statusCall,
     subscribedAtFetch,
     subscribedAtStatus,
@@ -602,7 +649,7 @@ test.each([
 test.each(["rpc", "subscribe"] as const)(
   "TUI setup unsubscribes its listeners and rethrows when the toast forwarding fails at %s",
   async (failure) => {
-    const { context, events, rpc, error, notices, status, slots } = fakeHost(failure);
+    const { context, events, rpc, error, notices, status, inspect, slots } = fakeHost(failure);
 
     let thrown: unknown;
     try {
@@ -619,6 +666,7 @@ test.each(["rpc", "subscribe"] as const)(
     expect(rpc.listenerCount("withdrawn")).toBe(0);
     expect(notices.pending).toHaveLength(0);
     expect(status.pending).toHaveLength(0);
+    expect(inspect.pending).toHaveLength(0);
     expect(slots.size).toBe(0);
   },
 );
@@ -640,6 +688,15 @@ const statusAnswer = (notices: readonly CompatibilityNotice[]): CompatibilitySta
   })),
 });
 
+// The inspection answer a server gives for these notices and phase, from this TUI's own omsago build.
+const inspectionAnswer = (
+  notices: readonly CompatibilityNotice[],
+  phase: SetupPhase = "started",
+): CompatibilityInspection => ({
+  ...statusAnswer(notices),
+  protocol: inspectionProtocol,
+  phase,
+});
 const paletteCommand = (layers: ReadonlySet<KeymapLayer>): KeymapCommand => {
   const command = [...layers]
     .flatMap(({ commands = [] }) => commands)
@@ -680,42 +737,149 @@ test.each([
   },
 );
 
+// A registration's host, versions and setup, as the handlers read them from their source.
+const registration: StatusSource = {
+  version: omsagoVersion(),
+  host: { version: "0.0.0-host", qualified: true },
+  omo: { version: "0.0.0-omo", qualified: false },
+  qualified: { hosts: ["0.0.0-host"], omo: ["0.0.0-other-omo"] },
+  unrouted: ["fixture.hook.b", "fixture.hook.a"],
+  phase: "started",
+};
+
+test.each(setupPhases)(
+  "the inspect handler answers a registration in the %s phase with the status body and its own protocol",
+  async (phase) => {
+    const handlers = toastHandlers(() => ({ ...registration, phase }));
+
+    const inspection = compatibilityInspection.parse(await handlers.inspect());
+    const status = compatibilityStatus.parse(await handlers.status());
+
+    expect(inspection.protocol).toBe(inspectionProtocol);
+    expect(inspection.phase).toBe(phase);
+    expect(inspection).toEqual({ ...status, protocol: inspectionProtocol, phase });
+  },
+);
+
+test("the handlers read their source on every call, and status keeps its shape without a phase", async () => {
+  let phase: SetupPhase = "starting";
+  const handlers = toastHandlers(() => ({ ...registration, phase }));
+
+  expect(compatibilityInspection.parse(await handlers.inspect()).phase).toBe("starting");
+  phase = "started";
+  expect(compatibilityInspection.parse(await handlers.inspect()).phase).toBe("started");
+  const status = await handlers.status();
+  expect(compatibilityStatus.parse(status).protocol).toBe(statusProtocol);
+  expect(status).not.toHaveProperty("phase");
+});
+
+// The versions and hooks an answer reports, without its notices and protocol.
+const reported = ({ version, host, omo, qualified, unrouted }: CompatibilityStatus) => ({
+  version,
+  host,
+  omo,
+  qualified,
+  unrouted,
+});
+
+test("the TUI reads an inspection in its protocol from its own omsago as the server's report, phase and notices", () => {
+  const answer = inspectionAnswer([duplicate, drift], "starting");
+
+  expect(inspectionOf(answer, omsagoVersion())).toEqual({
+    report: reported(answer),
+    phase: "starting",
+    notices: answer.notices,
+  });
+  expect(() => inspectionOf({ notices: answer.notices }, omsagoVersion())).toThrow();
+  expect(() =>
+    inspectionOf({ ...answer, notices: [{ unreadable: true }] }, omsagoVersion()),
+  ).toThrow();
+  expect(() => inspectionOf({ ...answer, phase: "stopped" }, omsagoVersion())).toThrow();
+  expect(() => inspectionOf({ ...answer, phase: undefined }, omsagoVersion())).toThrow();
+});
+
+test("the TUI reads a status answer as an inspection with no phase, for a server without the inspector", () => {
+  const answer = statusAnswer([duplicate, drift]);
+  const inspection = legacyInspectionOf(answer, omsagoVersion());
+
+  expect(inspection).toEqual({
+    report: reported(answer),
+    phase: undefined,
+    notices: answer.notices,
+  });
+  expect(inspection.phase).toBeUndefined();
+  expect(() => legacyInspectionOf({ notices: answer.notices }, omsagoVersion())).toThrow();
+  expect(() =>
+    legacyInspectionOf({ ...answer, notices: [{ unreadable: true }] }, omsagoVersion()),
+  ).toThrow();
+});
+
+test.each([
+  [
+    "inspection protocol",
+    { protocol: inspectionProtocol + 1, notices: [{ unreadable: true }] },
+    [],
+  ],
+  ["omsago version", { version: "0.0.0-mismatch" }, [duplicate.noticeID]],
+  [
+    "omsago version, whose body this build cannot read",
+    { version: "0.0.0-mismatch", notices: [{ unreadable: true }] },
+    [],
+  ],
+] as const)(
+  "an inspection from a server with another %s gets the TUI's mismatch notice first",
+  (_, change, readable) => {
+    const { report, phase, notices } = inspectionOf(
+      { ...inspectionAnswer([duplicate]), ...change },
+      omsagoVersion(),
+    );
+
+    expect(notices.map(({ noticeID }) => noticeID)).toEqual([mismatchNoticeID, ...readable]);
+    expect(notices[0]?.message).toContain("inspection protocol");
+    for (const value of Object.values(change))
+      if (typeof value !== "object") expect(notices[0]?.message).toContain(String(value));
+    // Another protocol, or a body this build cannot read, leaves no report or phase to show.
+    const decoded = readable.length > 0;
+    expect(phase).toBe(decoded ? "started" : undefined);
+    expect(report?.version).toBe(decoded ? "0.0.0-mismatch" : undefined);
+  },
+);
+
+test.each([
+  ["status protocol", { protocol: statusProtocol + 1, notices: [{ unreadable: true }] }, []],
+  ["omsago version", { version: "0.0.0-mismatch" }, [duplicate.noticeID]],
+  [
+    "omsago version, whose body this build cannot read",
+    { version: "0.0.0-mismatch", notices: [{ unreadable: true }] },
+    [],
+  ],
+] as const)(
+  "a status answer from a server with another %s gets the TUI's mismatch notice first when read as an inspection",
+  (_, change, readable) => {
+    const { report, phase, notices } = legacyInspectionOf(
+      { ...statusAnswer([duplicate]), ...change },
+      omsagoVersion(),
+    );
+
+    expect(notices.map(({ noticeID }) => noticeID)).toEqual([mismatchNoticeID, ...readable]);
+    expect(notices[0]?.message).toContain("status protocol");
+    for (const value of Object.values(change))
+      if (typeof value !== "object") expect(notices[0]?.message).toContain(String(value));
+    // Only the setup phase is never known; the report is there when the body could be read.
+    expect(phase).toBeUndefined();
+    expect(report?.version).toBe(readable.length > 0 ? "0.0.0-mismatch" : undefined);
+  },
+);
+
+test("the TUI's mismatch is not a kind a server can raise", () => {
+  expect(noticeKinds).not.toContain("mismatch");
+});
 test("TUI subscribes to toasts and withdrawals before it fetches the status", async () => {
   await using host = await load();
 
   expect(host.status.next().input).toEqual({});
   expect(host.subscribedAtStatus).toEqual([{ toast: 1, withdrawn: 1 }]);
   expect(host.notices.pending).toHaveLength(1);
-});
-
-test("TUI asks for the status again on each notice toast and withdrawal, and only the latest answer counts", async () => {
-  using timers = new DisposableStack();
-  noticeTimers(timers);
-  await using host = await load();
-  host.mountSlot("app", {});
-  const first = host.status.next();
-
-  host.rpc.emit("toast", { data: duplicate });
-  expect(first.signal.aborted).toBe(true);
-  const second = host.status.next();
-  host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
-  expect(second.signal.aborted).toBe(true);
-  const latest = host.status.next();
-  host.rpc.emit("toast", { data: { message: "fallback model", variant: ToastVariant.Warning } });
-  expect(host.status.pending).toHaveLength(0);
-
-  first.resolve(statusAnswer([duplicate]));
-  second.resolve(statusAnswer([duplicate]));
-  await settle();
-  expect(isEnabled(paletteCommand(host.layers))).toBe(false);
-  latest.resolve(statusAnswer([drift]));
-  await settle();
-  expect(isEnabled(paletteCommand(host.layers))).toBe(true);
-
-  // Nothing polls: only the notice toast's display timer was pending.
-  vi.advanceTimersByTime(60_000);
-  expect(vi.getTimerCount()).toBe(0);
-  expect(host.status.pending).toHaveLength(0);
 });
 
 test.each([
@@ -809,21 +973,6 @@ test("disposal cancels a pending status retry", async () => {
   await host[Symbol.asyncDispose]();
   expect(vi.getTimerCount()).toBe(0);
   vi.advanceTimersByTime(1_000);
-  expect(host.status.pending).toHaveLength(0);
-});
-
-test("a server reloaded without the status method clears what an earlier status reported", async () => {
-  await using host = await load();
-  host.mountSlot("app", {});
-  host.status.next().resolve(statusAnswer([duplicate]));
-  await settle();
-  expect(isEnabled(paletteCommand(host.layers))).toBe(true);
-
-  host.rpc.emit("toast", { data: drift });
-  host.status.next().reject({ type: "rpc.method_not_found" });
-  await settle();
-
-  expect(isEnabled(paletteCommand(host.layers))).toBe(false);
   expect(host.status.pending).toHaveLength(0);
 });
 
@@ -969,6 +1118,9 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
   });
   test("Compatibility status rendering runs with reactive Solid", () => {
     reactive("^Compatibility status", 8000);
+  }, 10_000);
+  test("Compatibility inspector runs with reactive Solid", () => {
+    reactive("^Compatibility inspector", 8000);
   }, 10_000);
 } else {
   describe("Subagent sidebar", () => {
@@ -1212,6 +1364,18 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
   const homeFooter = { mode: "normal", showDetails: true } as const;
   const sessionFooter = { ...homeFooter, sessionID: "ses_open" } as const;
 
+  // A dialog the whole list fits in, however many identity rows head it, and wide enough that none
+  // of the dialog's own texts wraps over two rows.
+  const tallDialog = { width: 100, height: 40 };
+
+  type InspectRequest = ReturnType<ReturnType<typeof fakeHost>["inspect"]["next"]>;
+
+  // What an open dialog shows once it has drawn.
+  const frameOf = async (view: Awaited<ReturnType<typeof testRender>>): Promise<string> => {
+    await view.renderOnce();
+    return view.captureCharFrame();
+  };
+
   // The ink of the first drawn text on a screen's first row.
   const firstInk = (screen: { captureSpans(): CapturedFrame }): RGBA | undefined =>
     screen.captureSpans().lines[0]?.spans.find(({ text }) => text.trim() !== "")?.fg;
@@ -1300,6 +1464,46 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       expect(firstInk(host.screen)).toEqual(host.theme.text.feedback[duplicate.variant].base);
     });
 
+    test("asks for the status again on each notice toast and withdrawal, and only the latest answer counts", async () => {
+      using timers = new DisposableStack();
+      await using host = await mountStatus();
+      noticeTimers(timers);
+      const first = host.status.next();
+
+      host.rpc.emit("toast", { data: duplicate });
+      expect(first.signal.aborted).toBe(true);
+      const second = host.status.next();
+      host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
+      expect(second.signal.aborted).toBe(true);
+      const latest = host.status.next();
+      host.rpc.emit("toast", {
+        data: { message: "fallback model", variant: ToastVariant.Warning },
+      });
+      expect(host.status.pending).toHaveLength(0);
+
+      first.resolve(statusAnswer([duplicate]));
+      second.resolve(statusAnswer([duplicate]));
+      expect(await host.indicator()).toBe("");
+      latest.resolve(statusAnswer([drift]));
+      expect(await host.indicator()).toBe(`omsago: ${drift.title}`);
+
+      // Nothing polls: only the notice toast's display timer was pending.
+      vi.advanceTimersByTime(60_000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(host.status.pending).toHaveLength(0);
+    });
+
+    test("a server reloaded without the status method clears what an earlier status reported", async () => {
+      await using host = await mountStatus();
+      host.status.next().resolve(statusAnswer([duplicate]));
+      expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+
+      host.rpc.emit("toast", { data: drift });
+      host.status.next().reject({ type: "rpc.method_not_found" });
+
+      expect(await host.indicator()).toBe("");
+      expect(host.status.pending).toHaveLength(0);
+    });
     test("gives up its width before a footer item beside it", async () => {
       await using host = await mountStatus();
       const claim = [...host.slots].find(({ append }) => append === "prompt.footer.status");
@@ -1334,14 +1538,13 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
 
     test("lists each notice's title in its ink and its message in a read-only dialog", async () => {
       await using host = await mountStatus();
-      const command = paletteCommand(host.layers);
-      expect(isEnabled(command)).toBe(false);
       host.status.next().resolve(statusAnswer([duplicate, drift]));
       await settle();
-      expect(isEnabled(command)).toBe(true);
 
-      await command.run();
-      const view = await host.dialog();
+      await paletteCommand(host.layers).run();
+      host.inspect.next().resolve(inspectionAnswer([duplicate, drift]));
+      await settle();
+      const view = await host.dialog(tallDialog);
       const frame = view.captureCharFrame();
       for (const { title, message } of [duplicate, drift]) {
         expect(frame).toContain(title);
@@ -1369,7 +1572,9 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       // The indicator opens it too, and clicking a notice closes it.
       await host.screen.mockMouse.click(0, 0);
       expect(host.dialogs).toHaveLength(1);
-      const clicked = await host.dialog();
+      host.inspect.next().resolve(inspectionAnswer([duplicate, drift]));
+      await settle();
+      const clicked = await host.dialog(tallDialog);
       const noticeRow = clicked
         .captureCharFrame()
         .split("\n")
@@ -1377,6 +1582,7 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       await clicked.mockMouse.click(4, noticeRow);
       expect(host.dialogs).toHaveLength(0);
       expect(host.status.pending).toHaveLength(0);
+      expect(host.inspect.pending).toHaveLength(0);
       clicked.renderer.destroy();
     });
 
@@ -1394,10 +1600,10 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
         "Fixture later message",
         ToastVariant.Warning,
       );
-      host.status.next().resolve(statusAnswer([calm, drift, later, duplicate]));
-      await settle();
       await paletteCommand(host.layers).run();
-      await using view = await host.dialog({ width: 60, height: 40 });
+      host.inspect.next().resolve(inspectionAnswer([calm, drift, later, duplicate]));
+      await settle();
+      await using view = await host.dialog(tallDialog);
 
       const frame = view.captureCharFrame();
       const titles = [duplicate, drift, later, calm].map(({ title }) => frame.indexOf(title));
@@ -1413,10 +1619,11 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       const [first] = many;
       const last = many.at(-1);
       assert.ok(first && last);
-      host.status.next().resolve(statusAnswer(many));
-      await settle();
       await paletteCommand(host.layers).run();
-      await using view = await host.dialog({ width: 60, height: 12 });
+      host.inspect.next().resolve(inspectionAnswer(many));
+      await settle();
+      // The identity rows head the same list, so a short terminal starts on them.
+      await using view = await host.dialog({ width: 60, height: 14 });
       const frame = async (): Promise<string> => {
         await view.renderOnce();
         return view.captureCharFrame();
@@ -1428,34 +1635,36 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       };
 
       const top = await frame();
-      expect(top).toContain(first.title);
+      expect(top).toContain(factLabels.setup);
       expect(top).not.toContain(last.title);
       expect(inks(view)).toContainEqual(host.theme.scrollbar.base);
 
       const end = await press("end");
       expect(end).toContain(last.message);
+      expect(end).not.toContain(factLabels.setup);
       expect(end).not.toContain(first.title);
-      expect(await press("home")).toContain(first.title);
-      expect(await press("pagedown")).not.toContain(first.message);
-      expect(await press("pageup")).toContain(first.title);
+      expect(await press("home")).toContain(factLabels.setup);
+      const page = await press("pagedown");
+      expect(page).not.toContain(factLabels.setup);
+      expect(page).not.toContain(factLabels.host);
+      expect(await press("pageup")).toContain(factLabels.setup);
       const down = await press("down");
-      expect(down).not.toContain(first.title);
-      expect(down).toContain(first.message);
-      expect(await press("up")).toContain(first.title);
-      expect(await press("j")).not.toContain(first.title);
-      expect(await press("k")).toContain(first.title);
+      expect(down).not.toContain(factLabels.setup);
+      expect(down).toContain(factLabels.host);
+      expect(await press("up")).toContain(factLabels.setup);
+      expect(await press("j")).not.toContain(factLabels.setup);
+      expect(await press("k")).toContain(factLabels.setup);
 
-      const messageRow = top.split("\n").findIndex((line) => line.includes(first.message));
-      for (const _ of many) await view.mockMouse.scroll(4, messageRow, "down");
-      expect(await frame()).not.toContain(first.title);
+      const labelRow = top.split("\n").findIndex((line) => line.includes(factLabels.host));
+      for (const _ of many) await view.mockMouse.scroll(4, labelRow, "down");
+      expect(await frame()).not.toContain(factLabels.setup);
       expect(host.dialogs).toHaveLength(1);
     });
-
     test("keeps the dialog open when a drag selects message text, and a click still closes it", async () => {
       await using host = await mountStatus();
-      host.status.next().resolve(statusAnswer([duplicate]));
-      await settle();
       await paletteCommand(host.layers).run();
+      host.inspect.next().resolve(inspectionAnswer([duplicate]));
+      await settle();
       await using view = await host.dialog();
       const lines = view.captureCharFrame().split("\n");
       const messageRow = lines.findIndex((line) => line.includes(duplicate.message));
@@ -1482,7 +1691,11 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       host.status.next().resolve({ ...statusAnswer([duplicate]), ...change });
       expect(await host.indicator()).not.toBe("");
       await paletteCommand(host.layers).run();
-      const view = await host.dialog();
+      // The inspector reads the same mismatch from its own method, in its own protocol.
+      const asked = "protocol" in change ? { ...change, protocol: inspectionProtocol + 1 } : change;
+      host.inspect.next().resolve({ ...inspectionAnswer([duplicate]), ...asked });
+      await settle();
+      const view = await host.dialog(tallDialog);
       const frame = view.captureCharFrame();
       if ("version" in change) {
         expect(frame).toContain(change.version);
@@ -1514,7 +1727,8 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
         { message: "fallback model", variant: "info" },
       ]);
       expect(await host.indicator()).toBe("");
-      expect(isEnabled(paletteCommand(host.layers))).toBe(false);
+      // The inspector stays reachable: opening it falls back to what an older server does answer.
+      expect(isEnabled(paletteCommand(host.layers))).toBe(true);
       expect([...host.slots].map(({ append }) => append)).toContain("sidebar.content");
       vi.advanceTimersByTime(5_000);
       expect(vi.getTimerCount()).toBe(0);
@@ -1582,29 +1796,53 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       expect(await host.indicator()).toBe(`omsago: ${drift.title}`);
     });
 
-    test("closes the dialog and clears the indicator on withdrawal, and toasts a notice raised again", async () => {
+    // No dialog view is drawn here: a renderer that has drawn under real timers cannot draw under
+    // fake ones.
+    test("clears the indicator on withdrawal but keeps an open inspector, and toasts a notice raised again", async () => {
       using timers = new DisposableStack();
-      await using host = await mountStatus();
       noticeTimers(timers);
+      await using host = await mountStatus();
       host.status.next().resolve(statusAnswer([duplicate]));
       host.notices.next().resolve({ notices: [duplicate] });
       await settle();
       host.status.next().resolve(statusAnswer([duplicate]));
       expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
       await paletteCommand(host.layers).run();
-      expect(host.dialogs).toHaveLength(1);
+      host.inspect.next().resolve(inspectionAnswer([duplicate]));
+      await settle();
 
       host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
       host.status.next().resolve(statusAnswer([]));
       expect(await host.indicator()).toBe("");
-      expect(host.dialogs).toHaveLength(0);
-      expect(isEnabled(paletteCommand(host.layers))).toBe(false);
+      expect(host.dialogs).toHaveLength(1);
+      expect(host.inspect.pending).toHaveLength(0);
 
       host.rpc.emit("toast", { data: duplicate });
       vi.advanceTimersByTime(noticeMs);
       expect(host.toasts).toEqual([shown(duplicate), shown(duplicate)]);
       host.status.next().resolve(statusAnswer([duplicate]));
       expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+    });
+
+    test("lists a withdrawn notice in an inspector that was open before it was withdrawn", async () => {
+      await using host = await mountStatus();
+      host.status.next().resolve(statusAnswer([duplicate]));
+      host.notices.next().resolve({ notices: [duplicate] });
+      await settle();
+      host.status.next().resolve(statusAnswer([duplicate]));
+      await settle();
+      await paletteCommand(host.layers).run();
+      host.inspect.next().resolve(inspectionAnswer([duplicate]));
+      await settle();
+      await using view = await host.dialog();
+      expect(await frameOf(view)).toContain(duplicate.title);
+
+      host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
+      host.status.next().resolve(statusAnswer([]));
+      await settle();
+      // The inspector is a snapshot of when it opened, so the withdrawn notice stays listed in it.
+      expect(host.dialogs).toHaveLength(1);
+      expect(await frameOf(view)).toContain(duplicate.title);
     });
 
     test("disposal removes the claims, keys, dialog and subscriptions, and a late answer does not paint", async () => {
@@ -1626,23 +1864,649 @@ if (import.meta.resolve("solid-js").endsWith("/server.js")) {
       host.status.next().resolve(statusAnswer([duplicate]));
       await settle();
       await paletteCommand(host.layers).run();
+      const inspection = host.inspect.next();
       host.rpc.emit("withdrawn", { data: { noticeID: drift.noticeID } });
       const late = host.status.next();
 
       await host[Symbol.asyncDispose]();
       expect(late.signal.aborted).toBe(true);
+      expect(inspection.signal.aborted).toBe(true);
       expect(host.slots.size).toBe(0);
       expect(host.layers.size).toBe(0);
       expect(host.dialogs).toHaveLength(0);
       expect(host.rpc.listenerCount("toast")).toBe(0);
       expect(host.rpc.listenerCount("withdrawn")).toBe(0);
       late.resolve(statusAnswer([duplicate, drift]));
+      inspection.resolve(inspectionAnswer([duplicate, drift]));
       await settle();
       await screen.renderOnce();
       expect(screen.captureCharFrame()).toContain(duplicate.title);
       expect(screen.captureCharFrame()).not.toContain(`${[duplicate, drift].length} notices`);
       expect(vi.getTimerCount()).toBe(0);
       expect(host.status.pending).toHaveLength(0);
+      expect(host.inspect.pending).toHaveLength(0);
+    });
+  });
+
+  describe("Compatibility inspector", () => {
+    type Host = Awaited<ReturnType<typeof mountQuiet>>;
+
+    // Mounts the TUI and answers its own requests, so the next ones are the inspector's.
+    async function mountQuiet(route?: Route, active: readonly CompatibilityNotice[] = []) {
+      const host = await mountStatus(route);
+      host.status.next().resolve(statusAnswer(active));
+      host.notices.next().resolve({ notices: [] });
+      await settle();
+      host.status.next().resolve(statusAnswer(active));
+      await settle();
+      return host;
+    }
+
+    // Opens the inspector as its palette command does, and gives the request it sent.
+    async function open(host: Host): Promise<InspectRequest> {
+      await paletteCommand(host.layers).run();
+      return host.inspect.next();
+    }
+
+    // Opens the inspector, lets `end` finish its request, and gives what the dialog then shows.
+    async function outcome(
+      host: Host,
+      end: (request: InspectRequest) => void | Promise<void>,
+    ): Promise<string> {
+      const request = await open(host);
+      await using view = await host.dialog(tallDialog);
+      await end(request);
+      await settle();
+      // Read before the view is disposed on the way out.
+      const frame = await frameOf(view);
+      return frame;
+    }
+
+    // Versions and hook names no other test shows, which the dialog can only carry from the answer.
+    const hostVersion = "9.9.9-host";
+    const omoVersion = "8.8.8-omo";
+    const hooks = ["fixture.hook.alpha", "fixture.hook.beta"];
+    const identify = <Answer extends CompatibilityStatus>(answer: Answer): Answer => ({
+      ...answer,
+      host: { version: hostVersion, qualified: true },
+      omo: { version: omoVersion, qualified: true },
+      qualified: { hosts: [hostVersion], omo: [omoVersion] },
+      unrouted: hooks,
+    });
+    const identified = identify(inspectionAnswer([]));
+    const identity = [hostVersion, omoVersion, ...hooks, omsagoVersion()];
+    // The setup phases a server that cannot report one never shows.
+    const phaseLines = Object.values(phaseTexts);
+    const missing = { type: "rpc.method_not_found" };
+    const transportLoss = Object.assign(new Error("offline"), {
+      name: "ClientError",
+      reason: "Transport",
+    });
+    const abortError = new DOMException("The operation was aborted.", "AbortError");
+
+    test("opens with no notices: the command is enabled and the dialog shows the answered identity", async () => {
+      await using host = await mountQuiet();
+      const command = paletteCommand(host.layers);
+      expect(isEnabled(command)).toBe(true);
+      expect(host.inspect.pending).toHaveLength(0);
+
+      await command.run();
+      const request = host.inspect.next();
+      expect(request.input).toEqual({});
+      request.resolve(identified);
+      await settle();
+      await using view = await host.dialog(tallDialog);
+
+      const frame = await frameOf(view);
+      for (const token of identity) expect(frame).toContain(token);
+      expect(frame).toContain(phaseTexts.started);
+      expect(frame).toContain(inspectorTexts.noNotices);
+      expect(frame).not.toContain(inspectorTexts.noticesHeading);
+      expect(await host.indicator()).toBe("");
+    });
+
+    test("stays open when a later status answer finds no notices", async () => {
+      await using host = await mountQuiet();
+      const request = await open(host);
+      request.resolve(identified);
+      await settle();
+      await using view = await host.dialog();
+
+      host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
+      host.status.next().resolve(statusAnswer([]));
+      await settle();
+
+      expect(host.dialogs).toHaveLength(1);
+      expect(await frameOf(view)).toContain(identified.host.version);
+    });
+
+    test.each([
+      [
+        "the open session",
+        { type: "session", sessionID: "ses_open" },
+        { directory: "/session-workspace" },
+      ],
+      [
+        "another session",
+        { type: "session", sessionID: "ses_other" },
+        { directory: "/other-workspace" },
+      ],
+      ["the home route", { type: "home" }, undefined],
+      ["a plugin route", { type: "plugin", id: "fixture.page", name: "Fixture page" }, undefined],
+    ] as const)(
+      "sends one request when opened on %s, located by the open session's directory",
+      async (_, route, location) => {
+        await using host = await mountQuiet(route);
+
+        const request = await open(host);
+
+        expect(request.input).toEqual({});
+        expect(request.location).toEqual(location);
+        if (location === undefined) expect(request).not.toHaveProperty("location");
+        expect(request.signal.aborted).toBe(false);
+        expect(host.inspect.pending).toHaveLength(0);
+        expect(host.status.pending).toHaveLength(0);
+      },
+    );
+
+    test("asks nothing and says so for a session the host has not loaded", async () => {
+      using warn = spyOn(console, "warn").mockImplementation(() => {});
+      await using host = await mountQuiet({ type: "session", sessionID: "ses_unknown" }, [
+        duplicate,
+      ]);
+
+      await paletteCommand(host.layers).run();
+      await using view = await host.dialog(tallDialog);
+      await settle();
+
+      expect(host.inspect.pending).toHaveLength(0);
+      expect(host.status.pending).toHaveLength(0);
+      const frame = await frameOf(view);
+      expect(frame).toContain(outcomeTexts.unloaded);
+      for (const line of [...phaseLines, inspectorTexts.unknownPhase, inspectorTexts.noNotices])
+        expect(frame).not.toContain(line);
+      expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    test("opens from the indicator with the same single request", async () => {
+      await using host = await mountQuiet(undefined, [duplicate]);
+      expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+
+      await host.screen.mockMouse.click(0, 0);
+
+      expect(host.dialogs).toHaveLength(1);
+      const request = host.inspect.next();
+      expect(request.location).toEqual({ directory: "/session-workspace" });
+      expect(host.inspect.pending).toHaveLength(0);
+    });
+
+    test("requests nothing on mount, on a toast or on a withdrawal", async () => {
+      await using host = await mountStatus();
+
+      host.rpc.emit("toast", { data: duplicate });
+      host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
+      host.rpc.emit("toast", {
+        data: { message: "fallback model", variant: ToastVariant.Warning },
+      });
+      host.notices.next().resolve({ notices: [duplicate] });
+      await settle();
+
+      expect(host.inspect.pending).toHaveLength(0);
+      expect(host.dialogs).toHaveLength(0);
+    });
+
+    test.each([
+      ["the home route", { type: "home" }],
+      ["another session", { type: "session", sessionID: "ses_other" }],
+      ["a plugin page", { type: "plugin", id: "fixture.page", name: "Fixture page" }],
+    ] as const)(
+      "a change to %s aborts the request in flight and closes the dialog",
+      async (_, route) => {
+        await using host = await mountQuiet();
+        const request = await open(host);
+        expect(host.dialogs).toHaveLength(1);
+
+        host.router.route = route;
+
+        expect(request.signal.aborted).toBe(true);
+        expect(host.dialogs).toHaveLength(0);
+      },
+    );
+
+    test("keeps the request when the route changes to the place it is already at", async () => {
+      await using host = await mountQuiet();
+      const request = await open(host);
+
+      host.router.route = { type: "session", sessionID: "ses_open" };
+
+      expect(request.signal.aborted).toBe(false);
+      expect(host.dialogs).toHaveLength(1);
+    });
+
+    test.each([
+      [
+        "answer",
+        (request: InspectRequest) => {
+          request.resolve(inspectionAnswer([duplicate]));
+        },
+      ],
+      [
+        "abort error",
+        (request: InspectRequest) => {
+          request.reject(abortError);
+        },
+      ],
+    ] as const)("a late %s after navigation paints nothing and warns nothing", async (_, end) => {
+      using warn = spyOn(console, "warn").mockImplementation(() => {});
+      await using host = await mountQuiet();
+      const stale = await open(host);
+      host.router.route = { type: "home" };
+      // The next opening is where a stale answer would show up.
+      const current = await open(host);
+      expect(current.location).toBeUndefined();
+      await using view = await host.dialog();
+      const reading = await frameOf(view);
+
+      end(stale);
+      await settle();
+
+      expect(await frameOf(view)).toBe(reading);
+      expect(warn).not.toHaveBeenCalled();
+      current.resolve(identified);
+      await settle();
+      const frame = await frameOf(view);
+      expect(frame).toContain(identified.host.version);
+      expect(frame).not.toContain(duplicate.title);
+    });
+
+    test("unmounting aborts the request, and a late answer paints nothing and warns nothing", async () => {
+      using warn = spyOn(console, "warn").mockImplementation(() => {});
+      const host = await mountQuiet();
+      const request = await open(host);
+
+      await host[Symbol.asyncDispose]();
+      expect(request.signal.aborted).toBe(true);
+      expect(host.dialogs).toHaveLength(0);
+      request.resolve(identified);
+      await settle();
+
+      expect(host.dialogs).toHaveLength(0);
+      expect(host.inspect.pending).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    test("a newer opening aborts the earlier request and ignores its late answer", async () => {
+      await using host = await mountQuiet();
+      const earlier = await open(host);
+      const newer = await open(host);
+      expect(earlier.signal.aborted).toBe(true);
+      expect(newer.signal.aborted).toBe(false);
+      expect(host.inspect.pending).toHaveLength(0);
+      await using view = await host.dialog();
+      const reading = await frameOf(view);
+
+      earlier.resolve(inspectionAnswer([duplicate]));
+      await settle();
+      expect(await frameOf(view)).toBe(reading);
+
+      newer.resolve(identified);
+      await settle();
+      const frame = await frameOf(view);
+      expect(frame).toContain(identified.host.version);
+      expect(frame).not.toContain(duplicate.title);
+    });
+
+    test.each([
+      ["while it reads", () => {}, 0],
+      [
+        "after the server did not answer",
+        (request: InspectRequest) => {
+          request.reject({ type: "rpc.unavailable" });
+        },
+        0,
+      ],
+      [
+        "after an answer it could not read",
+        (request: InspectRequest) => {
+          request.resolve({ protocol: "one" });
+        },
+        1,
+      ],
+    ] as const)(
+      "a reopened inspector shows nothing of the earlier snapshot %s",
+      async (_, end, warnings) => {
+        using warn = spyOn(console, "warn").mockImplementation(() => {});
+        await using host = await mountQuiet();
+        const first = await open(host);
+        first.resolve(identified);
+        await settle();
+        await using earlier = await host.dialog();
+        expect(await frameOf(earlier)).toContain(identified.host.version);
+        await dialogKeys(host.layers).get("return")?.run();
+        expect(host.dialogs).toHaveLength(0);
+
+        const second = await open(host);
+        await using view = await host.dialog(tallDialog);
+        end(second);
+        await settle();
+
+        const frame = await frameOf(view);
+        for (const token of [...identity, ...phaseLines]) expect(frame).not.toContain(token);
+        expect(warn).toHaveBeenCalledTimes(warnings);
+      },
+    );
+
+    test("falls back to status with the same location and signal when the server has no inspector", async () => {
+      await using host = await mountQuiet();
+      const request = await open(host);
+
+      request.reject({ ...missing, message: "Unknown RPC method: omsago.inspect" });
+      await settle();
+
+      const fallback = host.status.next();
+      expect(fallback.input).toEqual({});
+      expect(fallback.location).toEqual({ directory: "/session-workspace" });
+      expect(fallback.signal).toBe(request.signal);
+      expect(fallback.signal.aborted).toBe(false);
+      expect(host.status.pending).toHaveLength(0);
+      expect(host.inspect.pending).toHaveLength(0);
+    });
+
+    test("shows a legacy status as an inspection whose phase is unknown, with its notices", async () => {
+      await using host = await mountQuiet();
+      const request = await open(host);
+      await using view = await host.dialog(tallDialog);
+      request.reject(missing);
+      await settle();
+
+      host.status.next().resolve(identify(statusAnswer([duplicate, drift])));
+      await settle();
+
+      const frame = await frameOf(view);
+      for (const token of identity) expect(frame).toContain(token);
+      expect(frame).toContain(inspectorTexts.unknownPhase);
+      for (const line of phaseLines) expect(frame).not.toContain(line);
+      for (const { title, message } of [duplicate, drift]) {
+        expect(frame).toContain(title);
+        expect(frame).toContain(message);
+      }
+      expect(frame).toContain(inspectorTexts.noticesHeading);
+      expect(frame).not.toContain(inspectorTexts.noNotices);
+    });
+
+    test("is unsupported when the server has neither method, and never reads as a phase", async () => {
+      using warn = spyOn(console, "warn").mockImplementation(() => {});
+      await using host = await mountQuiet();
+      const request = await open(host);
+      await using view = await host.dialog(tallDialog);
+      const reading = await frameOf(view);
+
+      request.reject(missing);
+      await settle();
+      host.status.next().reject(missing);
+      await settle();
+
+      const frame = await frameOf(view);
+      expect(frame).not.toBe(reading);
+      for (const line of phaseLines) expect(frame).not.toContain(line);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ["an unavailable RPC", { type: "rpc.unavailable" }],
+      ["a connection loss", transportLoss],
+    ] as const)(
+      "after %s it says the server did not answer, never as a phase, and leaves the footer alone",
+      async (_, failure) => {
+        using warn = spyOn(console, "warn").mockImplementation(() => {});
+        await using host = await mountQuiet(undefined, [duplicate]);
+        const request = await open(host);
+        await using view = await host.dialog(tallDialog);
+        const reading = await frameOf(view);
+
+        request.reject(failure);
+        await settle();
+
+        const frame = await frameOf(view);
+        expect(frame).not.toBe(reading);
+        for (const line of phaseLines) expect(frame).not.toContain(line);
+        expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+        expect(warn).not.toHaveBeenCalled();
+      },
+    );
+
+    test.each([
+      ["an answer without a readable header", { protocol: "one" }],
+      [
+        "an answer in its protocol and version with an unknown phase",
+        { ...inspectionAnswer([]), phase: "stopped" },
+      ],
+    ] as const)(
+      "shows %s as malformed, warns once and leaves the footer alone",
+      async (_, answer) => {
+        using warn = spyOn(console, "warn").mockImplementation(() => {});
+        await using host = await mountQuiet(undefined, [duplicate]);
+        const request = await open(host);
+        await using view = await host.dialog(tallDialog);
+        const reading = await frameOf(view);
+
+        request.resolve(answer);
+        await settle();
+
+        const frame = await frameOf(view);
+        expect(frame).not.toBe(reading);
+        for (const line of phaseLines) expect(frame).not.toContain(line);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+      },
+    );
+
+    // No view is drawn here: a renderer that has drawn under real timers cannot draw under fake ones.
+    test.each([
+      [
+        "an answer",
+        (request: InspectRequest) => {
+          request.resolve(identified);
+        },
+        0,
+      ],
+      [
+        "an unreadable answer",
+        (request: InspectRequest) => {
+          request.resolve({ protocol: "one" });
+        },
+        1,
+      ],
+      [
+        "an unavailable RPC",
+        (request: InspectRequest) => {
+          request.reject({ type: "rpc.unavailable" });
+        },
+        0,
+      ],
+      [
+        "a connection loss",
+        (request: InspectRequest) => {
+          request.reject(transportLoss);
+        },
+        0,
+      ],
+      [
+        "an old server with no status either",
+        async (request: InspectRequest, host: Host) => {
+          request.reject(missing);
+          await settle();
+          host.status.next().reject(missing);
+        },
+        0,
+      ],
+    ] as const)("leaves no timer, poll or retry after %s", async (_, end, warnings) => {
+      using warn = spyOn(console, "warn").mockImplementation(() => {});
+      using timers = new DisposableStack();
+      noticeTimers(timers);
+      await using host = await mountQuiet(undefined, [duplicate]);
+      const request = await open(host);
+
+      await end(request, host);
+      await settle();
+
+      // The footer does not change: the notice it last reported is still there.
+      expect(await host.indicator()).toBe(`omsago: ${duplicate.title}`);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(60_000);
+      expect(host.inspect.pending).toHaveLength(0);
+      expect(host.status.pending).toHaveLength(0);
+      expect(host.notices.pending).toHaveLength(0);
+      expect(warn).toHaveBeenCalledTimes(warnings);
+    });
+
+    test("tells reading, an old server, a silent server and an unreadable answer apart", async () => {
+      using warn = spyOn(console, "warn").mockImplementation(() => {});
+      await using host = await mountQuiet();
+
+      const frames = [
+        await outcome(host, () => {}),
+        await outcome(host, async (request) => {
+          request.reject(missing);
+          await settle();
+          host.status.next().reject(missing);
+        }),
+        await outcome(host, (request) => {
+          request.reject({ type: "rpc.unavailable" });
+        }),
+        await outcome(host, (request) => {
+          request.resolve({ protocol: "one" });
+        }),
+      ];
+
+      expect(new Set(frames).size).toBe(frames.length);
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    test("lists the TUI's mismatch notice and still shows the identity of a server with another omsago version", async () => {
+      await using host = await mountQuiet();
+      const answer = { ...identify(inspectionAnswer([duplicate])), version: "0.0.0-mismatch" };
+      const [mismatch] = inspectionOf(answer, omsagoVersion()).notices;
+      assert.ok(mismatch);
+      const request = await open(host);
+      await using view = await host.dialog(tallDialog);
+
+      request.resolve(answer);
+      await settle();
+
+      const frame = await frameOf(view);
+      expect(frame).toContain(mismatch.title);
+      expect(frame).toContain(answer.version);
+      for (const token of identity.slice(0, -1)) expect(frame).toContain(token);
+      expect(frame).toContain(duplicate.message);
+      expect(frame).not.toContain(inspectorTexts.noNotices);
+    });
+
+    test("lists only the TUI's mismatch notice for a server whose inspection protocol differs", async () => {
+      await using host = await mountQuiet();
+      const answer = {
+        ...identify(inspectionAnswer([duplicate])),
+        protocol: inspectionProtocol + 1,
+      };
+      const [mismatch] = inspectionOf(answer, omsagoVersion()).notices;
+      assert.ok(mismatch);
+      const request = await open(host);
+      await using view = await host.dialog(tallDialog);
+
+      request.resolve(answer);
+      await settle();
+
+      const frame = await frameOf(view);
+      expect(frame).toContain(mismatch.title);
+      expect(frame).toContain(inspectorTexts.unknownPhase);
+      for (const token of [...identity.slice(0, -1), duplicate.message, ...phaseLines])
+        expect(frame).not.toContain(token);
+      expect(frame).not.toContain(inspectorTexts.noNotices);
+    });
+
+    test("renders each setup phase as its own frame, starting included", async () => {
+      await using host = await mountQuiet();
+      const frames = new Map<SetupPhase, string>();
+      for (const phase of setupPhases)
+        frames.set(
+          phase,
+          await outcome(host, (request) => {
+            request.resolve(inspectionAnswer([], phase));
+          }),
+        );
+
+      for (const [phase, frame] of frames) expect(frame).toContain(phaseTexts[phase]);
+      expect(frames.get("starting")).not.toContain(phaseTexts.started);
+      expect(frames.get("started")).not.toContain(phaseTexts.starting);
+      expect(frames.get("no-hooks")).not.toContain(phaseTexts.starting);
+      expect(new Set(frames.values()).size).toBe(setupPhases.length);
+    });
+
+    test("reads an empty list of unrouted hooks as none only once the server says setup finished", async () => {
+      await using host = await mountQuiet();
+      const frames = new Map<SetupPhase | "unknown", string>();
+      for (const phase of setupPhases)
+        frames.set(
+          phase,
+          await outcome(host, (request) => {
+            request.resolve(inspectionAnswer([], phase));
+          }),
+        );
+      // An older server's status carries no phase, and its list is empty until its first setup ends.
+      frames.set(
+        "unknown",
+        await outcome(host, async (request) => {
+          request.reject(missing);
+          await settle();
+          host.status.next().resolve(statusAnswer([]));
+        }),
+      );
+
+      const reads = {
+        starting: inspectorTexts.unroutedPending,
+        started: inspectorTexts.unroutedNone,
+        "no-hooks": inspectorTexts.unroutedNone,
+        unknown: inspectorTexts.unroutedUnreported,
+      };
+      for (const [phase, frame] of frames) {
+        expect(frame).toContain(reads[phase]);
+        for (const other of new Set(Object.values(reads)))
+          if (other !== reads[phase]) expect(frame).not.toContain(other);
+      }
+    });
+
+    test("names the versions this omsago qualifies beside one that is not, and never prints a missing OmO as null", async () => {
+      await using host = await mountQuiet();
+      const listed = { hosts: ["7.7.7-listed-host"], omo: ["6.6.6-listed-omo"] };
+      const unlisted = [...listed.hosts, ...listed.omo];
+
+      const qualified = await outcome(host, (request) => {
+        request.resolve(identified);
+      });
+      const unqualified = await outcome(host, (request) => {
+        request.resolve({
+          ...identified,
+          host: { version: hostVersion, qualified: false },
+          omo: { version: omoVersion, qualified: false },
+          qualified: listed,
+        });
+      });
+      const noOmo = await outcome(host, (request) => {
+        request.resolve({
+          ...identified,
+          omo: { version: null, qualified: false },
+          qualified: { ...identified.qualified, omo: [] },
+        });
+      });
+
+      for (const token of [hostVersion, omoVersion, ...unlisted])
+        expect(unqualified).toContain(token);
+      for (const token of unlisted) expect(qualified).not.toContain(token);
+      expect(noOmo).toContain(hostVersion);
+      expect(noOmo).not.toContain(omoVersion);
+      expect(noOmo).not.toContain("null");
+      expect(new Set([qualified, unqualified, noOmo]).size).toBe(3);
     });
   });
 }
