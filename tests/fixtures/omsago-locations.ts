@@ -6,6 +6,7 @@ import { PartKind, ToolStateStatus } from "../../src/enums.js";
 import type { CliHost, CliLocation } from "./cli-host.js";
 
 const session = z.object({ data: z.object({ id: z.string() }) });
+const loaded = z.array(z.object({ directory: z.string() }));
 const records = z.object({
   data: z.array(
     z.object({
@@ -49,7 +50,9 @@ async function listing(
 /**
  * OmO keeps the client of the location whose session tools it set up last, so with a second
  * location the first one's `session_list` has to list through that client. Each location must still
- * list its own sessions, and not the other's. `main` is a session of the first location.
+ * list its own sessions, and not the other's, and the first must still do so once the host has
+ * unloaded the second, as it does for a location that has been idle for long. `main` is a session
+ * of the first location.
  */
 export async function verifyLocations(
   host: CliHost,
@@ -73,5 +76,16 @@ export async function verifyLocations(
   assert.ok(here.text.includes(here.id), here.text);
   assert.ok(here.text.includes(main), here.text);
   assert.ok(!here.text.includes(there.id), here.text);
+  const unloaded = await other.locationFetch(new URL("/api/debug/location", host.url), {
+    method: "DELETE",
+  });
+  assert.ok(unloaded.ok, `${unloaded.status} ${await unloaded.text()}`);
+  const open = loaded.parse(await host.request("/api/debug/location"));
+  assert.ok(!open.some((entry) => entry.directory === second), JSON.stringify(open));
+  const after = await listing(host, directory, agent);
+  assert.ok(after.text.includes(after.id), after.text);
+  assert.ok(after.text.includes(here.id), after.text);
+  assert.ok(after.text.includes(main), after.text);
+  assert.ok(!after.text.includes(there.id), after.text);
   return { locations: "passed" } as const;
 }
