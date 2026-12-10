@@ -39,6 +39,7 @@ test("the real OmO factory runs its agent and skill tool on the pinned OpenCode 
     agentTasks: "passed",
     guard: "passed",
     lifecycle: "passed",
+    locations: "passed",
   });
   expectNoDriftPerHost(result.stderr);
 }, 110_000);

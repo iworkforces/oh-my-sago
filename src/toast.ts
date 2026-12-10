@@ -139,6 +139,24 @@ export type CompatibilityStatus = z.infer<typeof compatibilityStatus>;
 /** Changes with the shape or meaning of `status`, so a TUI can tell an answer it can't read. */
 export const statusProtocol = 1;
 
+/** How far a registration's setup has come: still running, done, or done with no OmO hooks. */
+export const setupPhases = ["starting", "started", "no-hooks"] as const;
+export type SetupPhase = (typeof setupPhases)[number];
+
+type SetupPhaseSchema = z.ZodEnum<{ [Phase in SetupPhase]: Phase }>;
+type InspectionShape = StatusShape & { phase: SetupPhaseSchema };
+/**
+ * The `inspect` answer: everything `status` reports, and how far the answering registration's own
+ * setup has come. It holds no paths, claim keys or user text.
+ */
+export const compatibilityInspection: Strict<InspectionShape> = z.strictObject({
+  ...compatibilityStatus.shape,
+  phase: z.enum(setupPhases),
+});
+export type CompatibilityInspection = z.infer<typeof compatibilityInspection>;
+/** Changes with the shape or meaning of `inspect`, so a TUI can tell an answer it can't read. */
+export const inspectionProtocol = 1;
+
 type NoticesOutput = z.ZodObject<{ notices: z.ZodArray<typeof compatibilityNotice> }>;
 type EmptyInput = z.ZodObject<Record<string, never>>;
 const noticesOutput: NoticesOutput = z.object({ notices: z.array(compatibilityNotice) });
@@ -153,6 +171,10 @@ export const toastRpc: {
   readonly methods: {
     readonly notices: { readonly input: EmptyInput; readonly output: NoticesOutput };
     readonly status: { readonly input: EmptyInput; readonly output: typeof compatibilityStatus };
+    readonly inspect: {
+      readonly input: EmptyInput;
+      readonly output: typeof compatibilityInspection;
+    };
   };
   readonly events: Readonly<
     Record<typeof toastEvent, { readonly schema: typeof sessionToast }> &
@@ -163,6 +185,7 @@ export const toastRpc: {
   methods: {
     notices: { input: z.object({}), output: noticesOutput },
     status: { input: z.object({}), output: compatibilityStatus },
+    inspect: { input: z.object({}), output: compatibilityInspection },
   },
   events: { [toastEvent]: { schema: sessionToast }, [withdrawnEvent]: { schema: withdrawal } },
 });
@@ -287,35 +310,55 @@ export function publishNotices(emitter: NoticeEmitter): () => void {
   };
 }
 
-/** What a registration reports of its host and of its location's last successful setup. */
-export type StatusSource = Qualification & { readonly unrouted: readonly string[] };
+/**
+ * What a registration reports of its host, of its location's last successful setup and of how far
+ * its own setup has come.
+ */
+export type StatusSource = Qualification & {
+  readonly unrouted: readonly string[];
+  readonly phase: SetupPhase;
+};
 
 export type ToastHandlers = {
   readonly notices: () => Promise<z.input<NoticesOutput>>;
   readonly status: () => Promise<z.input<typeof compatibilityStatus>>;
+  readonly inspect: () => Promise<z.input<typeof compatibilityInspection>>;
 };
+
+/** What `status` and `inspect` share: everything but each answer's own protocol. */
+function report({
+  version,
+  host,
+  omo,
+  qualified,
+  unrouted,
+}: StatusSource): Omit<z.input<typeof compatibilityStatus>, "protocol"> {
+  return {
+    version,
+    host: { version: host.version, qualified: host.qualified },
+    omo: { version: omo.version, qualified: omo.qualified },
+    qualified: { hosts: [...qualified.hosts], omo: [...qualified.omo] },
+    unrouted: [...unrouted].sort(),
+    notices: activeNotices().map(({ noticeID, kind, title, variant, message }) => ({
+      noticeID,
+      kind,
+      title,
+      variant,
+      message,
+    })),
+  };
+}
 
 /** The toast RPC handlers, shared by every registration of the RPC. */
 export function toastHandlers(source: () => StatusSource): ToastHandlers {
   return {
     notices: retainedNotices,
     async status() {
-      const { version, host, omo, qualified, unrouted } = source();
-      return {
-        protocol: statusProtocol,
-        version,
-        host: { version: host.version, qualified: host.qualified },
-        omo: { version: omo.version, qualified: omo.qualified },
-        qualified: { hosts: [...qualified.hosts], omo: [...qualified.omo] },
-        unrouted: [...unrouted].sort(),
-        notices: activeNotices().map(({ noticeID, kind, title, variant, message }) => ({
-          noticeID,
-          kind,
-          title,
-          variant,
-          message,
-        })),
-      };
+      return { protocol: statusProtocol, ...report(source()) };
+    },
+    async inspect() {
+      const current = source();
+      return { protocol: inspectionProtocol, ...report(current), phase: current.phase };
     },
   };
 }

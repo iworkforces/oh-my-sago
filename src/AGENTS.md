@@ -19,10 +19,16 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
 - Claim the `omo.no-hooks` and unrouted-hook notices for the location whenever setup meets their
   cause, also when the repeated warning doesn't log. The claim key is the location's directory and
   never leaves the process. Only at the end of a successful setup, set the unrouted hooks `status`
-  reports and release the location's claims on causes it didn't meet this time. A notice goes, with
-  a `withdrawn` event, only when its last claim does, so one location's fix never removes another's
-  error; forget its warning key so a returning cause logs and raises it again. A failed setup
-  releases nothing. Never claim or withdraw any other notice.
+  and `inspect` report, set the setup phase `inspect` reports, and release the location's claims on
+  causes it didn't meet this time. A notice goes, with a `withdrawn` event, only when its last claim
+  does, so one location's fix never removes another's error; forget its warning key so a returning
+  cause logs and raises it again. A failed setup releases nothing. Never claim or withdraw any
+  other notice.
+- Keep the registration's setup `phase` in the setup closure beside `reported`, not in any store
+  shared across reloads, so a reloaded location answers with its successor's phase. It is
+  `starting` from the moment the RPC is registered. It becomes `started` at that same end-of-setup
+  point, after `bridge.start()` resolves, or `no-hooks` when OmO returned an empty hook set. A setup
+  that throws never reports `started`.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
   before sessions, so a request's native tool definitions reach OmO before its system transform.
@@ -63,19 +69,43 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   none, and an older server keeps today's toasts and no indicator. A `withdrawn` forgets that
   notice's shown ID so a re-raised notice toasts again.
 - [compatibility-status.ts](./compatibility-status.ts) reads `protocol` and `version` loosely
-  first and adds a TUI-only `mismatch` notice when either differs from `statusProtocol` or
-  `omsagoVersion()`. It parses the notices with `compatibilityStatus` only for the same protocol,
-  and keeps the mismatch alone when a server of another version sends notices this build cannot
-  read. The dialog lists the most severe notice first and keeps the server's order within a
-  severity. Never add `mismatch` to `noticeKinds`.
+  first and adds a TUI-only `mismatch` notice when the version differs from `omsagoVersion()` or the
+  protocol from `statusProtocol` (a `status` answer) or `inspectionProtocol` (an `inspect` answer).
+  It parses the body with `compatibilityStatus` or `compatibilityInspection` only for the same
+  protocol, and keeps the mismatch next to whatever can still be decoded: alone for another
+  protocol, or when a server of another version sends a body this build cannot read. Never add
+  `mismatch` to `noticeKinds`.
 - Append the indicator to `prompt.footer.status`: the prompt footer renders on the home route and
   in a session, while `home.footer` and `session.composer.top` each cover one route. It shrinks
-  and truncates so the host's footer hints keep their width. Register the palette command from an
-  `app` claim's render, because a keymap layer needs the host's render owner, in `global` mode so
-  the palette's modal mode reaches it. The dialog is read-only: its list scrolls by keys and wheel,
-  with a scrollbar, within the rows the host leaves under a dialog, and a click closes it unless it
-  ends a text selection. Keep the status request, retry timer, claims and any open dialog on the
-  same stack.
+  and truncates so the host's footer hints keep their width. It stays hidden while no notice is
+  active, and clicking it opens the same dialog as the palette command. `refreshStatus` never
+  closes that dialog, so a healthy snapshot with no notices stays open.
+- Register the palette command from an `app` claim's render, because a keymap layer needs the host's
+  render owner, in `global` mode so the palette's modal mode reaches it. It keeps the id
+  `omsago.compatibility.status`, is titled "Inspect omsago compatibility" and has no `enabled`
+  check, so it works with no active notice.
+- Each opening, from the palette or the indicator, resets the dialog to `reading`, abandons the
+  previous opening's request and sends exactly one `inspect({})`. Its `location` is `{ directory }`
+  of the open session (`context.data.session.get(sessionID)?.location.directory`), and none on the
+  home route or a plugin route. A session whose record is not loaded has no directory: send
+  nothing and show `unloaded`, never the default location's answer. Abort the request on a newer
+  opening, on the dialog closing, on unmount (deferred on the same stack) and on navigation: an
+  effect on the route, registered in the `app` claim's render, which also closes the dialog. No
+  timer, poll or retry exists for it, and an answer after any of those is dropped.
+- On `rpc.method_not_found`, ask `status` with the same options and show the setup phase as
+  unknown. The outcomes are `reading`, `answered`, `unloaded` (no request), `unavailable`
+  (`rpc.unavailable` or a transport error), `unsupported` (`status` is missing too) and `malformed`
+  (anything else, with one `console.warn`). None of them changes the footer indicator, `active`,
+  the retry timer or the server's retained notices, and a failed opening never shows an earlier
+  snapshot.
+- The dialog is read-only. It lists identity rows (Setup, omsago, OpenCode, OmO, Unrouted hooks)
+  apart from the notice rows, which follow a heading that names every location on the server and
+  run most severe first, in server order within a severity. An empty Unrouted hooks list reads as
+  none only once setup has finished: it reads as not known yet while the phase is `starting`, and
+  as none reported when the server has no phase. One list scrolls by keys and wheel, with a
+  scrollbar, within the rows the host leaves under a dialog, and a click closes it unless it ends
+  a text selection. Keep the status request, the inspection request, retry timer, claims and any
+  open dialog on the same stack.
 
 ## RPC and shared types
 
@@ -90,6 +120,15 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   change `statusProtocol` when its shape or meaning changes. Add methods and events to this RPC;
   an older server answers an unknown method with `rpc.method_not_found`, but an unknown RPC id
   with `rpc.unavailable`.
+- The same RPC serves `inspect({})`: `inspectionProtocol`, omsago's version, the host and OmO
+  versions with their qualified flags, the qualified lists, the sorted unrouted hooks, the active
+  notices and the registration's setup `phase` (`setupPhases`: `starting`, `started`, `no-hooks`).
+  It has its own strict schema, `compatibilityInspection`, and its own protocol number, changed when
+  its shape or meaning changes. Keep directories, claim keys, prompts and error text out of it.
+  Leave `status`, `notices`, `statusProtocol`, `compatibilityStatus` and the
+  `compatibility.notices.v1` and `compatibility.raisers.v1` layouts unchanged, because older TUIs
+  still read them; an older server answers `inspect` with `rpc.method_not_found`. `toastHandlers`
+  builds both `status` and `inspect` from one source, which also carries the phase.
 - `withdrawNotice` releases one claim and emits `withdrawn({ noticeID })` when it removes the
   notice. A notice retained without a claim is never withdrawn. Builds share the
   `compatibility.notices.v1` store across reloads, so don't change its layout: claims and the

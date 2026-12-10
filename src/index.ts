@@ -13,6 +13,7 @@ import { registerSessions } from "./session/index.js";
 import { subagentsRpc } from "./subagents.js";
 import {
   type CompatibilityNotice,
+  type SetupPhase,
   claimedNotices,
   noHooksNotice,
   noticeTitles,
@@ -34,9 +35,12 @@ const plugin: Plugin.Plugin = Plugin.define({
     const claim = context.location.directory;
     // What `status` reports: the unrouted hooks of this location's last successful setup.
     let reported: readonly string[] = [];
+    // How far this registration's own setup has come, for `inspect`. It stays in this closure, not
+    // in a store shared across reloads, so a reloaded location answers with its successor's phase.
+    let phase: SetupPhase = "starting";
     const toasts = await context.rpc.register(
       toastRpc,
-      toastHandlers(() => ({ ...qualification(context.app.version), unrouted: reported })),
+      toastHandlers(() => ({ ...qualification(context.app.version), unrouted: reported, phase })),
     );
     stack.defer(toasts.dispose);
     stack.defer(publishNotices(toasts.events));
@@ -140,9 +144,11 @@ const plugin: Plugin.Plugin = Plugin.define({
       agentTuning: domains.tuning,
     });
     setupSkills = undefined;
-    // Only a successful setup releases this location's claims on the causes it no longer meets. A
-    // notice goes once no location claims it, and its cause can then raise it again.
+    // Only a successful setup reports its hooks and its phase, and releases this location's claims
+    // on the causes it no longer meets. A notice goes once no location claims it, and its cause can
+    // then raise it again.
     reported = unrouted;
+    phase = hookKeys.length === 0 ? "no-hooks" : "started";
     for (const noticeID of claimedNotices(claim))
       if (!met.has(noticeID) && withdrawNotice(noticeID, claim)) forgetWarning(noticeID);
     const owned = stack.move();

@@ -21,6 +21,7 @@ export const mainReceipt = z.strictObject({
   agentTasks: passed,
   guard: passed,
   lifecycle: passed,
+  locations: passed,
 });
 
 export type QueueReceipt = z.infer<typeof queueReceipt>;

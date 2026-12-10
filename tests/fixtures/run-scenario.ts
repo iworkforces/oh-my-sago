@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,11 @@ export interface ScenarioResult {
 }
 
 export async function runScenario(script: string): Promise<ScenarioResult> {
-  const root = await mkdtemp(join(tmpdir(), "omsago-scenario-"));
+  // The host names its default location by its working directory's real path, and a scenario names
+  // its own by the path it is given. Through a symlinked TMPDIR, as on macOS, one workspace would
+  // be two locations, and OmO's single process-wide session client could list the other
+  // location's sessions.
+  const root = await mkdtemp(join(await realpath(tmpdir()), "omsago-scenario-"));
   try {
     const names = ["home", "workspace", "config", "cache", "data", "state", "tmp"];
     await Promise.all(names.map((name) => mkdir(join(root, name))));

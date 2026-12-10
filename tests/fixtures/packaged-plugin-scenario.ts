@@ -8,7 +8,15 @@ import { z } from "zod";
 import { ToastVariant } from "../../src/enums.js";
 import type { qualifiedVersions } from "../../src/qualification.js";
 import { subagentsRpc } from "../../src/subagents.js";
-import { compatibilityStatus, noticeTitles, statusProtocol, toastRpc } from "../../src/toast.js";
+import {
+  type CompatibilityStatus,
+  compatibilityInspection,
+  compatibilityStatus,
+  inspectionProtocol,
+  noticeTitles,
+  statusProtocol,
+  toastRpc,
+} from "../../src/toast.js";
 import { cliHost } from "./cli-host.js";
 import { testModel } from "./scripted-provider.js";
 
@@ -136,6 +144,12 @@ if (notices !== undefined) {
 const runtimePrefix = "opencode v";
 assert.ok(host.runtime.startsWith(runtimePrefix), host.runtime);
 const hostVersion = host.runtime.slice(runtimePrefix.length);
+const assertNoLocalPaths = async (name: string, answer: unknown) => {
+  const serialized = JSON.stringify(answer);
+  const paths = [workspace, homedir()];
+  for (const path of [...paths, ...(await Promise.all(paths.map((entry) => realpath(entry))))])
+    assert.ok(!serialized.includes(path), `the ${name} holds ${path}`);
+};
 const startupStatus = async () => {
   const status = compatibilityStatus.parse(
     await client.rpc(toastRpc).status({}, { signal: AbortSignal.timeout(10_000) }),
@@ -175,13 +189,20 @@ const startupStatus = async () => {
         ]
       : [],
   );
-  const serialized = JSON.stringify(status);
-  const paths = [workspace, homedir()];
-  for (const path of [...paths, ...(await Promise.all(paths.map((entry) => realpath(entry))))])
-    assert.ok(!serialized.includes(path), `the status holds ${path}`);
+  await assertNoLocalPaths("status", status);
   return status;
 };
+// `inspect` answers what `status` does, under its own protocol and the phase of a finished setup.
+const startupInspection = async (status: CompatibilityStatus) => {
+  const inspection = compatibilityInspection.parse(
+    await client.rpc(toastRpc).inspect({}, { signal: AbortSignal.timeout(10_000) }),
+  );
+  assert.deepEqual(inspection, { ...status, protocol: inspectionProtocol, phase: "started" });
+  await assertNoLocalPaths("inspection", inspection);
+  return inspection;
+};
 const status = await startupStatus();
+const inspection = await startupInspection(status);
 
 // A watch the server holds when its plugin reloads ends at once: the host answers it with the
 // snapshot or reports the RPC unavailable, and never an internal failure.
@@ -203,6 +224,7 @@ await host.request("/api/location/reload", {});
 await host.waitForPlugins(plugins);
 if (notices !== undefined) assert.deepEqual(await startupNotices(), notices);
 assert.deepEqual(await startupStatus(), status);
+assert.deepEqual(await startupInspection(status), inspection);
 const ended = await held;
 if ("value" in ended) assert.deepEqual(ended.value, snapshot);
 else assert.equal(z.object({ type: z.string() }).parse(ended.error).type, "rpc.unavailable");

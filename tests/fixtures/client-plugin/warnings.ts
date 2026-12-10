@@ -12,7 +12,9 @@ import {
   type NoticeKind,
   claimNotice,
   claimedNotices,
+  compatibilityInspection,
   compatibilityStatus,
+  inspectionProtocol,
   noticeKinds,
   noticeTitles,
   publishNotices,
@@ -251,7 +253,8 @@ async function verifyNoticeWithdrawal(context: Plugin.Context): Promise<"passed"
 
 /**
  * `status` answers with the strict schema, this fixture's qualification and no unrouted hooks, the
- * same notices as the notices method and no path of the workspace or the home directory.
+ * same notices as the notices method and no path of the workspace or the home directory. `inspect`
+ * answers the same body under its own protocol and the phase `started`, with no such path either.
  */
 async function verifyCompatibilityStatus(context: Plugin.Context): Promise<"passed"> {
   const rpc = context.rpc(toastRpc);
@@ -260,6 +263,7 @@ async function verifyCompatibilityStatus(context: Plugin.Context): Promise<"pass
   const notice = fixtureNotice(noticeID, "handoff");
   assert.equal(retainNotice(notice, claim), true);
   const status = compatibilityStatus.parse(await rpc.status({}));
+  const inspection = compatibilityInspection.parse(await rpc.inspect({}));
   const { notices } = await rpc.notices({});
   const { protocol, version, host, omo, qualified, unrouted } = status;
   assert.deepEqual(
@@ -280,10 +284,12 @@ async function verifyCompatibilityStatus(context: Plugin.Context): Promise<"pass
     status.notices.filter((entry) => entry.noticeID === noticeID),
     [notice],
   );
-  const serialized = JSON.stringify(status);
+  assert.deepEqual(inspection, { ...status, protocol: inspectionProtocol, phase: "started" });
+  const answers = { status: JSON.stringify(status), inspection: JSON.stringify(inspection) };
   const paths = [context.location.directory, homedir()];
   for (const path of [...paths, ...(await Promise.all(paths.map((entry) => realpath(entry))))])
-    assert.ok(!serialized.includes(path), "the status holds no path");
+    for (const [name, serialized] of Object.entries(answers))
+      assert.ok(!serialized.includes(path), `the ${name} holds no path`);
   assert.equal(withdrawNotice(noticeID, claim), true);
   return "passed";
 }

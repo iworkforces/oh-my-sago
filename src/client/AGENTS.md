@@ -8,11 +8,26 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   routes requests in process. Keep `http://omsago.invalid` as its internal origin for older
   bridge versions that still require it during reload handoff.
 - Keep `input.serverUrl` separate. Its loopback returns legacy 404s so OmO's own fetch client
-  falls back to the plugin SDK. Don't serve SDK routes on that listener.
-- Keep route and observer handoff and loopback leases keyed by directory across reloads.
-  `stop()` ends event delivery but leaves requests routable. After `close()`, old clients
-  forward later requests to an open bridge for that directory or fail with 503 after the
-  handoff window. The loopback lease can outlive the closed bridge during that window.
+  falls back to the plugin SDK. Don't serve SDK routes on that listener. One listener serves
+  every bridge in the process and stops one handoff window after the last of them releases it.
+  OmO keeps the address of the instance it set up last, whose directory may have no open bridge,
+  so don't key the lease by directory. Older versions keep per-directory listeners under
+  `loopbacks.v1`; leave that key to them.
+- Keep route and observer handoff keyed by directory across reloads. `stop()` ends event
+  delivery but leaves requests routable. After `close()`, old clients forward later requests to
+  an open bridge for that directory or fail with 503 after the handoff window. The loopback lease
+  can outlive the closed bridge during that window.
+- A session read made during a session's work (a GET under `/session` other than `status`) does
+  not wait for that window when its directory has no open bridge. The closed bridge's route sends
+  it at once to an open bridge of another directory and replaces the client's own `directory`
+  query with that bridge's, so `GET /session` answers for the calling session's location. It
+  asks again on each pass of the wait whether the work still runs, so a read that outlives its
+  work waits for a successor like any other call. OmO keeps the client of the instance it set up
+  last, and the host unloads an idle location (`experimental.location_idle_timeout`), so without
+  this every other location's session tools would stall for the window and then fail. `status`,
+  every other route and calls from no session's work keep the window and the 503. A bridge of an
+  older version answers `GET /session` for its own directory, so where versions mix OmO can list
+  nothing instead of waiting for a reload.
 - OmO keeps every legacy client it was given, so build the transport and anything else in
   `input` outside `createClientBridge`'s scope; after `close()` the transport reaches only the
   hand-off route. `stop()` and `close()` run every teardown step and rethrow the first failure.
@@ -37,6 +52,12 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   OpenCode v1 did: `temperature` and `topP` apart, every other setting in `options`.
 - `GET /session/status` rejects when its listing fails, as the todo route does for an unknown
   list: OmO reads a resolved error body as no statuses.
+- `GET /session` for this bridge's own directory answers for the location of the session whose
+  OmO tool call is running, when that is another location. OmO keeps the legacy client of the
+  instance it set up last for its session tools and filters the list for the calling instance's
+  directory, so every other location would list nothing. A list for any other directory, or none,
+  is as asked, and `GET /session/status` stays this bridge's own. Every location imports
+  [toast-session.ts](./toast-session.ts) again, so its attribution lives on `globalThis`.
 - Use `legacySession` for legacy session responses and events. It projects native permissions
   in order as `{ permission, pattern, action }`, using legacy names for the native actions.
 - Keep retry, held idle, and background waits distinct in [sessions.ts](./sessions.ts).

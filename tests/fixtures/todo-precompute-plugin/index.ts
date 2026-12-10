@@ -76,7 +76,11 @@ export default Plugin.define({
     if (disposeProvider !== undefined) cleanup.defer(disposeProvider);
     const toast = await context.rpc.register(
       toastRpc,
-      toastHandlers(() => ({ ...qualification(context.app.version), unrouted: [] })),
+      toastHandlers(() => ({
+        ...qualification(context.app.version),
+        unrouted: [],
+        phase: "started",
+      })),
     );
     cleanup.defer(toast.dispose);
     const bridge = createClientBridge(context, toast.events);

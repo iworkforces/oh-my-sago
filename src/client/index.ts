@@ -14,7 +14,7 @@ import { type ToastEmitter, toast, toastEvent } from "../toast.js";
 import { currentProject, discoveryRoute } from "./discovery.js";
 import { BridgeError, errorResponse, unsupported } from "./errors.js";
 import { type LegacyEventSink, clientEvents } from "./events.js";
-import { LegacyMethod, LegacyPath, legacySessionSegment } from "./http.js";
+import { LegacyMethod, LegacyPath, LegacyQuery, legacySessionSegment } from "./http.js";
 import { cancelledTasks, taskTitles } from "./notices.js";
 import { stoppedSince } from "./omo-files.js";
 import { body } from "./requests.js";
@@ -61,11 +61,13 @@ export type ClientBridge = {
    */
   readonly stop: () => Promise<void>;
   /**
-   * Stops event delivery and OmO's loopback listener and forgets every session; idempotent. Later
-   * legacy client requests go to an open bridge for the same directory, waiting for a reloaded one
-   * up to `successorMs`, and fail with 503 when none opens. The children this bridge adopted go to
-   * the next bridge that starts in the directory within that window, with background waits and
-   * notice admissions.
+   * Stops event delivery, releases OmO's loopback listener, which the last bridge in the process
+   * stops, and forgets every session; idempotent. Later legacy client requests go to an open
+   * bridge for the same directory, waiting for a reloaded one up to `successorMs`, and fail with
+   * 503 when none opens. A session read made during a session's work does not wait: when the
+   * directory has no open bridge, one of another directory answers it for that session's location.
+   * The children this bridge adopted go to the next bridge that starts in the directory within that
+   * window, with background waits and notice admissions.
    */
   readonly close: () => Promise<void>;
 };
@@ -152,8 +154,12 @@ const routesKey = Symbol.for("omsago.bridge.routes.v1");
  * session. Every version that keeps one here gives it the methods of `LegacyObserver`.
  */
 const observersKey = Symbol.for("omsago.bridge.observers.v1");
-/** The session loopback each directory's bridges share; see `leaseLoopback`. */
-const loopbacksKey = Symbol.for("omsago.bridge.loopbacks.v1");
+/**
+ * The one session loopback every bridge in the process shares; see `leaseLoopback`. Bridges of
+ * versions before this keep a Map of listeners by directory under `omsago.bridge.loopbacks.v1`,
+ * which is not this slot's: they replace a registry that is not a Map.
+ */
+const sessionLoopbackKey = Symbol.for("omsago.bridge.session-loopback.v1");
 /**
  * What closed bridges handed on, by directory, for the next bridge that starts there within
  * their hand-off window. Keep the v1 envelope readable by old bridges: new fields are optional.
@@ -433,7 +439,7 @@ function notFoundListener(): Listener | undefined {
   };
 }
 
-/** A directory's loopback, shared on `globalThis` with every version of this module. */
+/** The process's loopback, shared on `globalThis` with every version of this module. */
 interface Loopback extends Listener {
   readonly holders: Set<unknown>;
   expiry: ReturnType<typeof setTimeout> | undefined;
@@ -456,28 +462,30 @@ type Lease = {
 };
 
 /**
- * OmO keeps the `serverUrl` its runtime started with, so a closed instance's session tools still
- * call it after a reload. The bridges of one directory therefore share one listener, which outlives
- * the last of them by the hand-off window: a reloaded bridge adopts it, and the closed runtime keeps
- * an address that answers rather than one that refuses and sends OmO to its file storage.
+ * OmO keeps the `serverUrl` its runtime started with, and the session tools of every instance go
+ * through the client of the one it set up last. That instance's address has to answer while any
+ * bridge is open, even when none is open in its own directory, so every bridge in the process
+ * shares one listener, which outlives the last of them by the hand-off window. A reloaded bridge
+ * adopts it, and a closed runtime keeps an address that answers rather than one that refuses and
+ * sends OmO to its file storage.
  */
-function leaseLoopback(directory: string, placeholder: URL): Lease {
-  const loopbacks = sharedRegistry(loopbacksKey);
-  const found = loopbacks.get(directory);
+function leaseLoopback(placeholder: URL): Lease {
+  const found: unknown = Reflect.get(globalThis, sessionLoopbackKey);
   let loopback: Loopback;
   if (isLoopback(found)) loopback = found;
   else {
     const listener = notFoundListener();
     if (listener === undefined) return { url: placeholder, release: () => Promise.resolve() };
     loopback = { url: listener.url, stop: listener.stop, holders: new Set(), expiry: undefined };
-    loopbacks.set(directory, loopback);
+    Reflect.set(globalThis, sessionLoopbackKey, loopback);
   }
   clearTimeout(loopback.expiry);
   loopback.expiry = undefined;
   const holder = Symbol("omsago.bridge.loopback.holder");
   loopback.holders.add(holder);
   const stop = (): Promise<void> => {
-    if (loopbacks.get(directory) === loopback) loopbacks.delete(directory);
+    if (Reflect.get(globalThis, sessionLoopbackKey) === loopback)
+      Reflect.deleteProperty(globalThis, sessionLoopbackKey);
     return loopback.stop();
   };
   return {
@@ -546,15 +554,56 @@ function bridgeTransport(internalUrl: URL, open: Route): Transport {
 }
 
 /**
+ * A GET that lists or reads sessions, which any bridge answers from the host's records of the
+ * session; a todo list reads as empty where the answering location offers no `todowrite`. The
+ * status map is a bridge's own and is not a session read.
+ */
+function isSessionRead(request: Request): boolean {
+  const [segment, operation] = new URL(request.url).pathname.split("/").filter(Boolean);
+  return (
+    request.method === LegacyMethod.Get &&
+    segment === legacySessionSegment &&
+    operation !== SessionOperation.Status
+  );
+}
+
+/** The last open bridge the registry lists, in any directory, with the directory it serves. */
+function openBridge(): { readonly directory: string; readonly route: Route } | undefined {
+  let found: { readonly directory: string; readonly route: Route } | undefined;
+  for (const [directory, entries] of sharedRegistry(routesKey))
+    if (typeof directory === "string" && isSet(entries))
+      for (const entry of entries) if (isRoute(entry)) found = { directory, route: entry };
+  return found;
+}
+
+/** The request as another directory's bridge reads it: the client's own directory becomes its. */
+function inDirectory(request: Request, from: string, to: string): Request {
+  const url = new URL(request.url);
+  if (url.searchParams.get(LegacyQuery.Directory) !== from) return request;
+  url.searchParams.set(LegacyQuery.Directory, to);
+  return new Request(url.toString(), request);
+}
+
+/**
  * A closed bridge's route: the latest open bridge in its directory answers, waiting up to
- * `successorMs` for a reloaded one, or 503. It holds only the directory and that window.
+ * `successorMs` for a reloaded one, or 503. A session read made during a session's work does not
+ * wait for a bridge that may never open: the host unloads an idle location, and OmO's session tools
+ * still go through the client of the instance it set up last. An open bridge of another directory
+ * answers it for that session's location, for as long as the work lasts. It holds only the
+ * directory and that window.
  */
 function handOffRoute(directory: string, successorMs: number, own: Route): Route {
   return async (request) => {
+    const sessionRead = isSessionRead(request);
     const deadline = Date.now() + successorMs;
     for (;;) {
       const next = successor(routesKey, directory, own, isRoute);
       if (next !== undefined) return await next(request);
+      // Asked on every pass: the work behind a read can end while this waits.
+      const working = sessionRead && attributedSession() !== undefined;
+      const elsewhere = working ? openBridge() : undefined;
+      if (elsewhere !== undefined)
+        return await elsewhere.route(inDirectory(request, directory, elsewhere.directory));
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new BridgeError(503, "The client bridge is closed");
       await raceAbort(request.signal, pause(Math.min(successorPollMs, remaining)));
@@ -620,7 +669,7 @@ export function createClientBridge(
     return Response.json(true);
   };
   const internalUrl = new URL("http://omsago.invalid");
-  const loopback = leaseLoopback(directory, internalUrl);
+  const loopback = leaseLoopback(internalUrl);
   const route = async (request: Request): Promise<Response> => {
     let path: readonly string[] = [];
     try {
