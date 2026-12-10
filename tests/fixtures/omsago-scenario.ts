@@ -16,6 +16,7 @@ import { agentModelPrompt } from "./identities.js";
 import { highModel } from "./scripted-provider.js";
 import { verifyAgentTasks, verifyDelegation, writeDelegationConfig } from "./omsago-delegation.js";
 import { verifyGuard, verifyLifecycle } from "./omsago-lifecycle.js";
+import { verifyLocations } from "./omsago-locations.js";
 import type { MainReceipt } from "./omsago-receipts.js";
 import { sisyphusTuning, verifyAgentTuning } from "./omsago-tuning.js";
 
@@ -241,6 +242,7 @@ const delegation = await verifyDelegation(host, selected.id);
 const agentTasks = await verifyAgentTasks(host, defaultAgent);
 const guard = await verifyGuard(host, selected.id, directory);
 const lifecycle = await verifyLifecycle(host, directory, sources);
+const locations = await verifyLocations(host, directory, sources, selected.id, session.id);
 console.log(
   JSON.stringify({
     activation: "passed",
@@ -253,5 +255,6 @@ console.log(
     agentTasks,
     ...guard,
     ...lifecycle,
+    ...locations,
   } satisfies MainReceipt),
 );

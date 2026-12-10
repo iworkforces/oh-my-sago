@@ -5,7 +5,24 @@ interface Attribution {
   settled: boolean;
 }
 
-const attributions = new AsyncLocalStorage<Attribution>();
+/**
+ * Every location imports this module again, and so does a reload, while OmO answers requests
+ * through the bridge of whichever instance it kept a client of. The attribution therefore lives on
+ * `globalThis`, and every version that keeps one here gives it the `{ sessionID, settled }` shape.
+ */
+const attributionsKey = Symbol.for("omsago.attributions.v1");
+
+function isAttributions(value: unknown): value is AsyncLocalStorage<Attribution> {
+  return value instanceof AsyncLocalStorage;
+}
+
+function attributions(): AsyncLocalStorage<Attribution> {
+  const found: unknown = Reflect.get(globalThis, attributionsKey);
+  if (isAttributions(found)) return found;
+  const created = new AsyncLocalStorage<Attribution>();
+  Reflect.set(globalThis, attributionsKey, created);
+  return created;
+}
 
 /**
  * Runs work that calls OmO hooks for a session. OmO's requests carry no session, so a toast
@@ -20,7 +37,7 @@ const attributions = new AsyncLocalStorage<Attribution>();
 export async function forSession<T>(sessionID: string, run: () => Promise<T>): Promise<T> {
   const attribution: Attribution = { sessionID, settled: false };
   try {
-    return await attributions.run(attribution, run);
+    return await attributions().run(attribution, run);
   } finally {
     setImmediate(() => {
       attribution.settled = true;
@@ -30,6 +47,6 @@ export async function forSession<T>(sessionID: string, run: () => Promise<T>): P
 
 /** The session whose work made the current request, if any. */
 export function attributedSession(): string | undefined {
-  const attribution = attributions.getStore();
+  const attribution = attributions().getStore();
   return attribution?.settled === false ? attribution.sessionID : undefined;
 }

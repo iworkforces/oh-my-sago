@@ -16,7 +16,9 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   [domain-mention-plugin](domain-mention-plugin/) to check file and agent mentions through SDK
   prompts and commands.
 - [OmO integration](../omsg.test.ts) runs the [omsago scenario](omsago-scenario.ts), with
-  [delegation](omsago-delegation.ts) and [lifecycle](omsago-lifecycle.ts) helpers.
+  [delegation](omsago-delegation.ts), [lifecycle](omsago-lifecycle.ts) and
+  [locations](omsago-locations.ts) helpers. The last adds a second location to the host and checks
+  that OmO's `session_list` shows each location its own sessions and none of the other's.
   [omsago-plugin](omsago-plugin/) wraps the real server entry and records setup and cleanup;
   [provider-plugin](provider-plugin/) scripts the model responses for that scenario. Its
   `fixture-wait-reports` command waits until a parent holds reports from a given number of

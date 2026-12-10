@@ -37,6 +37,12 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   OpenCode v1 did: `temperature` and `topP` apart, every other setting in `options`.
 - `GET /session/status` rejects when its listing fails, as the todo route does for an unknown
   list: OmO reads a resolved error body as no statuses.
+- `GET /session` for this bridge's own directory answers for the location of the session whose
+  OmO tool call is running, when that is another location. OmO keeps the legacy client of the
+  instance it set up last for its session tools and filters the list for the calling instance's
+  directory, so every other location would list nothing. A list for any other directory, or none,
+  is as asked, and `GET /session/status` stays this bridge's own. Every location imports
+  [toast-session.ts](./toast-session.ts) again, so its attribution lives on `globalThis`.
 - Use `legacySession` for legacy session responses and events. It projects native permissions
   in order as `{ permission, pattern, action }`, using legacy names for the native actions.
 - Keep retry, held idle, and background waits distinct in [sessions.ts](./sessions.ts).

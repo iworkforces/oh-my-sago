@@ -70,11 +70,30 @@ export function sessionRoutes(
       });
     }
   };
-  const listed = (request: Request): Promise<SessionInfo[]> =>
-    listSessions(context, {
-      directory: new URL(request.url).searchParams.get(LegacyQuery.Directory) ?? undefined,
-      signal: request.signal,
-    });
+  const requestedDirectory = (request: Request): string | undefined =>
+    new URL(request.url).searchParams.get(LegacyQuery.Directory) ?? undefined;
+  const listed = (
+    request: Request,
+    directory = requestedDirectory(request),
+  ): Promise<SessionInfo[]> => listSessions(context, { directory, signal: request.signal });
+  /**
+   * OmO sets its session tools up once per instance and keeps the client of the last one, so a tool
+   * call from another location lists through this bridge, then filters the answer for its own
+   * directory. A list of this bridge's directory therefore answers for the location of the session
+   * whose tool call asks, when that is another one. A list of any other directory is as asked. A
+   * session that cannot be found fails the list, since this bridge's own list would be another
+   * location's.
+   */
+  const listedForCaller = async (request: Request): Promise<SessionInfo[]> => {
+    const caller = attributedSession();
+    if (caller === undefined || requestedDirectory(request) !== context.location.directory)
+      return listed(request);
+    const { location } = await context.session.get(
+      { sessionID: caller },
+      { signal: request.signal },
+    );
+    return listed(request, location.directory);
+  };
   return async (request: Request, path: readonly string[]): Promise<Response> => {
     const options = { signal: request.signal };
     const sessionID = path[1];
@@ -82,7 +101,9 @@ export function sessionRoutes(
     if (sessionID === undefined) {
       if (request.method === LegacyMethod.Get)
         return Response.json(
-          (await listed(request)).map((session) => legacySession(session, context.app.version)),
+          (await listedForCaller(request)).map((session) =>
+            legacySession(session, context.app.version),
+          ),
         );
       if (request.method === LegacyMethod.Post) {
         const input = await body(request, createBody);
