@@ -6,6 +6,9 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd -P)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/omsago-consumer.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
+# The host names its default location by its working directory's real path, so name the workspace
+# the same way, or a symlinked TMPDIR (macOS /var) makes one workspace two locations.
+scratch=$(cd -- "$scratch" && pwd -P)
 export HOME="$scratch/home" OPENCODE_TEST_HOME="$scratch/home" TMPDIR="$scratch/tmp"
 export XDG_CACHE_HOME="$scratch/cache" XDG_CONFIG_HOME="$scratch/config"
 export XDG_STATE_HOME="$scratch/state" XDG_DATA_HOME="$scratch/data"
