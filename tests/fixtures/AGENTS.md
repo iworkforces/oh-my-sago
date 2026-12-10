@@ -18,7 +18,8 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
 - [OmO integration](../omsg.test.ts) runs the [omsago scenario](omsago-scenario.ts), with
   [delegation](omsago-delegation.ts), [lifecycle](omsago-lifecycle.ts) and
   [locations](omsago-locations.ts) helpers. The last adds a second location to the host and checks
-  that OmO's `session_list` shows each location its own sessions and none of the other's.
+  that OmO's `session_list` shows each location its own sessions and none of the other's, then
+  unloads the second location through the host's debug API and checks that the first still does.
   [omsago-plugin](omsago-plugin/) wraps the real server entry and records setup and cleanup;
   [provider-plugin](provider-plugin/) scripts the model responses for that scenario. Its
   `fixture-wait-reports` command waits until a parent holds reports from a given number of

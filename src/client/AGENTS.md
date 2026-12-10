@@ -8,11 +8,23 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   routes requests in process. Keep `http://omsago.invalid` as its internal origin for older
   bridge versions that still require it during reload handoff.
 - Keep `input.serverUrl` separate. Its loopback returns legacy 404s so OmO's own fetch client
-  falls back to the plugin SDK. Don't serve SDK routes on that listener.
-- Keep route and observer handoff and loopback leases keyed by directory across reloads.
-  `stop()` ends event delivery but leaves requests routable. After `close()`, old clients
-  forward later requests to an open bridge for that directory or fail with 503 after the
-  handoff window. The loopback lease can outlive the closed bridge during that window.
+  falls back to the plugin SDK. Don't serve SDK routes on that listener. One listener serves
+  every bridge in the process and stops one handoff window after the last of them releases it.
+  OmO keeps the address of the instance it set up last, whose directory may have no open bridge,
+  so don't key the lease by directory. Older versions keep per-directory listeners under
+  `loopbacks.v1`; leave that key to them.
+- Keep route and observer handoff keyed by directory across reloads. `stop()` ends event
+  delivery but leaves requests routable. After `close()`, old clients forward later requests to
+  an open bridge for that directory or fail with 503 after the handoff window. The loopback lease
+  can outlive the closed bridge during that window.
+- A session read made during a session's work (a GET under `/session` other than `status`) does
+  not wait for that window when its directory has no open bridge. The closed bridge's route sends
+  it at once to the latest open bridge of another directory and replaces the client's own
+  `directory` query with that bridge's, so `GET /session` answers for the calling session's
+  location. OmO keeps the client of the instance it set up last, and the host unloads an idle
+  location (`experimental.location_idle_timeout`), so without this every other location's session
+  tools would stall for the window and then fail. `status`, every other route and calls from
+  no session's work keep the window and the 503.
 - OmO keeps every legacy client it was given, so build the transport and anything else in
   `input` outside `createClientBridge`'s scope; after `close()` the transport reaches only the
   hand-off route. `stop()` and `close()` run every teardown step and rethrow the first failure.

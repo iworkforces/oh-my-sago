@@ -185,10 +185,16 @@ did not select a named reasoning variant. No tmux configuration is needed.
   global SDK client at the plugin's `serverUrl`. omsago gives OmO a loopback
   address that answers every request with `NotFoundError`, so these tools fall
   back to the plugin client, which reads sessions from the native v2 APIs. All
-  instances for one directory share that address, and it stays up for the
-  reload hand-off window after the last of them closes. A runtime that was
-  reloaded away therefore still reaches the plugin client rather than falling
-  back to OmO's own file storage.
+  instances in the process share that address, and it stays up for the reload
+  hand-off window after the last of them closes. A runtime that was reloaded
+  away therefore still reaches the plugin client rather than falling back to
+  OmO's own file storage. OmO keeps the plugin client of the instance it set up
+  last, so every location's session tools go through that one. When the host
+  unloads that instance's location after it has been idle
+  (`experimental.location_idle_timeout`, an hour by default), a session tool call
+  from another location is answered at once by an open bridge, for the
+  session's own location, rather than waiting out the hand-off window and
+  failing with HTTP 503.
 - Tools that OmO's configuration turns off in `tools`, such as `grep_app_*` or
   the task tools that its task system replaces, become native deny rules, so the
   model does not see them. OmO's per-agent permissions can still allow them.
