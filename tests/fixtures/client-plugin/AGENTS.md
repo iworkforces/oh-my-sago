@@ -46,10 +46,12 @@ covers shared CLI startup and cleanup.
   the notices RPC retains each one, folding repeated drift from different sessions. It also probes
   the retained-notice store over the `omsago` RPC: the kind and fixed title of every notice, a
   withdrawal that waits for the last location's claim and emits one `withdrawn` event, a notice
-  raised again after it, and `status` against `notices` with the strict schema and no workspace or
+  raised again after it, `status` against `notices` with the strict schema and no workspace or
+  home path, and `inspect` against `status`: the same body, phase `started` and no workspace or
   home path. It watches the `toast` and `withdrawn` events through an emitter it publishes, runs
   before the retained warnings check and leaves the store as it found it. The packed plugin's
-  `status` is read in the [packaged scenario](../packaged-plugin-scenario.ts).
+  `status` and `inspect` are read in the [packaged scenario](../packaged-plugin-scenario.ts), the
+  latter as started before and after the reload.
 - [toasts.ts](toasts.ts): distinguishes a session hook's scoped toast from the unscoped
   toast emitted by work that runs after the hook settles.
 

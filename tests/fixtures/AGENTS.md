@@ -56,6 +56,11 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
 1. Call [runScenario](run-scenario.ts) with a fixture-relative script path. It runs a Bun child
    from the repo root, passes the temp workspace as `process.argv[2]`, and gives the child its own
    home (`HOME` and `OPENCODE_TEST_HOME`), XDG config/cache/data/state, temp and runtime caches.
+   The tree sits under the real path of the system temp directory. The host names its default
+   location by its working directory's real path and treats another spelling of that directory as a
+   second location, so a workspace named through a symlinked `TMPDIR` (macOS `/var`) would load
+   every plugin again, and OmO's single process-wide session client could list the other
+   location's sessions.
 2. Validate the workspace argument and write any scenario config under the supplied temp paths.
    Start [cliHost](cli-host.ts) with `await using`; pass the fixture plugin paths and settings
    the scenario needs. Use [scripted-provider.ts](scripted-provider.ts) for local
