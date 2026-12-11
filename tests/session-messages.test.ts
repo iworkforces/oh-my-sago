@@ -1389,8 +1389,204 @@ test("a message of an unknown role takes no part in the tool pairing around it",
     });
   });
   expect(event.messages[1]).toBe(assistant);
-  expect(event.messages[2]?.content[0]).toBe(result);
-  expect(event.messages).toContain(note);
+  expect(event.messages[2]).toBe(note);
+  expect(event.messages[3]?.content[0]).toBe(result);
+});
+
+/** The request holds exactly these message objects, in this order. */
+function expectOrder(
+  actual: SessionRequest["messages"],
+  expected: SessionRequest["messages"],
+): void {
+  expect(actual).toHaveLength(expected.length);
+  expected.forEach((message, index) => {
+    expect(actual[index]).toBe(message);
+  });
+}
+
+const keepAsSent: NonNullable<Hooks["experimental.chat.messages.transform"]> = async () => {};
+const dropTool: NonNullable<Hooks["experimental.chat.messages.transform"]> = async (
+  _input,
+  output,
+) => {
+  output.messages = output.messages.filter((record) => record.info.id !== "tool");
+};
+const unknownNote = (id: string) =>
+  unknownRoleMessage({ id, content: [textPart("private words")] });
+
+test("a message of an unknown role between an assistant and its tool message keeps that position", async () => {
+  const user = userMessage({ id: "user", content: [textPart("read")] });
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [readCall("call-1", "/fixture")],
+  });
+  const note = unknownRoleMessage({
+    id: "note",
+    metadata: { owner: "host" },
+    content: [textPart("private words")],
+  });
+  const tool = toolMessage({ id: "tool", content: [readResult("call-1", "output")] });
+  const event = request([user, assistant, note, tool]);
+  await warnedDetails(async () => {
+    await transformMessages(event, { "experimental.chat.messages.transform": keepAsSent });
+  });
+  expectOrder(event.messages, [user, assistant, note, tool]);
+  expect(event.messages[2]?.metadata).toEqual({ owner: "host" });
+  expectPaired(event.messages);
+});
+
+test("a message of an unknown role still follows its assistant when a hook drops the tool message", async () => {
+  const result = readResult("call-1", "output");
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [readCall("call-1", "/fixture")],
+  });
+  const note = unknownNote("note");
+  const event = request([
+    userMessage({ id: "user", content: [textPart("read")] }),
+    assistant,
+    note,
+    toolMessage({ id: "tool", content: [result] }),
+  ]);
+  await warnedDetails(async () => {
+    await transformMessages(event, { "experimental.chat.messages.transform": dropTool });
+  });
+  expect(event.messages).toHaveLength(4);
+  expect(event.messages[1]).toBe(assistant);
+  expect(event.messages[2]).toBe(note);
+  expect(event.messages[3]?.role).toBe(MessageRole.Tool);
+  expect(event.messages[3]?.content[0]).toBe(result);
+  expectPaired(event.messages);
+});
+
+test("a message of an unknown role first in the request stays first", async () => {
+  const note = unknownNote("note");
+  const user = userMessage({ id: "user", content: [textPart("read")] });
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [readCall("call-1", "/fixture")],
+  });
+  const tool = toolMessage({ id: "tool", content: [readResult("call-1", "output")] });
+  const event = request([note, user, assistant, tool]);
+  await warnedDetails(async () => {
+    await transformMessages(event, { "experimental.chat.messages.transform": keepAsSent });
+  });
+  expectOrder(event.messages, [note, user, assistant, tool]);
+});
+
+test("a message of an unknown role last in the request stays after the tool message", async () => {
+  const user = userMessage({ id: "user", content: [textPart("read")] });
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [readCall("call-1", "/fixture")],
+  });
+  const tool = toolMessage({ id: "tool", content: [readResult("call-1", "output")] });
+  const note = unknownNote("note");
+  const event = request([user, assistant, tool, note]);
+  await warnedDetails(async () => {
+    await transformMessages(event, { "experimental.chat.messages.transform": keepAsSent });
+  });
+  expectOrder(event.messages, [user, assistant, tool, note]);
+});
+
+test("consecutive messages of an unknown role keep their order between an assistant and its tool message", async () => {
+  const user = userMessage({ id: "user", content: [textPart("read")] });
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [readCall("call-1", "/fixture")],
+  });
+  const first = unknownNote("first");
+  const second = unknownNote("second");
+  const tool = toolMessage({ id: "tool", content: [readResult("call-1", "output")] });
+  const event = request([user, assistant, first, second, tool]);
+  await warnedDetails(async () => {
+    await transformMessages(event, { "experimental.chat.messages.transform": keepAsSent });
+  });
+  expectOrder(event.messages, [user, assistant, first, second, tool]);
+});
+
+test("a message of an unknown role between two user messages stays between them, after the tool results", async () => {
+  const user = userMessage({ id: "user", content: [textPart("read")] });
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [readCall("call-1", "/fixture")],
+  });
+  const before = userMessage({ id: "before", content: [textPart("one")] });
+  const note = unknownNote("note");
+  const after = userMessage({ id: "after", content: [textPart("two")] });
+  const tool = toolMessage({ id: "tool", content: [readResult("call-1", "output")] });
+  const event = request([user, assistant, before, note, after, tool]);
+  await warnedDetails(async () => {
+    await transformMessages(event, { "experimental.chat.messages.transform": keepAsSent });
+  });
+  expectOrder(event.messages, [user, assistant, tool, before, note, after]);
+});
+
+test("a user message between an assistant and its tool message still follows the tool message", async () => {
+  const user = userMessage({ id: "user", content: [textPart("read")] });
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [readCall("call-1", "/fixture")],
+  });
+  const between = userMessage({ id: "between", content: [textPart("meanwhile")] });
+  const tool = toolMessage({ id: "tool", content: [readResult("call-1", "output")] });
+  const event = request([user, assistant, between, tool]);
+  await transformMessages(event, { "experimental.chat.messages.transform": keepAsSent });
+  expectOrder(event.messages, [user, assistant, tool, between]);
+});
+
+test("a message of an unknown role after a tool message that keeps nothing follows the last repaired message", async () => {
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [readCall("call-1", "/fixture")],
+  });
+  const first = unknownNote("first");
+  const stray = toolMessage({ id: "tool", content: [readResult("other", "stray")] });
+  const last = unknownNote("last");
+  const event = request([
+    userMessage({ id: "user", content: [textPart("read")] }),
+    assistant,
+    first,
+    stray,
+    last,
+  ]);
+  await warnedDetails(async () => {
+    await transformMessages(event, { "experimental.chat.messages.transform": keepAsSent });
+  });
+  expect(event.messages).toHaveLength(5);
+  expect(event.messages[1]).toBe(assistant);
+  expect(event.messages[2]).toBe(first);
+  expect(event.messages[3]?.role).toBe(MessageRole.Tool);
+  expect(event.messages[3]?.content).toEqual([
+    {
+      type: ContentKind.ToolResult,
+      id: "call-1",
+      name: NativeTool.Read,
+      result: { type: ToolResultKind.Error, value: "Tool result missing" },
+    },
+  ]);
+  expect(event.messages[4]).toBe(last);
+});
+
+test("the tool pairing around a message of an unknown role is the one of the request without it", async () => {
+  const user = userMessage({ id: "user", content: [textPart("read")] });
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [readCall("call-1", "/a"), readCall("call-2", "/b")],
+  });
+  const tool = toolMessage({ id: "tool", content: [readResult("call-1", "output")] });
+  const note = unknownNote("note");
+  for (const hook of [keepAsSent, dropTool]) {
+    const without = request([user, assistant, tool]);
+    const noted = request([user, assistant, note, tool]);
+    await warnedDetails(async () => {
+      await transformMessages(without, { "experimental.chat.messages.transform": hook });
+      await transformMessages(noted, { "experimental.chat.messages.transform": hook });
+    });
+    expect(noted.messages).toContain(note);
+    expect(noted.messages.filter((message) => message !== note)).toEqual(without.messages);
+    expectPaired(noted.messages);
+  }
 });
 
 test("an edit to a message of an unknown role is rejected", async () => {

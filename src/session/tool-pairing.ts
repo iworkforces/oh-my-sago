@@ -138,10 +138,16 @@ type AssistantBatch = {
   readonly native: AssistantMessage;
   readonly content: AssistantMessage["content"];
 };
+/** A message of an unknown role, with the message that came right before it in its turn. */
+export type KeptMessage = {
+  readonly native: RequestMessage;
+  readonly after: RequestMessage | undefined;
+};
 type AnsweredTurn = {
   readonly assistant: AssistantBatch | undefined;
   readonly batches: readonly ResultBatch[];
   readonly rest: readonly RequestMessage[];
+  readonly kept: readonly KeptMessage[];
 };
 type Pending = {
   readonly call: ToolCallPart;
@@ -164,7 +170,9 @@ export function answerTurn(
   const unknown: { readonly native: ToolMessage; readonly part: ToolMessage["content"][number] }[] =
     [];
   const rest: RequestMessage[] = [];
+  const kept: KeptMessage[] = [];
   let assistant: AssistantBatch | undefined;
+  let previous: RequestMessage | undefined;
 
   const match = (result: ToolResultPart, injected: ByCallID<Pending>): Pending | undefined => {
     const origin = origins.get(result);
@@ -223,10 +231,12 @@ export function answerTurn(
         rest.push(native);
         break;
       default:
-        // Kept in order beside the user and system messages, outside the pairing.
+        // Outside the pairing, and not moved with the user and system messages: the caller puts it
+        // back after the message it followed.
         keptVariant("message role", native);
-        rest.push(native);
+        kept.push({ native, after: previous });
     }
+    previous = native;
   }
 
   // Keep the existing placements for independent IDs. Within each ID, a recovered result must
@@ -263,5 +273,5 @@ export function answerTurn(
     if (batch === undefined) batches.push({ native, content: [part] });
     else batch.content.push(part);
   }
-  return { assistant, batches, rest };
+  return { assistant, batches, rest, kept };
 }
