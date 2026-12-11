@@ -255,6 +255,9 @@ once with exit status 3, a package missing from the registry with 2, and a regis
 fails after three attempts with 4. CI also runs the matching check for each version a change
 adds to the `qualified` list: the host check for an added CLI, the OmO check for an added OmO, and
 the joint check for each pair an addition creates. A change that adds nothing runs none of them.
+A change is compared with its pull request's base, a push's previous tip or the merge base with
+the default branch; without any of them, such as the first push to the default branch, every listed
+version counts as added.
 Each new release runs promoted: the run lists it in the `qualified` field of a scratch copy of
 the checkout, as it will be once promoted, and never changes the real manifest or lockfile. A
 new OpenCode CLI also keeps an unlisted run from the workspace checkout, which covers the
@@ -264,8 +267,9 @@ runs a host check locally; use `unlisted` and `promoted` for a release the list 
 Each run ends with one JSON verdict naming the versions, whether they ran as qualified, the
 failing stage (`install`, `identity`, `types`, `scenario` or `notices`), its cause and the result.
 The cause is `infrastructure` when an install still failed on a network or registry error after
-three attempts within five minutes, and `candidate` for any other failure: an unmet peer, a version
-the registry cannot resolve or a lockfile mismatch is never retried. The workflows add it to the
+up to three attempts, with one five-minute retry budget shared by every install of the run, and
+`candidate` for any other failure: an unmet peer, a version the registry cannot resolve or a
+lockfile mismatch is never retried. The workflows add it to the
 job summary and upload it as an artifact; locally it is the last line on stdout, and
 `OMSAGO_COMPAT_VERDICT=/absolute/path.json` also writes it to that file.
 
