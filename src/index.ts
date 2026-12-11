@@ -6,7 +6,7 @@ import { readOmoConfig } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
 import { forgetWarning, warnOnce } from "./drift.js";
 import { LegacyTool, ToastVariant } from "./enums.js";
-import { routedLegacyHooks, unsupportedLegacyHooks } from "./hooks.js";
+import { driftedHookSet, routedLegacyHooks, unsupportedLegacyHooks } from "./hooks.js";
 import { pluginID } from "./plugin-id.js";
 import { qualification, warnUnqualified } from "./qualification.js";
 import { registerSessions } from "./session/index.js";
@@ -95,6 +95,7 @@ const plugin: Plugin.Plugin = Plugin.define({
       );
       met.add(noticeID);
     }
+    driftedHookSet(hookKeys);
     // OmO aborts its child sessions through the legacy client while it shuts down, so events stop
     // before its dispose and the transport closes only after it.
     stack.defer(bridge.stop);

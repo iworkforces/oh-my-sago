@@ -337,6 +337,41 @@ test("an inventory OmO lists in a form this build doesn't read reports drift onc
   expect(notices.filter(({ noticeID }) => noticeID === "contract\ntool inventory")).toHaveLength(1);
 }, 60_000);
 
+test("a tool group OmO adds after the known ones reports drift once and stays as is", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-tools-group-"));
+  const { toolPrompt } = await readWithOmo(realpathSync(fixture.path), []);
+  const heading = "## Available Tools";
+  const start = toolPrompt.indexOf(heading);
+  const inventory = toolPrompt.slice(start, toolPrompt.indexOf("\n## ", start) + 1);
+  const offered = new Set(["patch"]);
+  const filtered = restrictOmoToolPrompt(toolPrompt, offered);
+  // A heading in another section of OmO's frame is not a tool group, whatever follows the inventory.
+  const elsewhere = toolPrompt.replace(
+    inventory,
+    `${inventory}## Fixture Rules\n\n### Fixture Rule\n- Keep.\n\n`,
+  );
+  expect(elsewhere).not.toBe(toolPrompt);
+  const quiet = warningsDuring(() => {
+    expect(restrictOmoToolPrompt(elsewhere, offered)).toContain("### Fixture Rule\n- Keep.\n");
+  });
+  expect(quiet).toEqual([]);
+
+  const group = "### Fixture Group\n- fixture: A tool in a group this build does not know.\n\n";
+  const drifted = toolPrompt.replace(inventory, `${inventory}${group}`);
+  expect(drifted).not.toBe(toolPrompt);
+  const reported = warningsDuring(() => {
+    // The known groups are filtered as before, and the unknown one stays as OmO wrote it.
+    for (let repeat = 0; repeat < 2; repeat++)
+      expect(restrictOmoToolPrompt(drifted, offered).replace(group, "")).toBe(filtered);
+    expect(restrictOmoToolPrompt(drifted, offered)).toContain(group);
+  });
+  expect(reported).toEqual([{ contract: "tool inventory group", anchor: heading }]);
+  const { notices } = await retainedNotices();
+  expect(
+    notices.filter(({ noticeID }) => noticeID === "contract\ntool inventory group"),
+  ).toHaveLength(1);
+}, 60_000);
+
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {
   using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-marker-"));
   const directory = realpathSync(fixture.path);

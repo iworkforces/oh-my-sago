@@ -12,14 +12,19 @@ const OmoTaskRegistryKey = {
   ActiveTasks: "activeTasks",
 } as const;
 
+function taskRegistry(): object | undefined {
+  const registry: unknown = Reflect.get(globalThis, OmoTaskRegistryKey.Global);
+  return typeof registry === "object" && registry !== null ? registry : undefined;
+}
+
 /**
  * OmO 5.1.81 registers a live snapshot reader for each task. bindAttemptSession projects the
  * current attempt onto that snapshot before prompting the child. Retries append another attempt
  * and have their own parent notice. Read only: never create or modify OmO's cross-runtime registry.
  */
 function activeTasks(): ReadonlyMap<unknown, unknown> | undefined {
-  const registry: unknown = Reflect.get(globalThis, OmoTaskRegistryKey.Global);
-  if (typeof registry !== "object" || registry === null) return undefined;
+  const registry = taskRegistry();
+  if (registry === undefined) return undefined;
   const tasks: unknown = Reflect.get(registry, OmoTaskRegistryKey.ActiveTasks);
   return tasks instanceof Map ? tasks : undefined;
 }
@@ -94,8 +99,23 @@ export class QueuedStarts {
   }
 
   queued(parentID: string, taskID: string): void {
-    const read = activeTasks()?.get(taskID);
-    if (this.#signal.aborted || !isReader(read) || this.#launches.has(read)) return;
+    if (this.#signal.aborted) return;
+    const tasks = activeTasks();
+    const read = tasks?.get(taskID);
+    // OmO archives a fast task, so an ID its registry lacks is normal. A registry laid out
+    // otherwise, or a reader that is not a function, is drift, and the launch goes unbound.
+    if (tasks === undefined || (read !== undefined && !isReader(read))) {
+      driftedContract("background task registry layout", {
+        anchor:
+          taskRegistry() === undefined
+            ? OmoTaskRegistryKey.Global
+            : tasks === undefined
+              ? OmoTaskRegistryKey.ActiveTasks
+              : "reader",
+      });
+      return;
+    }
+    if (!isReader(read) || this.#launches.has(read)) return;
     const task = binding(read, taskID, parentID);
     if (task === undefined) return;
     const launch: Launch = {

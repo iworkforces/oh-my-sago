@@ -10,6 +10,9 @@ const availableTools =
 // so testing a frame keeps no state between frames.
 const listedInventory = /^## Available Tools\n+### /m;
 const toolGroup = /^### (?:Search|Core Tools|Session|Commands)\n(?:^- [^\n]+\n?)+/gm;
+// What follows the groups the section pattern consumed, up to the next section or the frame's end:
+// a group heading there is one this build doesn't know. Headings in other sections never count.
+const unreadGroup = /^(?:(?!## |<\/omo-model-core>)[^\n]*\n)*?### /;
 const toolLine = /^- ([^:\n]+): .+\n?/gm;
 const fileEdits =
   /^Use ((?:`(?:apply_patch|patch|edit|write)`(?:, | and )?)+) for ALL file edits and creations\.[^\n]*\n+/gm;
@@ -25,9 +28,11 @@ export function restrictOmoToolPrompt(text: string, offered: ReadonlySet<string>
   const quoted = (name: string): string => `\`${name}\``;
   return text.replace(modelCore, (frame) => {
     let consumed = false;
+    let unread = false;
     const restricted = frame
-      .replace(availableTools, (section) => {
+      .replace(availableTools, (section, offset: number) => {
         consumed = true;
+        unread = unreadGroup.test(frame.slice(offset + section.length));
         const filtered = section.replace(toolGroup, (group) => {
           const kept = group.replace(toolLine, (line, name: string) => (has(name) ? line : ""));
           return kept.includes("\n- ") ? kept : "";
@@ -66,7 +71,8 @@ export function restrictOmoToolPrompt(text: string, offered: ReadonlySet<string>
               : "",
       )
       .replace(/^## File operations\n+(?=## |<\/omo-model-core>)/gm, "");
-    if (!consumed && listedInventory.test(frame))
+    if (unread) driftedContract("tool inventory group", { anchor: inventoryHeading });
+    else if (!consumed && listedInventory.test(frame))
       driftedContract("tool inventory", { anchor: inventoryHeading });
     return restricted;
   });

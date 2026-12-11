@@ -57,12 +57,15 @@ export function ignoredMetadata(sessionID: string, key: string): void {
 type OmoContract =
   | "background task notice header"
   | "background task registry"
+  | "background task registry layout"
   | "continuation marker"
   | "todowrite description"
   | "tool inventory"
+  | "tool inventory group"
   | "skill header"
   | "task metadata"
   | "call_omo_agent result"
+  | "hook set"
   | "legacy request";
 
 /**
@@ -82,26 +85,48 @@ export function driftedContract(
 }
 
 type NativeVariant = "record type" | "assistant content" | "tool status";
+type KeptVariant = "message role" | "content kind" | "tool result kind" | "media source";
+
+/** The string a value outside the pinned types carries in `field`, or the type of what it carries. */
+function unknownName(value: unknown, field: string): string {
+  let name: unknown;
+  try {
+    name = typeof value === "object" && value !== null ? Reflect.get(value, field) : undefined;
+  } catch {
+    name = undefined;
+  }
+  return typeof name === "string" ? name : typeof name;
+}
 
 /**
  * Says once per session and variant that a native record, content or tool state this build does not
  * know is left out. Taking `never` keeps each caller's switch exhaustive over the pinned union.
  */
 export function skippedVariant(sessionID: string, variant: NativeVariant, value: never): void {
-  const found: unknown = value;
   const field = variant === "tool status" ? "status" : "type";
-  let name: unknown;
-  try {
-    name = typeof found === "object" && found !== null ? Reflect.get(found, field) : undefined;
-  } catch {
-    name = undefined;
-  }
-  const type = typeof name === "string" ? name : typeof name;
+  const type = unknownName(value, field);
   warnOnce(
     "variant",
     `variant\n${sessionID}\n${variant}\n${type}`,
     `omsago: Skipping a native ${variant} this build does not know`,
     { sessionID, [field]: type },
     { noticeID: `variant\n${variant}\n${type}` },
+  );
+}
+
+/**
+ * Says once per variant and type that a native request message, part, tool result or media source
+ * this build does not know is kept as the host sent it, outside what OmO's hooks can edit. The
+ * report names the type string and nothing of the request. Taking `never` keeps each caller's
+ * switch exhaustive over the pinned union.
+ */
+export function keptVariant(variant: KeptVariant, value: never): void {
+  const field = variant === "message role" ? "role" : "type";
+  const type = unknownName(value, field);
+  warnOnce(
+    "variant",
+    `kept\n${variant}\n${type}`,
+    `omsago: Keeping a native request ${variant} this build does not know (${type})`,
+    { [field]: type },
   );
 }

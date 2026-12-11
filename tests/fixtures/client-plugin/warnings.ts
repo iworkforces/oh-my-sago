@@ -5,6 +5,12 @@ import type { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 import { ignoredMetadata } from "../../../src/drift.js";
 import { ToastVariant } from "../../../src/enums.js";
+import {
+  LegacyHook,
+  driftedHookSet,
+  omoReturnedHooks,
+  routedLegacyHooks,
+} from "../../../src/hooks.js";
 import { qualification } from "../../../src/qualification.js";
 import {
   type CompatibilityNotice,
@@ -311,4 +317,37 @@ export async function verifyNoticeStore(context: Plugin.Context): Promise<{
   } as const;
   assert.deepEqual((await context.rpc(toastRpc).notices({})).notices, before);
   return result;
+}
+
+/**
+ * An OmO that stops returning a hook OmO 5.1.106 returns reports drift once. One that returns all
+ * of them, as 5.1.106 does without `shell.env` or `permission.ask`, or none at all, reports
+ * nothing here. Run it early, as the host loads this plugin a second time later in the scenario and
+ * that copy's recorder takes the warnings; the notice it leaves is one the retained check expects.
+ */
+export async function verifyHookSet(context: Plugin.Context): Promise<void> {
+  const noticeID = "contract\nhook set";
+  const returned = [...omoReturnedHooks];
+  assert.ok(returned.every((hook) => routedLegacyHooks.has(hook)));
+  assert.ok(
+    !omoReturnedHooks.has(LegacyHook.ShellEnv) && !omoReturnedHooks.has(LegacyHook.PermissionAsk),
+  );
+  const known = contractWarnings.length;
+  driftedHookSet(returned);
+  driftedHookSet([...returned, LegacyHook.ShellEnv, "experimental.compaction.autocontinue"]);
+  driftedHookSet([]);
+  assert.equal(contractWarnings.length, known, "an optional hook, or none at all, is not drift");
+  assert.deepEqual(await listed(context, noticeID), []);
+
+  const dropped = returned.filter((hook) => hook !== LegacyHook.ChatHeaders);
+  driftedHookSet(dropped);
+  driftedHookSet(dropped);
+  driftedHookSet(returned.filter((hook) => hook !== "event"));
+  assert.deepEqual(contractWarnings.slice(known), [
+    [
+      "omsago: OmO's hook set does not match what this build expects",
+      { contract: "hook set", hooks: [LegacyHook.ChatHeaders] },
+    ],
+  ]);
+  assert.equal((await listed(context, noticeID)).length, 1);
 }
