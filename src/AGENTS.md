@@ -17,7 +17,9 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   already lists as not claimed compatible. Next to that list, `driftedHookSet` reports drift once
   when OmO stops returning a hook that `omoReturnedHooks` holds: the routed hooks OmO 5.1.106's own
   setup returns, so routed hooks it never returned, such as `shell.env` and `permission.ask`, never
-  count. An empty hook set keeps only the no-hooks error, and the drift notice has no claim. Keep
+  count. A test in [omo-files.test.ts](../tests/omo-files.test.ts) pins that list to the installed
+  OmO in both directions, so qualifying an OmO whose routed hooks differ means editing it with the
+  version. An empty hook set keeps only the no-hooks error, and the drift notice has no claim. Keep
   startup warnings and drift in the shared notice store as well as on stderr.
 - Claim the `omo.no-hooks` and unrouted-hook notices for the location whenever setup meets their
   cause, also when the repeated warning doesn't log. The claim key is the location's directory and

@@ -103,8 +103,10 @@ export const routedLegacyHooks: ReadonlySet<string> = new Set([
 
 /**
  * The routed hooks OmO 5.1.106 returns, as its own setup shows. Routed hooks it never returned,
- * such as `shell.env` and `permission.ask`, are not here, so their absence is no drift. Qualifying
- * an OmO that stops returning one of these means editing this list.
+ * such as `shell.env` and `permission.ask`, are not here, so their absence is no drift. A test in
+ * `tests/omo-files.test.ts` pins this list to the installed OmO in both directions: an OmO that
+ * stops returning one of these, or returns another routed hook, fails it until this list and the
+ * version above are updated together with the qualified OmO version.
  */
 export const omoReturnedHooks: ReadonlySet<string> = new Set([
   LegacyHook.ChatParams,

@@ -1,4 +1,7 @@
 import { plugin } from "bun";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { omoRuntime } from "./omo-install.js";
@@ -33,6 +36,8 @@ if (typeof minIdleMs !== "number") throw new Error("OmO's bundle has no MIN_IDLE
 const nativePrompt: unknown = Reflect.get(Object(omo), "omsagoNativePrompt");
 if (typeof nativePrompt !== "function")
   throw new Error("OmO's bundle has no buildNativeAgentPrompt");
+const omoPlugin: unknown = Reflect.get(Object(omo), "omoPlugin");
+if (typeof omoPlugin !== "function") throw new Error("OmO's bundle has no omoPlugin");
 const toolSnippets = {
   patch: "Apply a patch.",
   edit: "Edit a file.",
@@ -97,4 +102,30 @@ const notices = statuses.flatMap((status) => {
     );
   return [build(false, []), build(true, [ended]), build(true, [task("completed"), ended])];
 });
-console.log(JSON.stringify({ taskTtlMs, reads, notices, minIdleMs, toolPrompt }));
+// The hooks OmO's factory returns for its default config. A client that answers nothing is enough:
+// setup shows one toast and reads no more of the host.
+const silent = (): object =>
+  new Proxy(() => undefined, {
+    get: (_target, key) => (key === "then" ? undefined : silent()),
+    apply: async () => ({ data: undefined }),
+  });
+const directory = mkdtempSync(join(tmpdir(), "omo-hooks-"));
+const hooks = z.record(z.string(), z.unknown()).parse(
+  await Reflect.apply(omoPlugin, undefined, [
+    {
+      client: silent(),
+      project: {},
+      directory,
+      worktree: directory,
+      serverUrl: new URL("http://127.0.0.1:1"),
+      $: silent(),
+      skills: { all: () => [], get: async () => undefined, dirs: () => [] },
+    },
+    {},
+  ]),
+);
+const dispose = hooks["dispose"];
+if (typeof dispose === "function") await Reflect.apply(dispose, undefined, []);
+console.log(
+  JSON.stringify({ taskTtlMs, reads, notices, minIdleMs, toolPrompt, hooks: Object.keys(hooks) }),
+);
