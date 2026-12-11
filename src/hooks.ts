@@ -4,6 +4,7 @@ import type { AISDKHooks } from "@opencode/plugin/promise/aisdk";
 import type { PermissionHooks } from "@opencode/plugin/promise/permission";
 import type { SessionHooks } from "@opencode/plugin/promise/session";
 import type { ShellHooks } from "@opencode/plugin/promise/shell";
+import { driftedContract } from "./drift.js";
 
 export const NativeSessionHook: {
   readonly Prompt: "prompt";
@@ -99,3 +100,35 @@ export const routedLegacyHooks: ReadonlySet<string> = new Set([
   "event",
   "dispose",
 ] satisfies (keyof Hooks | "dispose")[]);
+
+/**
+ * The routed hooks OmO 5.1.106 returns, as its own setup shows. Routed hooks it never returned,
+ * such as `shell.env` and `permission.ask`, are not here, so their absence is no drift. Qualifying
+ * an OmO that stops returning one of these means editing this list.
+ */
+export const omoReturnedHooks: ReadonlySet<string> = new Set([
+  LegacyHook.ChatParams,
+  LegacyHook.ChatHeaders,
+  LegacyHook.CommandExecuteBefore,
+  LegacyHook.ChatMessage,
+  LegacyHook.MessagesTransform,
+  LegacyHook.SystemTransform,
+  LegacyHook.ToolDefinition,
+  LegacyHook.ToolExecuteBefore,
+  LegacyHook.ToolExecuteAfter,
+  LegacyHook.SessionCompacting,
+  "tool",
+  "config",
+  "event",
+  "dispose",
+] satisfies (keyof Hooks | "dispose")[]);
+
+/**
+ * Says once that OmO stopped returning a hook it returned in 5.1.106, which the adapters then skip.
+ * An OmO that returns no hooks at all is the no-hooks notice's cause, not this one's.
+ */
+export function driftedHookSet(returned: readonly string[]): void {
+  if (returned.length === 0) return;
+  const dropped = [...omoReturnedHooks].filter((hook) => !returned.includes(hook)).sort();
+  if (dropped.length > 0) driftedContract("hook set", { hooks: dropped });
+}

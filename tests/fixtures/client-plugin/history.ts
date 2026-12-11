@@ -7,7 +7,7 @@ import { Provider } from "@opencode/schema/provider";
 import { Session } from "@opencode/schema/session";
 import { createClientBridge } from "../../../src/client/index.js";
 import { PartKind, SessionOutcome } from "../../../src/enums.js";
-import { requestContext } from "../../../src/session/model.js";
+import { requestContext, resolveSwitch } from "../../../src/session/model.js";
 import { testModel } from "../scripted-provider.js";
 import { historyRecords } from "./history-records.js";
 
@@ -243,6 +243,42 @@ export async function verifySelectiveHistory(
     time: { created: session.time.created },
     ...requested,
   });
+
+  // A model the enabled list omits, as a model-resolve hook can redirect a turn to one, runs on the
+  // names and variant the request carries. An unlisted provider and an explicit switch stay unknown.
+  const redirected = {
+    ...request,
+    model: {
+      ...request.model,
+      id: Model.ID.make("missing"),
+      variant: Model.VariantID.make("high"),
+    },
+  };
+  const unlisted = await requestContext(context, redirected);
+  assert.deepEqual(
+    [unlisted.model.providerID, unlisted.model.id, unlisted.provider.info.id],
+    [testModel.providerID, "missing", testModel.providerID],
+  );
+  assert.deepEqual(unlisted.message.model, {
+    providerID: testModel.providerID,
+    modelID: "missing",
+  });
+  assert.equal(Reflect.get(unlisted.message, "variant"), "high");
+  assert.equal(unlisted.model.capabilities.reasoning, true);
+  await assert.rejects(
+    requestContext(context, {
+      ...redirected,
+      model: { ...redirected.model, providerID: Provider.ID.make("not-a-provider") },
+    }),
+    { status: 404, message: "Unknown model not-a-provider/missing" },
+  );
+  await assert.rejects(
+    resolveSwitch(context, sessionID, {
+      model: { providerID: testModel.providerID, id: "missing" },
+    }),
+    { status: 404, message: `Unknown model ${testModel.providerID}/missing` },
+  );
+  assertReads("request context for an unlisted model", []);
 
   // The newly admitted user and its replies are visible only after the native wait.
   visible = earlier;

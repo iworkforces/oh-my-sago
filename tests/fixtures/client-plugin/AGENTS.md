@@ -8,12 +8,14 @@ covers shared CLI startup and cleanup.
 - [contracts.ts](contracts.ts): legacy discovery and session response contracts, including
   permission reads/events and prompt tool toggles, missing-session errors, pagination, cursor
   cycles, and invalid release dates.
-- [history.ts](history.ts): selective history reads, request context, and synchronous reply
-  conversion. Getters record which payloads the bridge reads.
+- [history.ts](history.ts): selective history reads, request context (including a model the
+  enabled list omits), and synchronous reply conversion. Getters record which payloads the bridge
+  reads.
 - [turns.ts](turns.ts): turn results and errors, cancellation and prompt abort, compaction,
   live retry events, legacy prompt variants and model overrides, background notices, and idle holds.
   Also `call_omo_agent` results, twin children, links, background waits and notice admissions
-  handed on at reload, retrying notices, OmO contract drift warnings, and malformed metadata.
+  handed on at reload, retrying notices, OmO contract drift warnings, which include a registry the tracker can't read
+  (a task ID an empty registry lacks is quiet), and malformed metadata.
 - [stability.ts](stability.ts): event stream failure and recovery, location isolation,
   stop behavior and mixed-version handoffs, session deletion and lifecycle, and the todo failure path.
 - [retry-recovery.ts](retry-recovery.ts): retry state on startup and after event stream gaps,
@@ -49,7 +51,11 @@ covers shared CLI startup and cleanup.
   raised again after it, `status` against `notices` with the strict schema and no workspace or
   home path, and `inspect` against `status`: the same body, phase `started` and no workspace or
   home path. It watches the `toast` and `withdrawn` events through an emitter it publishes, runs
-  before the retained warnings check and leaves the store as it found it. The packed plugin's
+  before the retained warnings check and leaves the store as it found it. `verifyHookSet` checks
+  the hook baseline: a set without `chat.headers` reports drift once, and the whole baseline, with
+  or without `shell.env`, or no hooks at all, reports none. It runs right after the turns probe,
+  because the host loads this plugin a second time later and that copy's recorder takes the
+  warnings. The packed plugin's
   `status` and `inspect` are read in the [packaged scenario](../packaged-plugin-scenario.ts), the
   latter as started before and after the reload.
 - [toasts.ts](toasts.ts): distinguishes a session hook's scoped toast from the unscoped

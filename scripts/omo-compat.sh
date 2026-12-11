@@ -61,7 +61,7 @@ for version in $versions; do
   verdict_plan "$host" "$version"
 done
 cp -R "$repo/src" "$repo/tests" "$repo/bun.lock" .
-bun install --frozen-lockfile --ignore-scripts
+retry_transient bun install --frozen-lockfile --ignore-scripts
 # The leg runs promoted: the copied manifest lists each candidate, as it will once promoted.
 for version in $versions; do
   promote_qualified package.json oh-my-opencode "$version"
@@ -80,8 +80,8 @@ check() {
   printf 'Checking oh-my-opencode@%s\n' "$version"
   verdict_stage=install
   mkdir -p "$prefix" || return 1
-  npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
-    --no-save --package-lock=false "oh-my-opencode@$version" || return 1
+  retry_transient npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
+    --no-save --package-lock=false "oh-my-opencode@$version" || return
   test -f "$candidate/package.json" || return 1
   ln -sfn "$candidate" node_modules/oh-my-opencode || return 1
   verdict_stage=scenario
@@ -98,7 +98,8 @@ for version in $versions; do
   if check "$version"; then
     verdict_record "$host" "$version"
   else
-    verdict_record "$host" "$version" "$verdict_stage"
+    # `$?` is the status check ended with, which names the cause of its failure.
+    verdict_record "$host" "$version" "$verdict_stage" "$?"
     failed="$failed $version"
   fi
 done

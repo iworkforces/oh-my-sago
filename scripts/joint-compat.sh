@@ -87,7 +87,7 @@ for host in $hosts; do
   done
 done
 cp -R "$repo/src" "$repo/tests" .
-bun install --frozen-lockfile --ignore-scripts
+retry_transient bun install --frozen-lockfile --ignore-scripts
 # The leg runs promoted: the copied manifest lists each candidate, as it will once promoted.
 for host in $hosts; do
   promote_qualified package.json @opencode/cli "$host"
@@ -108,12 +108,12 @@ check() {
   printf 'Checking @opencode/cli@%s and oh-my-opencode@%s\n' "$host" "$omo"
   verdict_stage=install
   mkdir -p "$prefix" || return 1
-  npm install --prefix "$prefix" --ignore-scripts --strict-peer-deps --no-audit --no-fund \
-    --no-save --package-lock=false "@opencode/cli@$host" "oh-my-opencode@$omo" || return 1
+  retry_transient npm install --prefix "$prefix" --ignore-scripts --strict-peer-deps --no-audit \
+    --no-fund --no-save --package-lock=false "@opencode/cli@$host" "oh-my-opencode@$omo" || return
   ln -sfn "$prefix/node_modules/oh-my-opencode" node_modules/oh-my-opencode || return 1
   if ! is_member "$listed_hosts" "$host"; then
     verdict_stage=types
-    check_host_types "$repo" "$host" "$scratch/types/$host" || return 1
+    check_host_types "$repo" "$host" "$scratch/types/$host" || return
   fi
   verdict_stage=scenario
   OMSAGO_HOST_PREFIX="$prefix" bun run tests/fixtures/joint-compat.ts "$host" "$omo" || status=$?
@@ -129,7 +129,8 @@ for host in $hosts; do
     if check "$host" "$omo"; then
       verdict_record "$host" "$omo"
     else
-      verdict_record "$host" "$omo" "$verdict_stage"
+      # `$?` is the status check ended with, which names the cause of its failure.
+      verdict_record "$host" "$omo" "$verdict_stage" "$?"
       failed="$failed $host+$omo"
     fi
   done

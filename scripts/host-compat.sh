@@ -71,12 +71,12 @@ if [[ "$mode" == promoted ]]; then
 fi
 cd -- "$checkout"
 # A workspace leg only refreshes node_modules; the frozen install leaves the manifest unchanged.
-bun install --frozen-lockfile --ignore-scripts
+retry_transient bun install --frozen-lockfile --ignore-scripts
 if [[ "$mode" == promoted ]]; then
   promote_qualified package.json @opencode/cli "$version"
   jq -r '"Qualified in the scratch checkout: \(.qualified | tojson)"' package.json
 fi
-npm install --prefix "$scratch/host" --ignore-scripts --no-audit --no-fund \
+retry_transient npm install --prefix "$scratch/host" --ignore-scripts --no-audit --no-fund \
   --no-save --package-lock=false "@opencode/cli@$version"
 if [[ "$mode" == promoted ]]; then
   verdict_stage=types

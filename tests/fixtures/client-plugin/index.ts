@@ -30,7 +30,12 @@ import { verifySubagents } from "./subagents.js";
 import { systemPrefix, systemProbe } from "./system.js";
 import { toastProbe, toastPrompt } from "./toasts.js";
 import { verifyRestoredTodos, verifyTodos } from "./todos.js";
-import { recordContractWarnings, verifyNoticeStore, verifyRetainedWarnings } from "./warnings.js";
+import {
+  recordContractWarnings,
+  verifyHookSet,
+  verifyNoticeStore,
+  verifyRetainedWarnings,
+} from "./warnings.js";
 import { stopContinuation, verifyTurns } from "./turns.js";
 import {
   type fixtureJson,
@@ -198,6 +203,7 @@ export default Plugin.define({
               const result = await verifyClient({ context, bridge, session });
               const toastSessions = await toastsProbe.verify(context, bridge.input.client);
               const turns = await verifyTurns(context, bridge, model);
+              await verifyHookSet(context);
               const stability = await verifyStability(context, bridge);
               const stop = await verifyStop(context, bridge);
               const lifecycle = await verifyLifecycle(context, bridge, model);

@@ -252,7 +252,9 @@ other, and with the newest new pair. `bash scripts/omo-compat.sh candidates` and
 JSON, without installing anything. To reproduce an exact pair locally, run
 `bash scripts/joint-compat.sh exact 2.4.6 5.1.101`. A version that was never published fails at
 once with exit status 3, a package missing from the registry with 2, and a registry that still
-fails after three attempts with 4.
+fails after three attempts with 4. CI also runs the matching check for each version a change
+adds to the `qualified` list: the host check for an added CLI, the OmO check for an added OmO, and
+the joint check for each pair an addition creates. A change that adds nothing runs none of them.
 Each new release runs promoted: the run lists it in the `qualified` field of a scratch copy of
 the checkout, as it will be once promoted, and never changes the real manifest or lockfile. A
 new OpenCode CLI also keeps an unlisted run from the workspace checkout, which covers the
@@ -260,9 +262,12 @@ original-bytes image fallback, and its promoted runs first type-check omsago's s
 that release's own `@opencode/*` packages and `effect`. `bash scripts/host-compat.sh listed 2.4.6`
 runs a host check locally; use `unlisted` and `promoted` for a release the list does not name.
 Each run ends with one JSON verdict naming the versions, whether they ran as qualified, the
-failing stage (`install`, `identity`, `types`, `scenario` or `notices`) and the result. The
-workflows add it to the job summary and upload it as an artifact; locally it is the last line on
-stdout, and `OMSAGO_COMPAT_VERDICT=/absolute/path.json` also writes it to that file.
+failing stage (`install`, `identity`, `types`, `scenario` or `notices`), its cause and the result.
+The cause is `infrastructure` when an install still failed on a network or registry error after
+three attempts within five minutes, and `candidate` for any other failure: an unmet peer, a version
+the registry cannot resolve or a lockfile mismatch is never retried. The workflows add it to the
+job summary and upload it as an artifact; locally it is the last line on stdout, and
+`OMSAGO_COMPAT_VERDICT=/absolute/path.json` also writes it to that file.
 
 ## Compatibility boundaries
 

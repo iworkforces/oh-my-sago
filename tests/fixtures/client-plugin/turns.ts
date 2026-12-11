@@ -298,6 +298,42 @@ async function verifyReloadedState(context: Plugin.Context, main: EventLog): Pro
   );
 }
 
+/**
+ * OmO archives a fast task, so a launch its registry no longer holds is normal. A registry OmO no
+ * longer keeps where this build reads it is drift, said once however many launches follow.
+ */
+function verifyRegistryLayout(
+  bridge: ReturnType<typeof createClientBridge>,
+  parentID: string,
+): void {
+  const registryKey = "__omoBackgroundTaskRegistry";
+  const launch = (taskID: string) => {
+    bridge.observer.toolMetadata(parentID, {
+      backgroundTaskId: taskID,
+      agent: OmoAgentName.Explore,
+      category: "quick",
+      description: "registry layout task",
+      prompt: "CLIENT_IDLE_HOLD",
+    });
+  };
+  const known = contractWarnings.length;
+  Reflect.set(globalThis, registryKey, { activeTasks: new Map() });
+  try {
+    launch("bg_0000f001");
+  } finally {
+    Reflect.deleteProperty(globalThis, registryKey);
+  }
+  assert.equal(contractWarnings.length, known, "an archived task is not drift");
+  launch("bg_0000f002");
+  launch("bg_0000f003");
+  assert.deepEqual(contractWarnings.slice(known), [
+    [
+      "omsago: OmO's background task registry layout does not match what this build expects",
+      { contract: "background task registry layout", anchor: registryKey },
+    ],
+  ]);
+}
+
 export async function verifyTurns(
   context: Plugin.Context,
   bridge: ReturnType<typeof createClientBridge>,
@@ -1234,6 +1270,8 @@ export async function verifyTurns(
     await taking.close();
   }
 
+  verifyRegistryLayout(bridge, (await create()).id);
+
   // A task OmO launched without starting it runs in the child OmO later titles and prompts for it.
   const launcher = await create();
   bridge.observer.toolMetadata(launcher.id, {
@@ -2048,6 +2086,10 @@ export async function verifyTurns(
           operation: "POST /session/{id}/prompt_async",
           issues: [{ path: [], code: "unrecognized_keys" }],
         },
+      ],
+      [
+        "omsago: OmO's background task registry layout does not match what this build expects",
+        { contract: "background task registry layout", anchor: registryKey },
       ],
       [
         "omsago: OmO's background task notice header does not match what this build expects",
