@@ -156,11 +156,15 @@ promote_qualified() {
 # dependency that cannot be met, a version the registry lists but cannot serve or a lockfile that
 # no longer matches, is the release's or the checkout's own and fails the same way again, so
 # another attempt could only hide it behind a lucky pass.
-# retry_transient makes at most install_attempts attempts, and all of them and the 2 s and 4 s
-# pauses between them end within install_budget_seconds: each attempt gets an equal share of the
-# time left, so a connection that hangs is killed and tried again.
-install_attempts=3
+# retry_transient makes at most install_attempts attempts, the number of attempts of a registry
+# listing, and kills each after install_attempt_seconds, so a connection that hangs is tried again.
+# The retries of a whole leg share one budget: retry_deadline is the instant install_budget_seconds
+# after the leg sourced this file. Every subshell of the leg, such as the $(...) of
+# check_host_types, reads the same clock, so no call has a budget of its own.
+install_attempts=$registry_attempts
+install_attempt_seconds=100
 install_budget_seconds=300
+retry_deadline=$(( SECONDS + install_budget_seconds ))
 # The private status retry_transient ends with once every attempt failed with a transient error.
 # The scripts translate it into the verdict cause `infrastructure` and never forward it.
 transient_status=75
@@ -184,21 +188,30 @@ transient_failure() {
 }
 
 # retry_transient COMMAND [ARG...]: run an install or a registry read again while it fails with a
-# transient error, after a pause of 2 s and then 4 s. An attempt that outlives its share of the
-# time counts as transient. The output of every failed attempt goes to stderr and the log keeps it,
-# while stdout gets that of the attempt that passed. The status is 0 for a pass, transient_status
-# when the attempts or the time ran out, and the command's own status for any other failure, which
-# is never retried.
+# transient error, after a pause of 2 s and then 4 s. An attempt that outlives
+# install_attempt_seconds counts as transient. The first attempt of every call runs. A further one
+# runs only while retry_deadline leaves room for the pause before it, and takes at most the time
+# that is left, so the retries of all the calls of a leg end by retry_deadline, give or take the
+# second that SECONDS counts in. Once it has passed, each later call gets exactly one attempt. The
+# worst case of a leg is therefore install_budget_seconds plus one install_attempt_seconds attempt
+# for each call after the first: 300 s + 3 x 100 s = 600 s for a leg of four calls, the most a leg
+# has when it checks one candidate and half of the 20 minutes of each canary job. The output of
+# every failed attempt goes to stderr and the log keeps it, while stdout gets that of the attempt
+# that passed. The status is 0 for a pass, transient_status when the attempts or the time ran out,
+# and the command's own status for any other failure, which is never retried.
 retry_transient() {
-  local attempt code status deadline limit pause dir
+  local attempt made=0 code status limit pause why dir
   (( $# > 0 )) || { echo 'Usage: retry_transient COMMAND [ARG...]' >&2; return 1; }
   dir=$(mktemp -d "${TMPDIR:-/tmp}/retry.XXXXXXXX") || return 1
-  deadline=$(( SECONDS + install_budget_seconds ))
   # Unless an attempt passes or fails for good, what ran out is the attempts or the time.
   status=$transient_status
   for (( attempt = 1; attempt <= install_attempts; attempt++ )); do
-    limit=$(( (deadline - SECONDS) / (install_attempts - attempt + 1) ))
-    (( limit > 0 )) || break
+    limit=$install_attempt_seconds
+    if (( attempt > 1 )); then
+      limit=$(( retry_deadline - SECONDS < limit ? retry_deadline - SECONDS : limit ))
+      (( limit > 0 )) || break
+    fi
+    made=$attempt
     code=0
     run_with_timeout "$limit" "$@" > "$dir/out" 2> "$dir/err" || code=$?
     if (( code == 0 )); then
@@ -219,13 +232,15 @@ retry_transient() {
     printf '%s %s failed (attempt %d of %d), a transient error\n' \
       "$1" "${2:-}" "$attempt" "$install_attempts" >&2
     pause=$(( attempt * 2 ))
-    (( attempt < install_attempts && deadline - SECONDS > pause )) || break
+    (( attempt < install_attempts && retry_deadline - SECONDS > pause )) || break
     sleep "$pause"
   done
   rm -rf -- "$dir"
   if (( status == transient_status )); then
-    printf '%s %s gave up on transient errors (at most %d attempts within %d s)\n' \
-      "$1" "${2:-}" "$install_attempts" "$install_budget_seconds" >&2
+    why=
+    (( made == install_attempts )) || why=": the retry budget of $install_budget_seconds s for the whole run is spent"
+    printf '%s %s gave up on transient errors after %d of %d attempts%s\n' \
+      "$1" "${2:-}" "$made" "$install_attempts" "$why" >&2
   fi
   return "$status"
 }
@@ -236,8 +251,8 @@ retry_transient() {
 # never in a scenario checkout, whose SDK the scenarios keep. tsc emits declarations into
 # SCRATCH_DIR/out, because isolatedDeclarations errors only appear then; `bun run typecheck` is no
 # substitute, as it also covers tests and uses the repository's own Effect. The registry read and
-# the install go through retry_transient: when they ran out of attempts, the status is
-# transient_status.
+# the install go through retry_transient: when they ran out of attempts or of the leg's retry time,
+# the status is transient_status.
 check_host_types() {
   local source=$1 host=$2 dir=$3 imports effect name section
   local -a settings
