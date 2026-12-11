@@ -1,4 +1,4 @@
-import type { Plugin } from "@opencode/plugin";
+import { Model as NativeModel, type Plugin } from "@opencode/plugin";
 import type { SessionContext } from "@opencode/plugin/promise/session";
 import type { Model, UserMessage } from "@opencode-ai/sdk";
 import type { Hooks, ProviderContext } from "@opencode-ai/plugin";
@@ -170,21 +170,37 @@ export async function applySwitch(
   }
 }
 
+/**
+ * The entry for a model the host's enabled-only list omits, as a model-resolve hook can redirect a
+ * turn to one: the schema's defaults under the provider, model and variant the request carries.
+ */
+function requestedModel({ providerID, id, variant }: NativeModel.Ref): NativeModel.Info {
+  return {
+    ...NativeModel.Info.default(providerID, id),
+    variants: variant === undefined ? [] : [{ id: variant }],
+  };
+}
+
+/**
+ * The legacy model and provider a request runs on. A model the list omits is built from the
+ * request, but its provider must be listed: any other request is an unknown model.
+ */
 export async function requestModel(
   context: Plugin.Context,
-  selection: ModelSelection,
+  selection: NativeModel.Ref,
 ): Promise<{ model: Model; provider: ProviderContext }> {
   const location = { directory: context.location.directory };
   const [models, providers] = await Promise.all([
     context.model.list({ location }),
     context.provider.list({ location }),
   ]);
-  const selected = models.data.find(
-    (model) => model.id === selection.id && model.providerID === selection.providerID,
-  );
   const owner = providers.data.find((provider) => provider.id === selection.providerID);
-  if (selected === undefined || owner === undefined)
+  if (owner === undefined)
     throw new BridgeError(404, `Unknown model ${selection.providerID}/${selection.id}`);
+  const selected =
+    models.data.find(
+      (model) => model.id === selection.id && model.providerID === selection.providerID,
+    ) ?? requestedModel(selection);
   const cost = selected.cost.find((tier) => tier.tier === undefined);
   const options = metadata({
     ...owner.settings,
