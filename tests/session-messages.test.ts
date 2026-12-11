@@ -1088,3 +1088,342 @@ test("a stored prompt whose markers are not a string list reads as having none, 
     warnings.mockRestore();
   }
 });
+
+// A newer host can send what the pinned types lack. Each such value below is a known shape with its
+// discriminant replaced, and is reported once by that type string, never by its content.
+const unknownPart = (type: string) => Object.assign(textPart("private words"), { type });
+const unknownResultKind = (type: string): ToolResultPart["result"] =>
+  Object.assign({ type: ToolResultKind.Text, value: "private words" }, { type });
+const unknownRoleMessage = (
+  fields: Pick<AssistantHookMessage, "id" | "content"> & {
+    readonly metadata?: Record<string, unknown>;
+  },
+) => Object.assign(assistantMessage(fields), { role: "developer" });
+
+/** The details of each warning `body` logged. */
+async function warnedDetails(body: () => Promise<void>): Promise<unknown[]> {
+  const warnings = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await body();
+    return warnings.mock.calls.map((call: readonly unknown[]): unknown => call[1]);
+  } finally {
+    warnings.mockRestore();
+  }
+}
+
+const editFirstText: NonNullable<Hooks["experimental.chat.messages.transform"]> = async (
+  _input,
+  output,
+) => {
+  const part = output.messages[0]?.parts[0];
+  if (part?.type === PartKind.Text) part.text = "edited";
+};
+
+test("known shapes are not reported", async () => {
+  const kinds = [
+    { type: ToolResultKind.Text, value: "text" },
+    { type: ToolResultKind.Json, value: { matched: 1 } },
+    { type: ToolResultKind.Error, value: "failed" },
+    { type: ToolResultKind.Content, value: [{ type: ToolContentKind.Text, text: "content" }] },
+  ] satisfies ToolResultPart["result"][];
+  const messages: SessionRequest["messages"] = [
+    userMessage({
+      id: "user",
+      content: [
+        textPart("ask"),
+        {
+          type: ContentKind.Media,
+          media: Media.url("https://example.invalid/a.png", { mediaType: "image/png" }),
+        },
+      ],
+    }),
+    assistantMessage({
+      id: "assistant",
+      content: kinds.map((_, index) => readCall(`call-${index}`, "/fixture")),
+    }),
+    toolMessage({
+      id: "tool",
+      content: kinds.map((result, index) => ({ ...readResult(`call-${index}`, ""), result })),
+    }),
+  ];
+  const event = request(messages);
+  const details = await warnedDetails(async () => {
+    await transformMessages(event, { "experimental.chat.messages.transform": editFirstText });
+    cleanInternalPrompts(event.sessionID, event.messages);
+  });
+  expect(details).toEqual([]);
+  expect(event.messages.slice(1)).toEqual(messages.slice(1));
+});
+
+test("a part of an unknown content kind stays native beside an edited text, reported once", async () => {
+  const unknown = unknownPart("future-citation");
+  const user = userMessage({
+    id: "user",
+    metadata: { owner: "user" },
+    content: [textPart("original"), unknown],
+  });
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [unknownPart("future-citation"), textPart("answer")],
+  });
+  const event = request([user, assistant]);
+  const shown: string[][] = [];
+  const details = await warnedDetails(async () => {
+    for (let pass = 0; pass < 2; pass++)
+      await transformMessages(event, {
+        async "experimental.chat.messages.transform"(input, output) {
+          shown.push(output.messages.flatMap((record) => record.parts.map((part) => part.type)));
+          await editFirstText(input, output);
+        },
+      });
+  });
+  expect(shown[0]).toEqual([PartKind.Text, PartKind.Snapshot, PartKind.Snapshot, PartKind.Text]);
+  expect(event.messages[0]?.content).toEqual([{ type: ContentKind.Text, text: "edited" }, unknown]);
+  expect(event.messages[0]?.content[1]).toBe(unknown);
+  expect(event.messages[0]?.metadata).toBe(user.metadata);
+  expect(event.messages[1]).toBe(assistant);
+  expect(details).toEqual([{ type: "future-citation" }]);
+  expect(JSON.stringify(details)).not.toContain("private words");
+});
+
+test("an edit to a part of an unknown content kind is rejected and leaves the request untouched", async () => {
+  const messages: SessionRequest["messages"] = [
+    userMessage({ id: "user", content: [textPart("ask"), unknownPart("future-attachment")] }),
+  ];
+  const snapshot = structuredClone(messages);
+  const edits: NonNullable<Hooks["experimental.chat.messages.transform"]>[] = [
+    async (_input, output) => {
+      const part = output.messages[0]?.parts[1];
+      if (part?.type === PartKind.Snapshot) part.snapshot = "changed";
+    },
+    async (_input, output) => {
+      const record = output.messages[0];
+      const opaque = record?.parts[1];
+      if (record !== undefined && opaque !== undefined)
+        record.parts[1] = {
+          id: opaque.id,
+          sessionID: opaque.sessionID,
+          messageID: opaque.messageID,
+          type: PartKind.Text,
+          text: "replaced",
+        };
+    },
+    async () => {
+      throw new Error("hook failed");
+    },
+  ];
+  await warnedDetails(async () => {
+    const untouched = request(messages);
+    await transformMessages(untouched, { async "experimental.chat.messages.transform"() {} });
+    expect(untouched.messages).toEqual(snapshot);
+    for (const edit of edits) {
+      const event = request(messages);
+      await assert.rejects(
+        transformMessages(event, { "experimental.chat.messages.transform": edit }),
+      );
+      expect(event.messages).toBe(messages);
+      expect(event.messages).toEqual(snapshot);
+    }
+  });
+});
+
+test("media of an unknown source stays native beside an edited text, reported once", async () => {
+  const known = Media.url("https://example.invalid/a.png", { mediaType: "image/png" });
+  const media: ContentPart = {
+    type: ContentKind.Media,
+    media: Object.assign(known, {
+      source: Object.assign({ ...known.source }, { type: "future-stream" }),
+    }),
+  };
+  const user = userMessage({ id: "user", content: [textPart("original"), media] });
+  const event = request([user]);
+  const details = await warnedDetails(async () => {
+    await transformMessages(event, { "experimental.chat.messages.transform": editFirstText });
+  });
+  expect(event.messages[0]?.content).toEqual([{ type: ContentKind.Text, text: "edited" }, media]);
+  expect(event.messages[0]?.content[1]).toBe(media);
+  expect(details).toEqual([{ type: "future-stream" }]);
+});
+
+test("a tool result of an unknown kind stays native and paired, also when a hook drops its message", async () => {
+  const call = readCall("call-1", "/fixture");
+  const result: ToolResultPart = {
+    ...readResult(call.id, ""),
+    result: unknownResultKind("future-image"),
+  };
+  const assistant = assistantMessage({ id: "assistant", content: [call] });
+  const tool = toolMessage({ id: "tool", content: [result] });
+  const messages = [userMessage({ id: "user", content: [textPart("read")] }), assistant, tool];
+  const details = await warnedDetails(async () => {
+    const kept = request(messages);
+    await transformMessages(kept, { "experimental.chat.messages.transform": editFirstText });
+    expect(kept.messages[1]).toBe(assistant);
+    expect(kept.messages[2]).toBe(tool);
+    expectPaired(kept.messages);
+    const dropped = request(messages);
+    await transformMessages(dropped, {
+      async "experimental.chat.messages.transform"(_input, output) {
+        output.messages = output.messages.filter((record) => record.info.id !== "tool");
+      },
+    });
+    expect(dropped.messages[1]).toBe(assistant);
+    expect(dropped.messages[2]?.content[0]).toBe(result);
+    expectPaired(dropped.messages);
+  });
+  expect(details).toEqual([{ type: "future-image" }]);
+});
+
+test("a part of an unknown content kind stays in its tool message beside an edited result", async () => {
+  const unknown = Object.assign(readResult("call-1", "private words"), { type: "future-note" });
+  const result = readResult("call-1", "output");
+  const event = request([
+    assistantMessage({ id: "assistant", content: [readCall("call-1", "/fixture")] }),
+    toolMessage({ id: "tool", content: [result, unknown] }),
+  ]);
+  const details = await warnedDetails(async () => {
+    await transformMessages(event, {
+      async "experimental.chat.messages.transform"(_input, output) {
+        const part = output.messages[1]?.parts[0];
+        if (part?.type === PartKind.Tool && part.state.status === ToolStateStatus.Completed) {
+          const { input, time } = part.state;
+          part.state = { status: ToolStateStatus.Error, input, time, error: "read failed" };
+        }
+      },
+    });
+  });
+  expect(event.messages[1]?.content).toEqual([
+    { ...result, result: { type: ToolResultKind.Error, value: "read failed" } },
+    unknown,
+  ]);
+  expect(event.messages[1]?.content[1]).toBe(unknown);
+  expect(details).toEqual([{ type: "future-note" }]);
+});
+
+test("a child's report is kept when a tool result of an unknown kind could not have returned it", async () => {
+  const asked = userMessage({ id: "asked", content: [textPart("delegate")] });
+  const calls = assistantMessage({ id: "calls", content: [taskCall("sync"), taskCall("odd")] });
+  const results = toolMessage({
+    id: "results",
+    content: [
+      taskResult("sync", syncOutput),
+      { ...taskResult("odd", ""), result: unknownResultKind("future-diff") },
+    ],
+  });
+  const lost = childReport("lost", "ses_odd", "Only the unknown result could say this.");
+  let messages: SessionRequest["messages"] = [];
+  const details = await warnedDetails(async () => {
+    messages = cleanInternalPrompts("ses_history", [
+      asked,
+      calls,
+      results,
+      childReport("synced", "ses_sync", "First finding.\n\nSecond finding."),
+      lost,
+    ]);
+  });
+  expect(messages).toEqual([asked, calls, results, lost]);
+  expect(details).toEqual([{ type: "future-diff" }]);
+});
+
+test("a message of an unknown role stays where it was with its id, metadata and content", async () => {
+  const user = userMessage({ id: "user", content: [textPart("original")] });
+  const note = unknownRoleMessage({
+    id: "note",
+    metadata: { owner: "host" },
+    content: [textPart("private words"), readResult("call-1", "foreign")],
+  });
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [readCall("call-1", "/fixture")],
+  });
+  const result = readResult("call-1", "output");
+  const tool = toolMessage({ id: "tool", content: [result] });
+  const later = unknownRoleMessage({ id: "later", content: [textPart("private words")] });
+  const next = userMessage({ id: "next", content: [textPart("continue")] });
+  const event = request([user, note, assistant, tool, later, next]);
+  const details = await warnedDetails(async () => {
+    await transformMessages(event, { "experimental.chat.messages.transform": editFirstText });
+  });
+  expect(event.messages.map((message) => message.id)).toEqual([
+    "user",
+    "note",
+    "assistant",
+    "tool",
+    "later",
+    "next",
+  ]);
+  expect(event.messages[0]?.content[0]).toEqual({ type: ContentKind.Text, text: "edited" });
+  expect([1, 2, 3, 4, 5].map((index) => event.messages[index])).toEqual([
+    note,
+    assistant,
+    tool,
+    later,
+    next,
+  ]);
+  expect(event.messages[1]).toBe(note);
+  expect(event.messages[1]?.metadata).toEqual({ owner: "host" });
+  expect(event.messages[4]).toBe(later);
+  expect(details).toEqual([{ role: "developer" }]);
+});
+
+test("a message of an unknown role takes no part in the tool pairing around it", async () => {
+  const result = readResult("call-1", "output");
+  const note = unknownRoleMessage({
+    id: "note",
+    content: [readCall("call-1", "/foreign"), readResult("call-1", "foreign")],
+  });
+  const assistant = assistantMessage({
+    id: "assistant",
+    content: [readCall("call-1", "/fixture")],
+  });
+  const event = request([
+    userMessage({ id: "user", content: [textPart("read")] }),
+    assistant,
+    note,
+    toolMessage({ id: "tool", content: [result] }),
+  ]);
+  await warnedDetails(async () => {
+    await transformMessages(event, {
+      async "experimental.chat.messages.transform"(_input, output) {
+        output.messages = output.messages.filter((record) => record.info.id !== "tool");
+      },
+    });
+  });
+  expect(event.messages[1]).toBe(assistant);
+  expect(event.messages[2]?.content[0]).toBe(result);
+  expect(event.messages).toContain(note);
+});
+
+test("an edit to a message of an unknown role is rejected", async () => {
+  const messages: SessionRequest["messages"] = [
+    userMessage({ id: "user", content: [textPart("ask")] }),
+    unknownRoleMessage({ id: "note", content: [textPart("private words")] }),
+  ];
+  const edits: NonNullable<Hooks["experimental.chat.messages.transform"]>[] = [
+    async (_input, output) => {
+      const part = output.messages[1]?.parts[0];
+      if (part?.type === PartKind.Snapshot) part.snapshot = "changed";
+    },
+    async (_input, output) => {
+      output.messages[1]?.parts.push({
+        id: "added",
+        sessionID: "ses_history",
+        messageID: "note",
+        type: PartKind.Text,
+        text: "added",
+      });
+    },
+    async (_input, output) => {
+      const record = output.messages[1];
+      if (record !== undefined) output.messages.push(structuredClone(record));
+    },
+  ];
+  await warnedDetails(async () => {
+    for (const edit of edits) {
+      const event = request(messages);
+      await assert.rejects(
+        transformMessages(event, { "experimental.chat.messages.transform": edit }),
+      );
+      expect(event.messages).toBe(messages);
+    }
+  });
+});

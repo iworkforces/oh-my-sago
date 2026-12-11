@@ -1,4 +1,4 @@
-import { assertNever } from "../client/errors.js";
+import { keptVariant } from "../drift.js";
 import { ContentKind, LegacyTool, MessageRole, ToolContentKind, ToolResultKind } from "../enums.js";
 import type { RequestMessage, ToolResultPart } from "./tool-pairing.js";
 
@@ -60,7 +60,8 @@ function resultText(part: ToolResultPart): string | undefined {
     case ToolResultKind.Error:
       return undefined;
     default:
-      return assertNever(part.result);
+      keptVariant("tool result kind", part.result);
+      return undefined;
   }
 }
 

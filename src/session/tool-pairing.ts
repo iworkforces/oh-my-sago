@@ -1,5 +1,6 @@
 import type { SessionRequest } from "@opencode/plugin/promise/session";
 import { assertNever } from "../client/errors.js";
+import { keptVariant } from "../drift.js";
 import { ContentKind, MessageRole, ToolResultKind } from "../enums.js";
 import { answering } from "./message-restore.js";
 
@@ -25,6 +26,40 @@ class ByCallID<T> {
     const value = queue.items[queue.next++];
     if (queue.next === queue.items.length) this.#queues.delete(id);
     return value;
+  }
+}
+
+/**
+ * Whether a part is of a content kind the pinned types lack. Such a part is kept as the host sent
+ * it. The switch ends in `never`, so a member added to the pinned union fails the build here.
+ */
+export function isUnknownKind(part: RequestPart): part is never {
+  switch (part.type) {
+    case ContentKind.Text:
+    case ContentKind.Reasoning:
+    case ContentKind.Media:
+    case ContentKind.ToolCall:
+    case ContentKind.ToolResult:
+    case ContentKind.Compaction:
+    case ContentKind.Effort:
+      return false;
+    default:
+      keptVariant("content kind", part);
+      return true;
+  }
+}
+
+/** Whether a message has a role the pinned types lack. Such a message is kept as the host sent it. */
+export function isUnknownRole(native: RequestMessage): boolean {
+  switch (native.role) {
+    case MessageRole.System:
+    case MessageRole.User:
+    case MessageRole.Assistant:
+    case MessageRole.Tool:
+      return false;
+    default:
+      keptVariant("message role", native);
+      return true;
   }
 }
 
@@ -56,6 +91,8 @@ export function pairResults(messages: readonly RequestMessage[]): SourcePairs {
     const external = new ByCallID<ToolCallPart>();
     const provider = new ByCallID<ToolCallPart>();
     for (const native of turn) {
+      // A message of an unknown role takes no part in the pairing around it.
+      if (isUnknownRole(native)) continue;
       for (const part of native.content) {
         switch (part.type) {
           case ContentKind.ToolCall:
@@ -82,7 +119,7 @@ export function pairResults(messages: readonly RequestMessage[]): SourcePairs {
           case ContentKind.Effort:
             break;
           default:
-            assertNever(part);
+            keptVariant("content kind", part);
         }
       }
     }
@@ -124,6 +161,8 @@ export function answerTurn(
   const injectedInline = new ByCallID<Pending>();
   const injectedExternal = new ByCallID<Pending>();
   const placed: Pending[] = [];
+  const unknown: { readonly native: ToolMessage; readonly part: ToolMessage["content"][number] }[] =
+    [];
   const rest: RequestMessage[] = [];
   let assistant: AssistantBatch | undefined;
 
@@ -169,6 +208,10 @@ export function answerTurn(
       }
       case MessageRole.Tool:
         for (const part of native.content) {
+          if (isUnknownKind(part)) {
+            unknown.push({ native, part });
+            continue;
+          }
           const entry = match(part, injectedExternal);
           if (entry === undefined || entry.external !== undefined) continue;
           entry.external = { native, part };
@@ -180,7 +223,9 @@ export function answerTurn(
         rest.push(native);
         break;
       default:
-        assertNever(native);
+        // Kept in order beside the user and system messages, outside the pairing.
+        keptVariant("message role", native);
+        rest.push(native);
     }
   }
 
@@ -211,6 +256,12 @@ export function answerTurn(
     const last = batches.at(-1);
     if (external !== undefined && last?.native === external.native) last.content.push(result);
     else batches.push({ native: external?.native, content: [result] });
+  }
+  // A part of an unknown kind stays with its tool message, after the results that message keeps.
+  for (const { native, part } of unknown) {
+    const batch = batches.find((candidate) => candidate.native === native);
+    if (batch === undefined) batches.push({ native, content: [part] });
+    else batch.content.push(part);
   }
   return { assistant, batches, rest };
 }

@@ -4,6 +4,7 @@ import type { Hooks } from "@opencode-ai/plugin";
 import type { Message as LegacyMessage, Part, ToolPart } from "@opencode-ai/sdk";
 import { assertNever } from "../client/errors.js";
 import { type JsonRecord, jsonRecord, legacyName } from "../domains/value.js";
+import { keptVariant } from "../drift.js";
 import {
   ContentKind,
   MediaSourceKind,
@@ -19,6 +20,8 @@ import { hideMarkers, showMarkers, storedMarkers } from "./markers.js";
 import { type Backing, restore, unsupported } from "./message-restore.js";
 import {
   answerTurn,
+  isUnknownKind,
+  isUnknownRole,
   pairResults,
   type RequestMessage,
   type RequestPart,
@@ -30,7 +33,8 @@ import {
 
 type RecordMessage = { info: LegacyMessage; parts: Part[] };
 
-function resultState(result: ToolResultPart, input: JsonRecord): ToolPart["state"] {
+/** The state a result shows OmO, or `undefined` for a result kind this build does not know. */
+function resultState(result: ToolResultPart, input: JsonRecord): ToolPart["state"] | undefined {
   switch (result.result.type) {
     case ToolResultKind.Error:
       return {
@@ -76,15 +80,21 @@ function resultState(result: ToolResultPart, input: JsonRecord): ToolPart["state
         ),
       };
     default:
-      return assertNever(result.result);
+      keptVariant("tool result kind", result.result);
+      return undefined;
   }
 }
 
-function project(
-  part: RequestPart,
-  identity: Pick<Part, "id" | "sessionID" | "messageID">,
-  result?: ToolResultPart,
-): Part {
+type Identity = Pick<Part, "id" | "sessionID" | "messageID">;
+
+/** What OmO sees of a native part it cannot edit: only its identity. */
+const opaque = (identity: Identity): Part => ({
+  ...identity,
+  type: PartKind.Snapshot,
+  snapshot: identity.id,
+});
+
+function project(part: RequestPart, identity: Identity, result?: ToolResultPart): Part {
   switch (part.type) {
     case ContentKind.Text:
       return { ...identity, type: PartKind.Text, text: part.text };
@@ -107,7 +117,8 @@ function project(
           url = `data:${source.mediaType};base64,${Buffer.from(source.data).toString("base64")}`;
           break;
         default:
-          return assertNever(source);
+          keptVariant("media source", source);
+          return opaque(identity);
       }
       return {
         ...identity,
@@ -120,31 +131,39 @@ function project(
     case ContentKind.ToolCall: {
       const parsed = jsonRecord.safeParse(part.input);
       const input = parsed.success ? structuredClone(parsed.data) : {};
-      return {
-        ...identity,
-        type: PartKind.Tool,
-        callID: part.id,
-        tool: legacyName(part.name),
-        state:
-          result === undefined
-            ? { status: ToolStateStatus.Running, input, time: { start: 0 } }
-            : resultState(result, input),
-      };
+      const state: ToolPart["state"] | undefined =
+        result === undefined
+          ? { status: ToolStateStatus.Running, input, time: { start: 0 } }
+          : resultState(result, input);
+      return state === undefined
+        ? opaque(identity)
+        : {
+            ...identity,
+            type: PartKind.Tool,
+            callID: part.id,
+            tool: legacyName(part.name),
+            state,
+          };
     }
-    case ContentKind.ToolResult:
-      return {
-        ...identity,
-        type: PartKind.Tool,
-        callID: part.id,
-        tool: legacyName(part.name),
-        state: resultState(part, {}),
-      };
+    case ContentKind.ToolResult: {
+      const state = resultState(part, {});
+      return state === undefined
+        ? opaque(identity)
+        : {
+            ...identity,
+            type: PartKind.Tool,
+            callID: part.id,
+            tool: legacyName(part.name),
+            state,
+          };
+    }
     // These controls have no editable legacy representation; their backing remains opaque.
     case ContentKind.Compaction:
     case ContentKind.Effort:
-      return { ...identity, type: PartKind.Snapshot, snapshot: identity.id };
+      return opaque(identity);
     default:
-      return assertNever(part);
+      keptVariant("content kind", part);
+      return opaque(identity);
   }
 }
 
@@ -174,6 +193,17 @@ function message(
   claimed: Set<RequestMessage>,
   content: RequestPart[],
 ): RequestMessage {
+  if (native !== undefined && isUnknownRole(native)) {
+    // A role this build does not know cannot be rebuilt: the message returns as sent, once, or the
+    // request is rejected like any edit that cannot be represented.
+    const untouched =
+      !claimed.has(native) &&
+      content.length === native.content.length &&
+      content.every((part, index) => part === native.content[index]);
+    if (!untouched) return unsupported("message of an unknown role");
+    claimed.add(native);
+    return native;
+  }
   const legacyRole =
     native?.role === MessageRole.System
       ? MessageRole.User
@@ -194,25 +224,31 @@ function message(
   switch (role) {
     case MessageRole.System: {
       const parts = content.filter(
-        (part) => part.type === ContentKind.Text || part.type === ContentKind.Effort,
+        (part) =>
+          isUnknownKind(part) || part.type === ContentKind.Text || part.type === ContentKind.Effort,
       );
       if (parts.length !== content.length) return unsupported("system message content");
       return withNativeParts(new SystemMessage({ role, content: [] }), parts, base);
     }
     case MessageRole.User: {
       const parts = content.filter(
-        (part) => part.type === ContentKind.Text || part.type === ContentKind.Media,
+        (part) =>
+          isUnknownKind(part) || part.type === ContentKind.Text || part.type === ContentKind.Media,
       );
       if (parts.length !== content.length) return unsupported("user message content");
       return withNativeParts(new UserMessage({ role, content: [] }), parts, base);
     }
     case MessageRole.Assistant: {
-      const parts = content.filter((part) => part.type !== ContentKind.Effort);
+      const parts = content.filter(
+        (part) => isUnknownKind(part) || part.type !== ContentKind.Effort,
+      );
       if (parts.length !== content.length) return unsupported("assistant message content");
       return withNativeParts(new AssistantMessage({ role, content: [] }), parts, base);
     }
     case MessageRole.Tool: {
-      const parts = content.filter((part) => part.type === ContentKind.ToolResult);
+      const parts = content.filter(
+        (part) => isUnknownKind(part) || part.type === ContentKind.ToolResult,
+      );
       if (parts.length !== content.length) return unsupported("tool message content");
       return withNativeParts(new ToolMessage({ role, content: [] }), parts, base);
     }
@@ -360,6 +396,7 @@ export async function transformMessages(event: SessionRequest, hooks: Hooks): Pr
       const id = native.id ?? `omsago:request:${index}`;
       messages.set(id, native);
       const base = { id, sessionID: event.sessionID, time: { created: 0 } };
+      const unknownRole = isUnknownRole(native);
       const info: LegacyMessage =
         native.role === MessageRole.User || native.role === MessageRole.System
           ? {
@@ -388,15 +425,13 @@ export async function transformMessages(event: SessionRequest, hooks: Hooks): Pr
         info,
         parts: native.content.map((part, partIndex) => {
           const result = part.type === ContentKind.ToolCall ? source.answers.get(part) : undefined;
-          const projected = project(
-            part,
-            {
-              id: `omsago:request:${index}:${partIndex}`,
-              sessionID: event.sessionID,
-              messageID: id,
-            },
-            result,
-          );
+          const identity = {
+            id: `omsago:request:${index}:${partIndex}`,
+            sessionID: event.sessionID,
+            messageID: id,
+          };
+          // The parts of a message of an unknown role are opaque, whatever their kind.
+          const projected = unknownRole ? opaque(identity) : project(part, identity, result);
           if (partIndex === marked && projected.type === PartKind.Text)
             projected.text = showMarkers(event.sessionID, projected.text, native.metadata);
           parts.set(projected.id, {
