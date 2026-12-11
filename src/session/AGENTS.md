@@ -14,7 +14,10 @@
 - The request transforms limit OmO's tool inventory to the tools the request offers, in
   [`omo-tool-prompt.ts`](./omo-tool-prompt.ts). An inventory heading in OmO's model-core frame
   followed by groups the section patterns don't consume reports drift once and stays as OmO wrote
-  it. OmO's `(none)` and text outside the frame, such as a title request, are not drift.
+  it. A group heading that still stands in the section after the groups the patterns did consume,
+  before the section's next heading, reports drift once as its own contract and also stays. OmO's
+  `(none)`, text outside the frame, such as a title request, and headings in other sections of
+  the frame, such as its rules and tests, are not drift.
 - Stage transformed system text locally. The message hook and history repair must finish
   before committing request messages and system; don't expose a half-transformed request
   when either transform fails.
@@ -41,7 +44,11 @@
   keep the current one only if the target model offers it. For an initial OmO child prompt with
   no selected effort, use the agent's matching model variant, or `xhigh` if none is configured,
   only when the target model offers that variant. `requestContext` builds the legacy input from
-  the request's agent and resolved model.
+  the request's agent and resolved model. A request model the plugin's enabled-only list omits,
+  as after a `model.resolve` redirect, still reaches OmO's system, params and headers hooks:
+  `requestModel` builds its entry from the provider, model and variant the request carries, and
+  answers 404 only when the provider isn't listed. `resolveSwitch` and the other explicit switches
+  keep rejecting a model that isn't listed.
 - `seedAgentOptions` merges the request agent's tuning from
   [agents.ts](../domains/agents.ts) into `event.options` before `ClientSessionState.apply` adds
   the turn's prompt overrides, so those always win. A key the selected variant defines keeps the
@@ -61,6 +68,15 @@
 - [`message-restore.ts`](./message-restore.ts) reuses unchanged native parts and rejects
   edits it can't represent. Edited reasoning drops the native signature and encrypted
   payload; those only cover the original text.
+- A message role, content kind, tool result kind or media source the pinned types lack never fails
+  the request. Each switch ends in a `never`-typed default that reports through `keptVariant` in
+  [drift.ts](../drift.ts), once per kind and type string, so a new member of a pinned union still
+  fails the typecheck. The part reaches OmO's hooks as a `snapshot` part, like compaction and
+  effort parts, and returns as the native part: an edit to it is rejected like any edit that can't
+  be represented, while edits to the known parts of its message apply. A tool result of an unknown
+  kind hides its call the same way. A message of an unknown role keeps its place, id, metadata and
+  content, shows OmO opaque parts only, and takes no part in tool pairing; in its turn it sits
+  with the user and system messages, after the tool results.
 - `cleanInternalPrompts` removes markers, dedupes reminder blocks and already-returned
   child answers, and keeps a repeated notice if dropping it would leave the turn with
   nothing to answer. Across turns, only OmO's repeated reminders are deduped.

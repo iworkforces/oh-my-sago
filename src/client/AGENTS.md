@@ -131,11 +131,15 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   assistant content kind, or tool status with `skippedVariant` from a `never`-typed default, so
   adding a union member still fails the typecheck, and every other part keeps its ID. Stored
   `omsago.client` or `omsago.markers` of the wrong shape reads as absent through
-  `ignoredMetadata`. Both warn once per session and kind. Incoming prompts stay strict.
+  `ignoredMetadata`. Both warn once per session and kind. Incoming prompts stay strict. The request
+  path in [session adapters](../session/AGENTS.md) keeps an unknown shape as sent instead, and
+  reports it with `keptVariant`.
 - `driftedContract` warns once per process and kind when OmO's contracts change: an unknown
   background task header (it still counts as a notice), a registry task that fails even the
-  general `registryTask` shape (later attempts are normal), or an unreadable continuation
-  marker (it still means no stop).
+  general `registryTask` shape (later attempts are normal), an unreadable continuation marker (it
+  still means no stop), or, when a launched task queues, a registry global that is missing, has no
+  `activeTasks` map or holds a reader that is not a function (the tracker still does nothing). A
+  task ID a valid registry lacks is normal: OmO archives fast tasks.
 - Report OmO's text only behind a fixed anchor this build knows, so errors and user text stay
   quiet: task metadata with a `backgroundTaskId` no task shape accepts (`background_output`'s
   read of a task not yet started is a known shape that needs nothing), and a `call_omo_agent`

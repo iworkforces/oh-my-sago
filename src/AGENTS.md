@@ -14,8 +14,11 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   version, which also carries omsago's own version from the same manifest read.
 - Report an empty OmO hook set as a duplicate-entry error and list returned hooks the adapters
   don't route, except those in `unsupportedLegacyHooks` that have no v2 equivalent and the README
-  already lists as not claimed compatible. Keep startup warnings and drift in the shared notice
-  store as well as on stderr.
+  already lists as not claimed compatible. Next to that list, `driftedHookSet` reports drift once
+  when OmO stops returning a hook that `omoReturnedHooks` holds: the routed hooks OmO 5.1.106's own
+  setup returns, so routed hooks it never returned, such as `shell.env` and `permission.ask`, never
+  count. An empty hook set keeps only the no-hooks error, and the drift notice has no claim. Keep
+  startup warnings and drift in the shared notice store as well as on stderr.
 - Claim the `omo.no-hooks` and unrouted-hook notices for the location whenever setup meets their
   cause, also when the repeated warning doesn't log. The claim key is the location's directory and
   never leaves the process. Only at the end of a successful setup, set the unrouted hooks `status`

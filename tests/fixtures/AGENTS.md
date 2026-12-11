@@ -121,12 +121,12 @@ as an argument. The leg writes the verdict from its `EXIT` trap once its version
 `candidates` and a failed resolution write none.
 
 ```text
-{"schema":1,"canary":"joint","result":"fail","stage":"types","checks":[{"host":"2.4.4","omo":"5.1.92","qualified":true,"stage":"types","result":"fail"}]}
+{"schema":1,"canary":"joint","result":"fail","stage":"types","cause":"candidate","checks":[{"host":"2.4.4","omo":"5.1.92","qualified":true,"stage":"types","cause":"candidate","result":"fail"}]}
 ```
 
 `canary` is `host`, `omo` or `joint`. Each check is one CLI and OmO pair the leg ran, and `qualified`
-says whether the manifest the leg ran with lists both. A failed check names its stage, and the
-leg reports the stage of its first failed check:
+says whether the manifest the leg ran with lists both. A failed check names its stage and its cause,
+and the leg reports the stage and cause of its first failed check:
 
 - `install`: preparing the checkout or installing a package failed.
 - `types`: the candidate host's packages reject the sources.
@@ -135,11 +135,27 @@ leg reports the stage of its first failed check:
 - `notices`: a scenario retained a notice that neither its design nor the run's unlisted status
   explains.
 
+The cause says whether the candidate or the infrastructure failed the check. It is `infrastructure`
+when an install, or the registry read of the `types` check, still failed with a transient error
+after its last attempt, and `candidate` for every other failure, so a `scenario`, `identity` or
+`notices` failure is never infrastructure. A passing check and leg have a `null` stage and cause.
+`retry_transient` in [compat-versions.sh](../../scripts/compat-versions.sh) runs every
+`bun install` and `npm install` of the three runners and that registry read: at most 3 attempts
+within 300 s, each attempt limited to an equal share of the time left, so a hanging connection is
+killed and tried again. It prints every failed attempt to the log and retries only output it
+recognizes as a network or registry error, such as npm's `ECONNRESET` or `E503` and bun's
+`ConnectionClosed downloading` or `GET ... - 503`. An unmet peer, a version the registry lists but
+cannot resolve, a `404`, a frozen lockfile that no longer matches and any output it does not name
+fail on the first attempt. Their patterns, `candidate_error` and `transient_error`, are the messages
+of npm 11 and bun 1.4.
+
 The runners report the stage through a private exit status: 20 for identity, 21 for notices and
-any other failure for scenario. The scripts translate it and never forward it: a failed leg
-exits 1, and statuses 2 to 4 still come only from the version resolver. Each workflow job that
-runs legs appends the verdict to its job summary and uploads it as a `verdict-*` artifact, both
-also when the leg fails.
+any other failure for scenario. `retry_transient` ends with 75 once its attempts or its time ran
+out on transient errors, which the scripts translate into the cause `infrastructure`. The scripts
+translate every private status and never forward it: a failed leg exits 1, and statuses 2 to 4
+still come only from the version resolver. Each workflow job that runs legs appends the verdict to
+its job summary, with the stage and cause in its header, and uploads it as a `verdict-*` artifact,
+both also when the leg fails.
 
 ## Retained notices
 
@@ -236,6 +252,25 @@ known pair, use `bash scripts/joint-compat.sh exact 2.4.5 5.1.96`. Each scenario
 executable and the OmO entry resolved from the plugin source inside that CLI. Every leg runs
 promoted, and a pair whose host the original manifest does not list gets the `types` check after
 its install and before its scenarios.
+
+## Canary legs in CI
+
+The `qualified` job in [ci.yml](../../.github/workflows/ci.yml) reads the manifest at the change's
+base with `git show BASE:package.json`, lists each side's `qualified` entries through
+`qualified_versions` and `is_member` in
+[compat-versions.sh](../../scripts/compat-versions.sh), and calls one leg per addition: the host
+check for an added host, the OmO check for an added OmO, and the joint check for each pair an
+addition creates with the other package's listed versions. A change that adds nothing skips the
+three jobs, so no matrix is empty, and a failing leg fails CI, which keeps the release workflow
+from publishing. The base is the pull request's base commit, or for a push its previous tip. A
+manual run, a branch's first push and a push whose previous tip left the checkout use the merge base
+with the default branch. A push to the default branch without its previous tip fails the job, as
+does any base it cannot read: an unknown base never reads as nothing added.
+
+The legs take the same inputs through `workflow_call` as on dispatch. A called run reports its
+caller's event name, so their job conditions and matrices follow the version inputs, never
+`github.event_name`: a gate on the event name would skip every job of a called run, and a skipped
+job reports success.
 
 ## Timeouts and cleanup
 
