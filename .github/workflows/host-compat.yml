@@ -9,6 +9,12 @@ on:
         description: Exact published @opencode/cli version (for example 2.4.5)
         type: string
         required: true
+  workflow_call:
+    inputs:
+      version:
+        description: Exact published @opencode/cli version (for example 2.4.5)
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -35,7 +41,8 @@ jobs:
           set -euo pipefail
           source scripts/compat-versions.sh
           listed=$(qualified_versions package.json @opencode/cli)
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+          # Only a scheduled run has no version input; a called run reports its caller's event.
+          if [[ -z "$REQUESTED_VERSION" ]]; then
             # Every listed host still runs: this is the only scheduled run of the cancellation probe.
             # Each stable release above the highest listed one runs as two legs: unlisted from the
             # workspace checkout and promoted from a scratch copy whose manifest lists it.
@@ -91,7 +98,7 @@ jobs:
           set -euo pipefail
           if [[ -f "$OMSAGO_COMPAT_VERDICT" ]]; then
             {
-              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none")"' "$OMSAGO_COMPAT_VERDICT"
+              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none"), cause \(.cause // "none")"' "$OMSAGO_COMPAT_VERDICT"
               echo '```json'
               jq . "$OMSAGO_COMPAT_VERDICT"
               echo '```'

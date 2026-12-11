@@ -9,13 +9,21 @@ on:
         description: Exact published oh-my-opencode version (for example 5.1.96)
         type: string
         required: true
+  workflow_call:
+    inputs:
+      version:
+        description: Exact published oh-my-opencode version (for example 5.1.96)
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
+  # A scheduled run has no version input, and a dispatched or called run always has one. The input,
+  # not the event name, tells them apart: a called run reports the event of its caller.
   resolve:
-    if: github.event_name == 'schedule'
+    if: inputs.version == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -35,7 +43,7 @@ jobs:
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
 
   listed:
-    if: github.event_name == 'schedule'
+    if: inputs.version == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -63,7 +71,7 @@ jobs:
           set -euo pipefail
           if [[ -f "$OMSAGO_COMPAT_VERDICT" ]]; then
             {
-              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none")"' "$OMSAGO_COMPAT_VERDICT"
+              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none"), cause \(.cause // "none")"' "$OMSAGO_COMPAT_VERDICT"
               echo '```json'
               jq . "$OMSAGO_COMPAT_VERDICT"
               echo '```'
@@ -83,7 +91,7 @@ jobs:
   candidates:
     needs: resolve
     # An empty matrix is an error, so a week without new releases skips this job instead.
-    if: github.event_name == 'schedule' && needs.resolve.outputs.versions != '[]'
+    if: inputs.version == '' && needs.resolve.outputs.versions != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -116,7 +124,7 @@ jobs:
           set -euo pipefail
           if [[ -f "$OMSAGO_COMPAT_VERDICT" ]]; then
             {
-              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none")"' "$OMSAGO_COMPAT_VERDICT"
+              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none"), cause \(.cause // "none")"' "$OMSAGO_COMPAT_VERDICT"
               echo '```json'
               jq . "$OMSAGO_COMPAT_VERDICT"
               echo '```'
@@ -134,7 +142,7 @@ jobs:
           if-no-files-found: warn
 
   requested:
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -163,7 +171,7 @@ jobs:
           set -euo pipefail
           if [[ -f "$OMSAGO_COMPAT_VERDICT" ]]; then
             {
-              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none")"' "$OMSAGO_COMPAT_VERDICT"
+              jq -r '"\(.canary) canary verdict: \(.result), stage \(.stage // "none"), cause \(.cause // "none")"' "$OMSAGO_COMPAT_VERDICT"
               echo '```json'
               jq . "$OMSAGO_COMPAT_VERDICT"
               echo '```'

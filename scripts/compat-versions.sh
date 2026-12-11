@@ -39,17 +39,23 @@ candidate_cap=6
 registry_attempts=3
 registry_attempt_seconds=25
 
-# registry_view NAME: one `npm view NAME versions --json` request. npm's fetch timeout does not
-# cover a connection that never opens, so Node, which npm always runs on, kills a request that
-# outlives registry_attempt_seconds.
-registry_view() {
+# run_with_timeout SECONDS COMMAND [ARG...]: run COMMAND with no input and kill it once it outlives
+# SECONDS, which ends with status 124. npm's fetch timeout does not cover a connection that never
+# opens, and macOS has no timeout(1), so Node, which npm always runs on, keeps the time.
+run_with_timeout() {
   node -e '
-    const [seconds, ...args] = process.argv.slice(1);
-    const run = require("node:child_process").spawnSync("npm", args, {
+    const [seconds, command, ...args] = process.argv.slice(1);
+    const run = require("node:child_process").spawnSync(command, args, {
       stdio: ["ignore", "inherit", "inherit"], timeout: seconds * 1000, killSignal: "SIGKILL" });
-    if (run.status === null) console.error("npm " + args[0] + " stopped: " + (run.error?.message ?? run.signal));
+    if (run.status === null) console.error(command + " " + args[0] + " stopped: " + (run.error?.message ?? run.signal));
     process.exit(run.status ?? 124);
-  ' "$registry_attempt_seconds" view "$1" versions --json --fetch-retries=0 \
+  ' "$@"
+}
+
+# registry_view NAME: one `npm view NAME versions --json` request, killed after
+# registry_attempt_seconds.
+registry_view() {
+  run_with_timeout "$registry_attempt_seconds" npm view "$1" versions --json --fetch-retries=0 \
     --fetch-timeout="$(( registry_attempt_seconds * 1000 ))" --loglevel=silent
 }
 
@@ -145,12 +151,93 @@ promote_qualified() {
   fi
 }
 
+# Installs and registry reads fail for two kinds of reason. A transient one, a connection that
+# drops or a registry that answers 429 or 5xx, passes by itself. Any other one, such as a peer
+# dependency that cannot be met, a version the registry lists but cannot serve or a lockfile that
+# no longer matches, is the release's or the checkout's own and fails the same way again, so
+# another attempt could only hide it behind a lucky pass.
+# retry_transient makes at most install_attempts attempts, and all of them and the 2 s and 4 s
+# pauses between them end within install_budget_seconds: each attempt gets an equal share of the
+# time left, so a connection that hangs is killed and tried again.
+install_attempts=3
+install_budget_seconds=300
+# The private status retry_transient ends with once every attempt failed with a transient error.
+# The scripts translate it into the verdict cause `infrastructure` and never forward it.
+transient_status=75
+
+# The output of a failure that another attempt cannot change. It wins over transient_error: npm
+# and bun report each package on its own, so a download that failed can sit beside a conflict that
+# did not. Both patterns are the messages of npm 11 and bun 1.4; output they do not name is never
+# retried.
+candidate_error='^(npm (error|ERR!) (code (ERESOLVE|ETARGET|E404)|notarget|peer dep)'
+candidate_error+='|error: (lockfile had changes|No version matching|GET .* - 404$))'
+# The output of a failure that the network or the registry causes. Only errors count: bun prints a
+# warning for each optional package it could not download and still passes.
+transient_error='^(npm (error|ERR!) code (E429|E50[0-9]|ECONNRESET|ECONNREFUSED|ETIMEDOUT'
+transient_error+='|ESOCKETTIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH|ENETUNREACH|FETCH_ERROR)'
+transient_error+='|error: ([A-Za-z]+ downloading (package manifest|tarball)|GET .* - (429|5[0-9][0-9])$))'
+
+# transient_failure FILE...: succeed when FILE..., the output of a failed command, shows a
+# transient error and no failure that another attempt cannot change.
+transient_failure() {
+  ! grep -Eq -- "$candidate_error" "$@" && grep -Eq -- "$transient_error" "$@"
+}
+
+# retry_transient COMMAND [ARG...]: run an install or a registry read again while it fails with a
+# transient error, after a pause of 2 s and then 4 s. An attempt that outlives its share of the
+# time counts as transient. The output of every failed attempt goes to stderr and the log keeps it,
+# while stdout gets that of the attempt that passed. The status is 0 for a pass, transient_status
+# when the attempts or the time ran out, and the command's own status for any other failure, which
+# is never retried.
+retry_transient() {
+  local attempt code status deadline limit pause dir
+  (( $# > 0 )) || { echo 'Usage: retry_transient COMMAND [ARG...]' >&2; return 1; }
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/retry.XXXXXXXX") || return 1
+  deadline=$(( SECONDS + install_budget_seconds ))
+  # Unless an attempt passes or fails for good, what ran out is the attempts or the time.
+  status=$transient_status
+  for (( attempt = 1; attempt <= install_attempts; attempt++ )); do
+    limit=$(( (deadline - SECONDS) / (install_attempts - attempt + 1) ))
+    (( limit > 0 )) || break
+    code=0
+    run_with_timeout "$limit" "$@" > "$dir/out" 2> "$dir/err" || code=$?
+    if (( code == 0 )); then
+      cat -- "$dir/out"
+      cat -- "$dir/err" >&2
+      (( attempt == 1 )) ||
+        printf '%s %s passed on attempt %d of %d\n' "$1" "${2:-}" "$attempt" "$install_attempts" >&2
+      status=0
+      break
+    fi
+    cat -- "$dir/out" "$dir/err" >&2
+    if (( code != 124 )) && ! transient_failure "$dir/out" "$dir/err"; then
+      printf '%s %s failed (attempt %d of %d), not a transient error: not retried\n' \
+        "$1" "${2:-}" "$attempt" "$install_attempts" >&2
+      status=$code
+      break
+    fi
+    printf '%s %s failed (attempt %d of %d), a transient error\n' \
+      "$1" "${2:-}" "$attempt" "$install_attempts" >&2
+    pause=$(( attempt * 2 ))
+    (( attempt < install_attempts && deadline - SECONDS > pause )) || break
+    sleep "$pause"
+  done
+  rm -rf -- "$dir"
+  if (( status == transient_status )); then
+    printf '%s %s gave up on transient errors (at most %d attempts within %d s)\n' \
+      "$1" "${2:-}" "$install_attempts" "$install_budget_seconds" >&2
+  fi
+  return "$status"
+}
+
 # check_host_types SOURCE_DIR HOST_VERSION SCRATCH_DIR: type-check the production sources of
 # SOURCE_DIR against the published @opencode/* packages of a candidate host that they import and
 # the Effect its @opencode/plugin pins. The check installs them in its own copy under SCRATCH_DIR,
 # never in a scenario checkout, whose SDK the scenarios keep. tsc emits declarations into
 # SCRATCH_DIR/out, because isolatedDeclarations errors only appear then; `bun run typecheck` is no
-# substitute, as it also covers tests and uses the repository's own Effect.
+# substitute, as it also covers tests and uses the repository's own Effect. The registry read and
+# the install go through retry_transient: when they ran out of attempts, the status is
+# transient_status.
 check_host_types() {
   local source=$1 host=$2 dir=$3 imports effect name section
   local -a settings
@@ -167,7 +254,7 @@ check_host_types() {
     return 1
   }
   # Read the pin as tests/fixtures/qualify-consumer.sh does.
-  effect=$(npm view "@opencode/plugin@$host" dependencies.effect) || return 1
+  effect=$(retry_transient npm view "@opencode/plugin@$host" dependencies.effect) || return
   [[ "$effect" =~ ^$exact$ ]] || {
     printf 'Expected an exact effect dependency of @opencode/plugin@%s: %s\n' "$host" "$effect" >&2
     return 1
@@ -186,7 +273,7 @@ check_host_types() {
   (
     cd -- "$dir/source" &&
       npm pkg set "${settings[@]}" &&
-      bun install --ignore-scripts &&
+      retry_transient bun install --ignore-scripts &&
       bunx tsc -p tsconfig.build.json --outDir "$dir/out"
   )
 }
@@ -205,10 +292,14 @@ runner_stage() {
 
 # Every canary leg ends with one JSON verdict, also printed as the last line on stdout:
 # {"schema":1,"canary":"host"|"omo"|"joint","result":"pass"|"fail","stage":null|STAGE,
-#  "checks":[{"host":CLI,"omo":OMO,"qualified":BOOLEAN,"stage":null|STAGE,"result":"pass"|"fail"}]}
+#  "cause":null|CAUSE,"checks":[{"host":CLI,"omo":OMO,"qualified":BOOLEAN,"stage":null|STAGE,
+#  "cause":null|CAUSE,"result":"pass"|"fail"}]}
 # Each check is one pair of CLI and OmO versions the leg ran. STAGE is where a check failed:
-# install, identity, types, scenario or notices. The leg fails when any check fails, at the stage
-# of the first one. `qualified` is true when the manifest the leg ran with lists both versions.
+# install, identity, types, scenario or notices. CAUSE is why: infrastructure when an install or a
+# registry read failed with a transient error on every attempt (retry_transient), and candidate for
+# any other failure, so a scenario, identity or notices failure is never infrastructure. The leg
+# fails when any check fails, at the stage and for the cause of the first one. `qualified` is true
+# when the manifest the leg ran with lists both versions.
 # A leg starts its verdict once its versions are resolved, so `candidates` and a failed version
 # resolution write none.
 
@@ -230,7 +321,19 @@ verdict_plan() {
   verdict_pending=$(jq -c --arg host "$1" --arg omo "$2" '. + [{$host, $omo}]' <<< "$verdict_pending")
 }
 
-# verdict_record HOST OMO [STAGE]: a planned pair ended, failing at STAGE when one is given.
+# verdict_cause STATUS: the cause of a check that failed with STATUS, the status of its failing
+# command: infrastructure for the one retry_transient ends with after transient errors only, and
+# candidate for any other.
+verdict_cause() {
+  if (( $1 == transient_status )); then
+    echo infrastructure
+  else
+    echo candidate
+  fi
+}
+
+# verdict_record HOST OMO [STAGE [STATUS]]: a planned pair ended, failing at STAGE when one is
+# given, for the cause that the STATUS of its failing command names (candidate without one).
 verdict_record() {
   local qualified=false
   if jq -e --arg host "$1" --arg omo "$2" '
@@ -239,16 +342,18 @@ verdict_record() {
     qualified=true
   fi
   verdict_checks=$(jq -c --arg host "$1" --arg omo "$2" --arg stage "${3:-}" \
-    --argjson qualified "$qualified" '. + [{$host, $omo, $qualified,
+    --arg cause "$(verdict_cause "${4:-1}")" --argjson qualified "$qualified" \
+    '. + [{$host, $omo, $qualified,
       stage: (if $stage == "" then null else $stage end),
+      cause: (if $stage == "" then null else $cause end),
       result: (if $stage == "" then "pass" else "fail" end)}]' <<< "$verdict_checks")
   verdict_pending=$(jq -c --arg host "$1" --arg omo "$2" \
     'map(select(. != {$host, $omo}))' <<< "$verdict_pending")
 }
 
 # verdict_end STATUS: the leg's EXIT trap. A failed leg records each pair that has not ended as
-# failing at the stage the leg reached. The trap writes and prints the verdict, then exits 0 for a
-# passing leg and 1 for any failure, whatever happens to the file.
+# failing at the stage the leg reached, for the cause its STATUS names. The trap writes and prints
+# the verdict, then exits 0 for a passing leg and 1 for any failure, whatever happens to the file.
 verdict_end() {
   local status=$1 pending host omo verdict
   set +e
@@ -256,16 +361,18 @@ verdict_end() {
     pending=$(jq -r '.[] | "\(.host) \(.omo)"' <<< "$verdict_pending")
     while read -r host omo; do
       if [[ -n "$host" ]]; then
-        verdict_record "$host" "$omo" "$verdict_stage"
+        verdict_record "$host" "$omo" "$verdict_stage" "$status"
       fi
     done <<< "$pending"
   fi
   verdict=$(jq -nc --arg canary "$verdict_canary" --arg stage "$verdict_stage" \
+    --arg cause "$(verdict_cause "$status")" \
     --argjson status "$status" --argjson checks "$verdict_checks" '
     (first($checks[] | select(.result == "fail")) // null) as $failed
     | {schema: 1, canary: $canary,
       result: (if $failed == null and $status == 0 then "pass" else "fail" end),
       stage: (if $failed != null then $failed.stage elif $status != 0 then $stage else null end),
+      cause: (if $failed != null then $failed.cause elif $status != 0 then $cause else null end),
       checks: $checks}')
   if [[ -n "$verdict_file" ]] && ! printf '%s\n' "$verdict" > "$verdict_file"; then
     printf 'Could not write the verdict to %s\n' "$verdict_file" >&2
