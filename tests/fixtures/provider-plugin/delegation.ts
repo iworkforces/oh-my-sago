@@ -99,7 +99,8 @@ export const delegationScript: Script = async (request) => {
         )
       : answer("omsago ready");
   // A background agent, and a shell of the parent's own that ends only once a request carries
-  // OpenCode's report of the agent's child, so the parent waits on its own work as the child ends.
+  // OmO's last notice with OpenCode's report of the agent's child behind it, so the parent waits on
+  // its own work as the child ends.
   if (mode === "omsago_WAITING") {
     const shell = request.tools?.find((tool) => tool.name === NativeTool.Shell);
     assert.ok(shell, JSON.stringify(request.tools?.map((tool) => tool.name)));
@@ -119,19 +120,20 @@ export const delegationScript: Script = async (request) => {
           { command: `until [ -e ${waitingRelease} ]; do sleep 0.05; done`, background: true },
         ],
       );
-    const fresh = request.prompt.slice(
-      request.prompt.findLastIndex((message) => message.role === MessageRole.Assistant) + 1,
-    );
-    const reported = fresh.some(
-      (message) =>
-        message.role === MessageRole.User &&
-        message.content.some(
-          (part) =>
-            part.type === ContentKind.Text &&
-            part.text.includes('<background-result kind="subagent"'),
-        ),
-    );
-    if (reported) return call(shell.name, { command: `touch ${waitingRelease}` });
+    const fresh = request.prompt
+      .slice(request.prompt.findLastIndex((message) => message.role === MessageRole.Assistant) + 1)
+      .filter((message) => message.role === MessageRole.User)
+      .flatMap((message) =>
+        message.content.flatMap((part) => (part.type === ContentKind.Text ? [part.text] : [])),
+      )
+      .join("\n");
+    const reportAt = fresh.indexOf('<background-result kind="subagent"');
+    if (reportAt >= 0) {
+      // The model reads OmO's last notice in the same request as OpenCode's report, ahead of it.
+      const noticeAt = fresh.search(/^\[ALL BACKGROUND TASKS COMPLETE\]$/m);
+      assert.ok(noticeAt >= 0 && noticeAt < reportAt, fresh);
+      return call(shell.name, { command: `touch ${waitingRelease}` });
+    }
     const sessionID = request.headers?.[sessionHeader];
     assert.ok(
       sessionID !== undefined && sessionID !== "",
