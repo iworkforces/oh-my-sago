@@ -394,10 +394,11 @@ export class IdleHolds {
   /** Adopted children OmO last ran in a synchronous `task`, not a background one. */
   readonly #synchronous = new Set<string>();
   /**
-   * The tasks OmO reported a session runs before this bridge adopted it, as a closed bridge's tool
-   * call reports them ahead of the hand-off; they link once the bridge adopts the session.
+   * The tasks OmO reported a session runs before this bridge adopted it, each with whether a report
+   * started it, as a closed bridge's tool call reports them ahead of the hand-off; they link once
+   * the bridge adopts the session.
    */
-  readonly #unadoptedTasks = new Map<string, Set<string>>();
+  readonly #unadoptedTasks = new Map<string, Map<string, boolean>>();
   /** The tasks OmO launched from a session but could not start yet, oldest first. */
   readonly #launches = new Map<string, Launch[]>();
   /** The launch each adopted child took, until OmO reports the task the child runs. */
@@ -453,11 +454,10 @@ export class IdleHolds {
   link(sessionID: string, taskID: string, started: boolean = true): void {
     const parentID = this.#adopted.get(sessionID)?.parentID;
     if (parentID === undefined) {
-      if (!this.#stopped)
-        this.#unadoptedTasks.set(
-          sessionID,
-          (this.#unadoptedTasks.get(sessionID) ?? new Set<string>()).add(taskID),
-        );
+      if (this.#stopped) return;
+      const reported = this.#unadoptedTasks.get(sessionID) ?? new Map<string, boolean>();
+      reported.set(taskID, started || reported.get(taskID) === true);
+      this.#unadoptedTasks.set(sessionID, reported);
       return;
     }
     if (started) this.#synchronous.delete(sessionID);
@@ -832,7 +832,7 @@ export class IdleHolds {
   #linkReported(sessionID: string): void {
     const reported = this.#unadoptedTasks.get(sessionID);
     this.#unadoptedTasks.delete(sessionID);
-    for (const taskID of reported ?? []) this.link(sessionID, taskID);
+    for (const [taskID, started] of reported ?? []) this.link(sessionID, taskID, started);
   }
   /** The claimed children of a parent that OmO's notice in this prompt concerns. */
   #notified(parentID: string, text: string): string[] {
