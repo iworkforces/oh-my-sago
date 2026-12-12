@@ -59,6 +59,12 @@ to native OpenCode v2 registrations.
   rename them. A Sisyphus request that offers `task` gets the workflow as one more system part,
   or a note to report the limitation when either agent is unavailable. No other agent gets it.
   The model runs the steps, so a test checks that the IDs reach the request, never the wording.
+- [tdd.ts](tdd.ts) gives OmO's Sisyphus and Sisyphus-Junior the test-first policy as one more
+  system part of each request, under every ID `roleIDs` in [planning.ts](planning.ts) finds for
+  them, since OmO may rename them. [Server setup](../index.ts) registers it right after the domains
+  and only while `readOmoConfig` reports `tdd` on, which follows OmO: the last `sisyphus_agent`
+  section OmO keeps decides, and no section means on. No other agent gets it. The planning scenario
+  checks that the exported `tddPolicy` reaches the request, never its wording.
 
 ## Tools and values
 

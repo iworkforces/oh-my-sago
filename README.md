@@ -38,7 +38,13 @@ literal `[opencode]` key. For example:
 {
   "[opencode]": {
     "agents": {
-      "sisyphus": { "model": "openai/gpt-6.2-astra" }
+      "sisyphus": {
+        "displayName": "Sago",
+        "model": "openai/gpt-6.3-astra",
+        "variant": "xhigh",
+        "reasoning": "xhigh",
+        "reasoningEffort": "xhigh"
+      }
     }
   }
 }
@@ -56,6 +62,23 @@ or per-turn setting still takes precedence. In OmO 5.1.101, put a custom
 thinking budget in `providerOptions.thinking` under your `[opencode]` agent.
 OmO may drop a top-level `thinking` during config migration and still filters
 thinking out for models that do not support it.
+
+OmO's `sisyphus_agent.tdd` asks its plan agent for TDD-oriented planning. While it is on,
+omsago also gives Sisyphus and Sisyphus-Junior a test-first policy: write or extend a failing test
+before changing behavior, make it pass with the smallest change, then refactor. As in OmO, it is
+on unless your config turns it off:
+
+```json
+{
+  "[opencode]": {
+    "sisyphus_agent": { "tdd": false }
+  }
+}
+```
+
+OmO reads the user's file, then each project's, then the selected profile's blocks. The last
+`sisyphus_agent` section OmO keeps applies whole, so a later section that leaves out `tdd` turns it
+back on.
 
 ## [OpenCode](https://github.com/anomalyco/opencode) sidebar
 
@@ -245,8 +268,8 @@ against the pinned CLI and checks real delegation and completion. Each weekly ru
 one job per release, every stable release published after the highest listed one, in semver
 order and without prereleases or development snapshots. npm's `latest` tag no longer picks
 what runs. At most 6 releases of a package run: the oldest ones and the newest. The
-[joint check](.github/workflows/joint-compat.yml) runs queued delegation and the planning workflow
-with every listed pair, with each new release of one package and every listed version of the
+[joint check](.github/workflows/joint-compat.yml) runs queued delegation, the planning workflow
+and the test-first policy with every listed pair, with each new release of one package and every listed version of the
 other, and with the newest new pair. `bash scripts/omo-compat.sh candidates` and
 `bash scripts/joint-compat.sh candidates` print the releases or pairs a run would select as
 JSON, without installing anything. To reproduce an exact pair locally, run
