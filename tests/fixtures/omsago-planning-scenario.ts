@@ -22,12 +22,13 @@ import {
   planningModes as modes,
   prometheusPatchCase,
 } from "./provider-plugin/planning.js";
+import { tddFixture, tddReport } from "./provider-plugin/tdd.js";
 import { gptModel, testModel } from "./scripted-provider.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 const sago = f.sisyphus;
 const model = "omsago-test/scripted";
-const writeConfig = (disabledAgents: readonly string[] = []) =>
+const writeConfig = (disabledAgents: readonly string[] = [], tdd?: boolean) =>
   Bun.write(
     join(directory, ".omo", "omo.json"),
     JSON.stringify({
@@ -42,8 +43,11 @@ const writeConfig = (disabledAgents: readonly string[] = []) =>
           [OmoAgentName.Prometheus]: { model },
           [OmoAgentName.Metis]: { model, displayName: f.metis },
           [OmoAgentName.Momus]: { model, displayName: f.momus },
+          [OmoAgentName.SisyphusJunior]: { model },
           [NativeAgentName.Plan]: { model },
         },
+        categories: { quick: { model } },
+        ...(tdd === undefined ? {} : { sisyphus_agent: { tdd } }),
       },
     }),
   );
@@ -245,6 +249,26 @@ const review = (plan: string, result: string): Stage => ({
   reads: true,
 });
 const planText = (plan: string) => Bun.file(join(directory, plan)).text();
+const lastReport = (texts: readonly (string | undefined)[]) =>
+  tddReport.parse(JSON.parse(texts.at(-1) ?? "null"));
+// The parent's report, and that of each child its turn started.
+async function tddTurn(agent: string) {
+  const ran = await turn(await create(agent), tddFixture.parent);
+  const children = await Promise.all(
+    ran.children.map(async ({ id }) =>
+      lastReport(
+        assistantParts(await history(id))
+          .filter((part) => part.type === PartKind.Text)
+          .map((part) => part.text),
+      ),
+    ),
+  );
+  return { parent: lastReport(ran.texts), children };
+}
+const tddTurns = (policy: boolean) => ({
+  parent: { agent: sago, policy },
+  children: [{ agent: tddFixture.junior, policy }],
+});
 
 // Metis consults, Sisyphus interviews the user through the question tool and writes the plan
 // file, and Momus reads that file.
@@ -273,7 +297,15 @@ const build = await turn(await create(NativeAgentName.Build), goal(modes.build))
 assert.deepEqual(build.texts, [f.unguided], JSON.stringify(build));
 assert.equal(build.children.length, 0, JSON.stringify(build));
 
-await writeConfig([OmoAgentName.Momus]);
+// With no `sisyphus_agent.tdd` set, OmO's default turns it on: Sisyphus, under its custom name, and
+// the Sisyphus-Junior its category task runs get the test-first policy, and Build does not.
+assert.deepEqual(await tddTurn(sago), tddTurns(true));
+assert.deepEqual(await tddTurn(NativeAgentName.Build), {
+  parent: { agent: NativeAgentName.Build, policy: false },
+  children: [],
+});
+
+await writeConfig([OmoAgentName.Momus], false);
 await host.request("/api/location/reload", {});
 await host.waitForPlugins(sources);
 assert.ok((await getAgents()).every(({ id }) => id !== f.momus && id !== OmoAgentName.Momus));
@@ -283,6 +315,8 @@ const missing = await turn(await create(), goal(modes.unavailable));
 assert.deepEqual(missing.texts, [f.unavailable], JSON.stringify(missing));
 assert.equal(missing.children.length, 0, JSON.stringify(missing));
 assert.deepEqual(await stateFiles(), filesAfterReload);
+// `sisyphus_agent.tdd: false` takes the policy away from both.
+assert.deepEqual(await tddTurn(sago), tddTurns(false));
 
 // Prometheus writes plan Markdown only, also through the native `patch` a GPT model is offered.
 async function prometheusPatch(file: string) {
@@ -316,5 +350,9 @@ assert.equal(
 );
 
 console.log(
-  JSON.stringify({ planning: "passed", prometheusPatch: "passed" } satisfies PlanningReceipt),
+  JSON.stringify({
+    planning: "passed",
+    prometheusPatch: "passed",
+    tdd: "passed",
+  } satisfies PlanningReceipt),
 );

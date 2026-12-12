@@ -12,7 +12,21 @@ const omoConfigKey = {
   DisabledHooks: "disabled_hooks" satisfies keyof OhMyOpenCodeConfig,
   BackgroundTask: "background_task" satisfies keyof OhMyOpenCodeConfig,
   TaskTtlMs: "taskTtlMs" satisfies keyof NonNullable<OhMyOpenCodeConfig["background_task"]>,
+  SisyphusAgent: "sisyphus_agent" satisfies keyof OhMyOpenCodeConfig,
+  Tdd: "tdd" satisfies keyof SisyphusAgentConfig,
 } as const;
+
+/** Keys OmO strips from every level of a config file as it loads the file. */
+const strippedKeys: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+type SisyphusAgentConfig = NonNullable<OhMyOpenCodeConfig["sisyphus_agent"]>;
+/** The flags of OmO's `sisyphus_agent` section, each of which OmO drops unless it is a boolean. */
+const sisyphusFlags: ReadonlySet<string> = new Set([
+  "disabled",
+  "default_builder_enabled",
+  "planner_enabled",
+  "replace_plan",
+  "tdd",
+] satisfies (keyof SisyphusAgentConfig)[]);
 
 const configObject = z.record(z.string(), z.unknown());
 const hookList = z.array(z.unknown());
@@ -30,6 +44,20 @@ const projectDepth = 256;
 function configRecord(value: unknown): Record<string, unknown> | undefined {
   const parsed = configObject.safeParse(value);
   return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * A parsed value as OmO rebuilds it while loading a config file: each object from its own entries,
+ * without the keys OmO strips, so a JSON `__proto__` key leaves no prototype behind.
+ */
+function ownEntries(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((entry) => ownEntries(entry));
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !strippedKeys.has(key))
+      .map(([key, entry]) => [key, ownEntries(entry)]),
+  );
 }
 
 function isSymlink(path: string): boolean {
@@ -69,22 +97,27 @@ function userConfigDir(home: string, env: NodeJS.ProcessEnv): string {
   return contextFiles?.["agentDirOnly"] === true ? agentDir : join(home, ".omo");
 }
 
-/** OmO's config files: the user's, and each project's from the directory up to the home directory. */
+/**
+ * OmO's config files in the order it layers them: the user's, then each project's from the
+ * outermost one below the home directory down to the directory's own.
+ */
 function configFiles(directory: string, env: NodeJS.ProcessEnv): string[] {
   const realpath = (path: string) => (existsSync(path) ? realpathSync(path) : path);
   const home = resolve(env["HOME"] ?? env["USERPROFILE"] ?? process.cwd());
   const homes = [home, resolve(userInfo().homedir)];
   const realHomes = new Set(homes.map(realpath));
-  const files = [configFile(userConfigDir(home, env), false)];
+  const projects: (string | undefined)[] = [];
   let current = resolve(directory);
   for (let depth = 0; depth < projectDepth; depth += 1) {
     if (homes.includes(current) || realHomes.has(realpath(current))) break;
-    files.push(configFile(join(current, ".omo"), true));
+    projects.push(configFile(join(current, ".omo"), true));
     const parent = dirname(current);
     if (parent === current) break;
     current = parent;
   }
-  return files.filter((file) => file !== undefined);
+  return [configFile(userConfigDir(home, env), false), ...projects.reverse()].filter(
+    (file) => file !== undefined,
+  );
 }
 
 function readConfig(path: string): Record<string, unknown> | undefined {
@@ -101,7 +134,7 @@ function readConfig(path: string): Record<string, unknown> | undefined {
     disallowComments: false,
   });
   // OmO reports a config file with any parse error, and goes on without it.
-  return errors.length === 0 ? configRecord(config) : undefined;
+  return errors.length === 0 ? configRecord(ownEntries(config)) : undefined;
 }
 
 /** What of OmO's config for a directory the bridge follows. */
@@ -118,6 +151,29 @@ export interface OmoConfig {
    * can bring OmO's wait back down, so this is the longest OmO may use rather than the one it does.
    */
   readonly taskTtlMs: number;
+  /**
+   * Whether OmO's `sisyphus_agent.tdd` is on. OmO keeps the last `sisyphus_agent` section it reads
+   * whole, so a later section without `tdd` turns it back on, and no section at all leaves OmO's
+   * default, which is on.
+   */
+  readonly tdd: boolean;
+}
+
+/**
+ * The `tdd` flag of one view's `sisyphus_agent` section, or nothing when OmO drops the section. OmO
+ * drops a flag that is not a boolean, and the section too once that leaves nothing in it; a section
+ * it keeps without `tdd` has the default, which is on.
+ */
+function sectionTdd(value: unknown): boolean | undefined {
+  const section = configRecord(value);
+  if (section === undefined) return undefined;
+  const entries = Object.entries(section);
+  const kept = entries.filter(
+    ([key, flag]) => !sisyphusFlags.has(key) || typeof flag === "boolean",
+  );
+  if (entries.length > 0 && kept.length === 0) return undefined;
+  const tdd = section[omoConfigKey.Tdd];
+  return typeof tdd === "boolean" ? tdd : true;
 }
 
 /**
@@ -131,27 +187,30 @@ export function readOmoConfig(directory: string, env: NodeJS.ProcessEnv): OmoCon
     env["OCX_PROFILE"],
     profileDirectory.exec(env["OPENCODE_CONFIG_DIR"] ?? "")?.[1],
   ].find((name) => name !== undefined && name !== "");
+  const configs = configFiles(directory, env)
+    .map((path) => readConfig(path))
+    .filter((config) => config !== undefined);
+  const selected = (config: Record<string, unknown>) =>
+    profile === undefined || strippedKeys.has(profile)
+      ? undefined
+      : configRecord(configRecord(config[omoConfigKey.Profiles])?.[profile]);
+  // OmO reads every file's `[opencode]` block, then every file's block in the selected profile.
+  const views = [
+    ...configs.map((config) => configRecord(config[omoConfigKey.OpenCode])),
+    ...configs.map((config) => configRecord(selected(config)?.[omoConfigKey.OpenCode])),
+  ];
   const disabledHooks = new Set<string>();
   let taskTtlMs = omoTaskTtlMs;
-  for (const path of configFiles(directory, env)) {
-    const config = readConfig(path);
-    if (config === undefined) continue;
-    const selected =
-      profile === undefined
-        ? undefined
-        : configRecord(configRecord(config[omoConfigKey.Profiles])?.[profile]);
-    for (const view of [
-      configRecord(config[omoConfigKey.OpenCode]),
-      configRecord(selected?.[omoConfigKey.OpenCode]),
-    ]) {
-      const listed = hookList.safeParse(view?.[omoConfigKey.DisabledHooks]);
-      if (listed.success)
-        for (const hook of listed.data) if (typeof hook === "string") disabledHooks.add(hook);
-      const ttl = configRecord(view?.[omoConfigKey.BackgroundTask])?.[omoConfigKey.TaskTtlMs];
-      if (typeof ttl === "number") taskTtlMs = Math.max(taskTtlMs, ttl);
-    }
+  let tdd = true;
+  for (const view of views) {
+    const listed = hookList.safeParse(view?.[omoConfigKey.DisabledHooks]);
+    if (listed.success)
+      for (const hook of listed.data) if (typeof hook === "string") disabledHooks.add(hook);
+    const ttl = configRecord(view?.[omoConfigKey.BackgroundTask])?.[omoConfigKey.TaskTtlMs];
+    if (typeof ttl === "number") taskTtlMs = Math.max(taskTtlMs, ttl);
+    tdd = sectionTdd(view?.[omoConfigKey.SisyphusAgent]) ?? tdd;
   }
-  return { disabledHooks, taskTtlMs };
+  return { disabledHooks, taskTtlMs, tdd };
 }
 
 /**

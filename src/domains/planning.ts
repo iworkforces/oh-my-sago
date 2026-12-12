@@ -6,7 +6,8 @@ import { NativeSessionHook } from "../hooks.js";
 
 const planDirectory = ".omo/plans";
 
-function roleIDs(configured: Config["agent"], role: OmoAgentName): readonly string[] {
+/** The ids a request of OmO's `role` agent carries: its own, and the name OmO renamed it to. */
+export function roleIDs(configured: Config["agent"], role: OmoAgentName): readonly string[] {
   const canonical = configured?.[role];
   if (canonical?.["hidden"] !== true) return [role];
   // OmO creates the canonical hidden alias by shallow-copying its (possibly renamed) entry.

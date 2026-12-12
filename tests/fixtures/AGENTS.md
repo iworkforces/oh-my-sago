@@ -51,10 +51,11 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
 - [Formatter coverage](../formatter.test.ts) uses the [edit scenario](formatter-scenario.ts)
   to distinguish a native formatter run from a no-op and an OmO hashline edit.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)
-  directly with JSON on stdin. It does not use the CLI harness. It also returns the notices the
-  installed OmO builds and its idle time, so a candidate whose notice headers change fails, and the
-  hooks its factory returns when set up with a client that answers nothing, which a test compares
-  with `omoReturnedHooks` in both directions.
+  directly with JSON on stdin. It does not use the CLI harness. Each read carries OmO's
+  `sisyphus_agent.tdd`, which the test takes as on when OmO leaves it unset, as OmO's task prompts
+  do. It also returns the notices the installed OmO builds and its idle time, so a candidate whose
+  notice headers change fails, and the hooks its factory returns when set up with a client that
+  answers nothing, which a test compares with `omoReturnedHooks` in both directions.
 
 ## Build a scenario
 
@@ -250,12 +251,12 @@ ordinary pinned test suite or triggers a release.
 ## Joint upstream canary
 
 The [joint compatibility workflow](../../.github/workflows/joint-compat.yml) exercises
-queued delegation and the planning workflow with both candidate packages. Its weekly run checks the
-listed pairs and runs each pair from `bash scripts/joint-compat.sh candidates` as its own
-`exact` job: each new host with every listed OmO, each new OmO with every listed host, and the
-newest new host with the newest new OmO. The cap applies to each package before pairing. With no
-pair left, `candidates` prints "No upstream drift" on stderr and `[]` on stdout, and the
-candidate job is skipped.
+queued delegation, the planning workflow and the test-first policy with both candidate packages.
+Its weekly run checks the listed pairs and runs each pair from
+`bash scripts/joint-compat.sh candidates` as its own `exact` job: each new host with every
+listed OmO, each new OmO with every listed host, and the newest new host with the newest new OmO.
+The cap applies to each package before pairing. With no pair left, `candidates` prints
+"No upstream drift" on stderr and `[]` on stdout, and the candidate job is skipped.
 `bash scripts/joint-compat.sh listed` checks every listed host with every listed OmO. To rerun a
 known pair, use `bash scripts/joint-compat.sh exact 2.4.5 5.1.96`. Each scenario reports the actual CLI
 executable and the OmO entry resolved from the plugin source inside that CLI. Every leg runs

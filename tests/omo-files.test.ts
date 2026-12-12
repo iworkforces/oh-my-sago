@@ -25,7 +25,11 @@ interface ConfigCase {
 const omoBundle = z.object({
   taskTtlMs: z.number(),
   reads: z.array(
-    z.object({ disabledHooks: z.array(z.string()), taskTtlMs: z.number().nullable() }),
+    z.object({
+      disabledHooks: z.array(z.string()),
+      taskTtlMs: z.number().nullable(),
+      tdd: z.boolean().nullable(),
+    }),
   ),
   notices: z.array(z.string()),
   minIdleMs: z.number(),
@@ -180,6 +184,47 @@ function mixedConfigs(root: string): { home: string; project: string } {
   return { home, project };
 }
 
+/** `sisyphus_agent` sections in the user's file and its profile, and in nested projects' files. */
+function tddConfigs(root: string) {
+  const section = (value: unknown) => JSON.stringify({ "[opencode]": { sisyphus_agent: value } });
+  const home = join(root, "home");
+  const outer = join(root, "outer");
+  const inner = join(outer, "inner");
+  const dropped = join(inner, "dropped");
+  const scalar = join(inner, "scalar");
+  const kept = join(inner, "kept");
+  const reserved = join(inner, "reserved");
+  const unsafe = join(outer, "unsafe");
+  writeConfig(
+    home,
+    "omo.json",
+    JSON.stringify({
+      "[opencode]": { sisyphus_agent: { tdd: false } },
+      profiles: {
+        work: { "[opencode]": { sisyphus_agent: { replace_plan: true } } },
+        prototype: { "[opencode]": { sisyphus_agent: { tdd: true } } },
+      },
+    }),
+  );
+  writeConfig(
+    outer,
+    "omo.json",
+    JSON.stringify({
+      sisyphus_agent: { tdd: false },
+      "[opencode]": { sisyphus_agent: { planner_enabled: true } },
+    }),
+  );
+  writeConfig(inner, "omo.json", section({ tdd: false, planner_enabled: "yes" }));
+  writeConfig(dropped, "omo.json", section({ tdd: "no" }));
+  writeConfig(scalar, "omo.json", section(5));
+  writeConfig(kept, "omo.json", section({ tdd: "no", note: "kept" }));
+  writeConfig(reserved, "omo.json", section({ tdd: "no", prototype: true }));
+  // Below `outer`, whose section leaves tdd on: JSON's `__proto__` gives the parsed section a
+  // prototype, and OmO keeps the section's own entries.
+  writeConfig(unsafe, "omo.json", '{"[opencode]":{"sisyphus_agent":{"tdd":false,"__proto__":[]}}}');
+  return { home, outer, inner, dropped, scalar, kept, reserved, unsafe };
+}
+
 test("OmO's disabled hooks add up across its config files' opencode blocks and the profile's", () => {
   using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-config-"));
   const root = realpathSync(fixture.path);
@@ -188,6 +233,7 @@ test("OmO's disabled hooks add up across its config files' opencode blocks and t
   expect(readOmoConfig(inner, { HOME: home, OMO_PROFILE: "work" })).toEqual({
     disabledHooks: new Set(["user-hook", "above-hook", "opencode-hook", "profile-opencode-hook"]),
     taskTtlMs: 7_200_000,
+    tdd: true,
   });
   const otherProfile = { HOME: home, OPENCODE_CONFIG_DIR: join(root, "profiles", "other") };
   expect(disabledHooks(inner, otherProfile)).toEqual([
@@ -210,12 +256,38 @@ test("OmO skips a config file its parser rejects, and looks for a project's 256 
   expect(disabledHooks(deep, { HOME: home })).toEqual(["kept-hook"]);
 });
 
+test("OmO's last sisyphus_agent section decides tdd, which is on unless it says false", () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-tdd-"));
+  const root = realpathSync(fixture.path);
+  const { home, outer, inner, dropped, scalar, kept, reserved, unsafe } = tddConfigs(root);
+  const tdd = (directory: string, env: Readonly<Record<string, string>> = { HOME: home }) =>
+    readOmoConfig(directory, env).tdd;
+
+  expect(tdd(home)).toBe(false);
+  // A later section without `tdd` turns it back on; one outside `[opencode]` counts for nothing.
+  expect(tdd(outer)).toBe(true);
+  expect(tdd(inner)).toBe(false);
+  // OmO drops a section left with no valid flag, and keeps one that holds anything else.
+  expect(tdd(dropped)).toBe(false);
+  expect(tdd(scalar)).toBe(false);
+  expect(tdd(kept)).toBe(true);
+  // OmO strips keys such as `prototype` as it loads a file: they keep no section and no profile.
+  expect(tdd(reserved)).toBe(false);
+  expect(tdd(home, { HOME: home, OMO_PROFILE: "prototype" })).toBe(false);
+  expect(tdd(unsafe)).toBe(false);
+  // The selected profile's blocks come after every file's own.
+  expect(tdd(inner, { HOME: home, OMO_PROFILE: "work" })).toBe(true);
+  const bare = join(root, "bare");
+  expect(tdd(bare, { HOME: bare })).toBe(true);
+});
+
 test("omsago reads OmO's config files as the installed OmO does", async () => {
   using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-reader-"));
   const root = realpathSync(fixture.path);
   const nested = nestedConfigs(join(root, "nested"));
   const broken = brokenConfigs(join(root, "broken"));
   const mixed = mixedConfigs(join(root, "mixed"));
+  const tdd = tddConfigs(join(root, "tdd"));
   const agentDir = join(root, "custom-agent");
   mkdirSync(agentDir);
   writeFileSync(join(agentDir, "settings.jsonc"), '{ "contextFiles": { "agentDirOnly": true } }');
@@ -239,6 +311,18 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
     { directory: nested.inner, env: { HOME: nested.outer } },
     { directory: broken.deep, env: { HOME: broken.home } },
     { directory: mixed.project, env: { HOME: mixed.home, OMO_PROFILE: "work" } },
+    ...[
+      tdd.home,
+      tdd.outer,
+      tdd.inner,
+      tdd.dropped,
+      tdd.scalar,
+      tdd.kept,
+      tdd.reserved,
+      tdd.unsafe,
+    ].map((directory) => ({ directory, env: { HOME: tdd.home } })),
+    { directory: tdd.inner, env: { HOME: tdd.home, OMO_PROFILE: "work" } },
+    { directory: tdd.home, env: { HOME: tdd.home, OMO_PROFILE: "prototype" } },
     { directory: nested.inner, env: { HOME: nested.home, OMO_CODING_AGENT_DIR: agentDir } },
     {
       directory: nested.inner,
@@ -264,6 +348,9 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
     theirs.map((config) => config.disabledHooks),
   );
   expect(theirs.map((config) => config.taskTtlMs)).toContain(7_200_000);
+  // OmO's task prompts take TDD as on unless its config says otherwise.
+  expect(ours.map((config) => config.tdd)).toEqual(theirs.map((config) => config.tdd ?? true));
+  expect(theirs.map((config) => config.tdd)).toContain(false);
   expect(ours.slice(-3).map(({ taskTtlMs }) => taskTtlMs)).toEqual([
     3_000_000,
     3_000_000,

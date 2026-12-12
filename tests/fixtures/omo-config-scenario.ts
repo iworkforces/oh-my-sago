@@ -60,6 +60,7 @@ const validated = z.object({
   config: z.object({
     disabled_hooks: z.array(z.string()).optional(),
     background_task: z.object({ taskTtlMs: z.number().optional() }).optional(),
+    sisyphus_agent: z.object({ tdd: z.boolean().optional() }).optional(),
   }),
 });
 const reads = cases.map(({ directory, env }) => {
@@ -67,6 +68,7 @@ const reads = cases.map(({ directory, env }) => {
   return {
     disabledHooks: [...new Set(config.disabled_hooks)].sort(),
     taskTtlMs: config.background_task?.taskTtlMs ?? null,
+    tdd: config.sisyphus_agent?.tdd ?? null,
   };
 });
 // Every notice OmO builds for a task that ended: alone, as the last of its parent's tasks, and as
