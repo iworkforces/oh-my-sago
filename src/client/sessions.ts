@@ -371,14 +371,17 @@ interface Hold extends Adoption {
 /**
  * Background children whose turn the bridge holds open at its idle, and parents it reports idle
  * for OmO's notice. OpenCode reports a child's end to its parent itself as the turn ends, waking an
- * idle parent, and OmO's own notice then finds the parent busy and waits for that turn to end, up to
- * a minute. So when a child OmO created goes idle under an idle parent, its idle reaches OmO while
- * the turn waits: OmO completes the task by aborting the child, which claims the hold, and prompts
- * the parent, which releases it. The parent then wakes to OmO's notice with OpenCode's report
- * behind it. A busy root parent of a child OmO aborts reports idle until OmO's notices name every
- * child it aborted, or its last notice arrives, and OpenCode steers each notice into the running
- * turn. Each wait is bounded, after which the turn ends, or the parent reports busy, as usual.
- * Shared by one bridge's event loop, which holds and announces the idle, and its routes.
+ * idle parent or steering the report into a running turn, and OmO's own notice then finds the
+ * parent busy and waits for that turn to end, up to a minute. So the bridge holds the turn of a
+ * child OmO created that goes idle under an idle parent, and of a child running a task OmO reported
+ * that goes idle under a root parent that is busy or waits on its own work. Its idle reaches OmO
+ * while the turn waits: OmO completes the task by aborting the child, which claims the hold, and
+ * prompts the parent, which releases it. A root parent of a child OmO aborts reports idle until
+ * OmO's notices name every child it aborted, or its last notice arrives, even while its own work
+ * runs. A notice that releases a child is admitted without waking the parent, so the child's report
+ * wakes it, or reaches its running turn, right behind the notice and in the same step. Each wait is
+ * bounded, after which the turn ends, or the parent reports busy, as usual. Shared by one bridge's
+ * event loop, which holds and announces the idle, and its routes.
  */
 export class IdleHolds {
   readonly #bounds: IdleHoldBounds;
@@ -427,6 +430,10 @@ export class IdleHolds {
   }
   parentOf(sessionID: string): string | undefined {
     return this.#adopted.get(sessionID)?.parentID;
+  }
+  /** Whether an adopted child runs a background task OmO reported or launched for it. */
+  runsTask(sessionID: string): boolean {
+    return this.#tasks.has(sessionID);
   }
   /**
    * Records that an adopted child runs OmO's background task, as OmO reported, or that a session
@@ -593,17 +600,19 @@ export class IdleHolds {
    * leaves both, so a child OmO claimed while it notified the parent of a sibling still reports
    * after its own notice. A notice drops the launches of the tasks it names as finished. An adopted
    * child's first prompt is the prompt of the task OmO started in it, which pairs it with a launch.
+   * Returns whether the prompt released such a child, whose report then wakes the parent.
    */
-  prompted(sessionID: string, text: string): void {
+  prompted(sessionID: string, text: string): boolean {
     const parentID = this.#adopted.get(sessionID)?.parentID;
     if (parentID !== undefined && !this.#firstPrompts.has(sessionID)) {
       this.#firstPrompts.set(sessionID, taskPrompt(text));
       this.#pair(parentID);
     }
     for (const retry of retrySessions(text)) this.link(retry.sessionID, retry.taskID);
+    const notified = this.#notified(sessionID, text);
     if (isNotice(text)) {
       for (const taskID of finishedTasks(text)) this.#forgetLaunch(sessionID, taskID);
-      for (const childID of this.#notified(sessionID, text)) this.release(childID);
+      for (const childID of notified) this.release(childID);
       for (const [childID, hold] of this.#holds)
         if (hold.parentID === sessionID && hold.claimed)
           this.#wait(childID, hold, this.#bounds.notifyMs);
@@ -616,6 +625,7 @@ export class IdleHolds {
       }
     }
     this.release(sessionID);
+    return notified.length > 0;
   }
   /**
    * Whether a step started after an announced idle, outside the hold that announced it, so the

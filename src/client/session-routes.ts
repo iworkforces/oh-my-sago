@@ -52,9 +52,10 @@ export function sessionRoutes(
   );
   /**
    * OmO notifies a background task's parent once it completes or cancels the task by aborting the
-   * child, and waits while the parent is busy, so a root parent reports idle for that notice. Not
-   * when the parent's own work aborted the child, as a synchronous task does once it has the
-   * answer, and not for a child parent, whose status OmO reads as its own task still running.
+   * child, and waits while the parent is busy, so a root parent reports idle for that notice, also
+   * while its own background work runs. Not when the parent's own work aborted the child, as a
+   * synchronous task does once it has the answer, and not for a child parent, whose status OmO
+   * reads as its own task still running.
    */
   const noticeParent = async (request: Request, sessionID: string, caller: string | undefined) => {
     const parentID = holds.parentOf(sessionID);
@@ -150,12 +151,12 @@ export function sessionRoutes(
         Object.fromEntries(
           sessions.map((session) => [
             session.id,
-            // A session still running its own work stays busy through a notice.
+            // A session still running its own work stays busy, unless it is a root parent awaiting
+            // OmO's notice, which OmO would otherwise defer until that work ends.
             session.location.directory === context.location.directory
-              ? waits.status(
+              ? holds.status(
                   session,
-                  holds.status(session, retries.status(session)),
-                  pending.get(session.id),
+                  waits.status(session, retries.status(session), pending.get(session.id)),
                 )
               : retries.status(session, false),
           ]),

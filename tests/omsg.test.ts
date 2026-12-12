@@ -37,6 +37,7 @@ test("the real OmO factory runs its agent and skill tool on the pinned OpenCode 
     failure: "passed",
     cancellation: "passed",
     agentTasks: "passed",
+    waitingTask: "passed",
     guard: "passed",
     lifecycle: "passed",
     locations: "passed",

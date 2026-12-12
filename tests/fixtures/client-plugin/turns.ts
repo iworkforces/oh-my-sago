@@ -809,19 +809,63 @@ export async function verifyTurns(
   assert.ok(firstExecution.data, JSON.stringify(firstExecution.error));
   // The execution ended with its shell still waiting, so the shell's notice will wake the session.
   assert.equal((await client.session.status()).data?.[owner]?.type, SessionStatusKind.Busy);
-  // OmO's notice for a child it aborts leaves a parent still running its own work busy.
-  const ownerChild = await client.session.create({
-    body: { parentID: owner, title: "client idle child" },
+  // A child running a task OmO reported goes idle under the waiting parent, so its turn is held for
+  // OmO's notice. Once OmO aborts the child, the parent reports idle until the notice reaches it,
+  // and OpenCode's report of the child wakes it right behind the notice, for one step on both.
+  /** OmO's last notice to a parent, which lists each task it ran. */
+  const finalNotice = (description: string, id: string) =>
+    `<system-reminder>\n[BACKGROUND TASK COMPLETED]\n[ALL BACKGROUND TASKS COMPLETE]\n\n- \`${id}\`: ${description} [COMPLETED]\n</system-reminder>`;
+  const replyOf = (sessionID: string) => (event: LegacyEvent) =>
+    event.type === LegacyEventType.MessagePartUpdated &&
+    event.properties.part.sessionID === sessionID &&
+    event.properties.part.type === PartKind.Text &&
+    event.properties.part.text === "client boundary reply";
+  const ownerTask = await client.session.create({
+    body: { parentID: owner, title: "[quick] waited task (@explore subagent)" },
   });
-  assert.ok(ownerChild.data, JSON.stringify(ownerChild.error));
-  assert.equal((await client.session.abort({ path: { id: ownerChild.data.id } })).data, false);
-  assert.equal((await client.session.status()).data?.[owner]?.type, SessionStatusKind.Busy);
+  assert.ok(ownerTask.data, JSON.stringify(ownerTask.error));
+  const ownerTaskID = ownerTask.data.id;
+  bridge.observer.toolMetadata(owner, { sessionId: ownerTaskID, backgroundTaskId: "bg_waited" });
+  const waitedTurn = log.mark();
+  await client.session.promptAsync({
+    path: { id: ownerTaskID },
+    body: { parts: text("CLIENT_IDLE_HOLD") },
+  });
+  await log.until(idleOf(ownerTaskID), "a task's held idle under a waiting parent", waitedTurn);
+  assert.ok(isBusy(await context.session.get({ sessionID: ownerTaskID })), "the turn is held");
+  const ownerStatus = async () => (await client.session.status()).data?.[owner]?.type;
+  assert.equal(await ownerStatus(), SessionStatusKind.Busy);
+  assert.equal((await client.session.abort({ path: { id: ownerTaskID } })).data, false);
+  assert.equal(await ownerStatus(), SessionStatusKind.Idle);
+  const ownerNoticed = log.mark();
+  const ownerNotice = await client.session.promptAsync({
+    path: { id: owner },
+    body: { parts: text(finalNotice("waited task", "bg_waited")) },
+  });
+  assert.equal(ownerNotice.response.status, 204);
+  assert.equal(await ownerStatus(), SessionStatusKind.Busy);
+  await context.session.wait({ sessionID: ownerTaskID });
+  await log.until(replyOf(owner), "the waiting parent's turn on a notice and report", ownerNoticed);
+  const ownerRecords = await context.session.context({ sessionID: owner });
+  const ownerNoticeAt = ownerRecords.findIndex(
+    (record) => record.type === RecordType.User && record.text.includes("bg_waited"),
+  );
+  assert.ok(ownerNoticeAt >= 0, JSON.stringify(ownerRecords));
+  assert.deepEqual(
+    ownerRecords.flatMap((record, index) =>
+      record.type === RecordType.Synthetic && record.metadata?.["childID"] === ownerTaskID
+        ? [index]
+        : [],
+    ),
+    [ownerNoticeAt + 1],
+    JSON.stringify(ownerRecords),
+  );
   await Bun.write(`${context.location.directory}/${backgroundRelease}`, "");
   await log.until(idleOf(owner), "idle after the background shell's notice", backgrounded);
   const replies = (await client.session.messages({ path: { id: owner } })).data
     ?.flatMap((message) => message.parts)
     .filter((part) => part.type === PartKind.Text && part.text === "client boundary reply");
-  assert.equal(replies?.length, 2, JSON.stringify(replies));
+  assert.equal(replies?.length, 3, JSON.stringify(replies));
   assert.equal(
     log.since(backgrounded, owner).filter((event) => event.type === LegacyEventType.SessionIdle)
       .length,
@@ -1111,6 +1155,44 @@ export async function verifyTurns(
     JSON.stringify(busyRecords),
   );
   assert.equal((await reports(busy)).length, 1);
+
+  // A child running a task OmO reported is held under a busy root parent too, so OmO's notice
+  // reaches the running turn at the same step as OpenCode's report, right ahead of it.
+  const tasked = await family("[quick] steered task (@explore subagent)");
+  bridge.observer.toolMetadata(tasked.parent, {
+    sessionId: tasked.child,
+    backgroundTaskId: "bg_steered",
+  });
+  const taskTurn = model.hold();
+  const tasking = log.mark();
+  await client.session.promptAsync({
+    path: { id: tasked.parent },
+    body: { parts: text("CLIENT_HOLD steered parent") },
+  });
+  await taskTurn.entered;
+  await client.session.promptAsync({
+    path: { id: tasked.child },
+    body: { parts: text("CLIENT_STEERED") },
+  });
+  await log.until(idleOf(tasked.child), "a task's held idle under a busy parent", tasking);
+  assert.ok(isBusy(await context.session.get({ sessionID: tasked.child })), "the turn is held");
+  assert.equal((await client.session.abort({ path: { id: tasked.child } })).data, false);
+  assert.equal((await client.session.status()).data?.[tasked.parent]?.type, SessionStatusKind.Idle);
+  const taskNotice = await client.session.promptAsync({
+    path: { id: tasked.parent },
+    body: { parts: text(finalNotice("steered task", "bg_steered")) },
+  });
+  assert.equal(taskNotice.response.status, 204);
+  // The child's execution settles only once OpenCode delivered its report to the parent.
+  await context.session.wait({ sessionID: tasked.child });
+  taskTurn.release();
+  await log.until(idleOf(tasked.parent), "the busy parent's turn on a notice and report", tasking);
+  const taskRecords = await context.session.context({ sessionID: tasked.parent });
+  const taskAt = taskRecords.findIndex(
+    (record) => record.type === RecordType.User && record.text.includes("bg_steered"),
+  );
+  assert.ok(taskAt >= 0, JSON.stringify(taskRecords));
+  assert.deepEqual(await reports(tasked), [taskAt + 1], JSON.stringify(taskRecords));
 
   // OmO records a notice it wants answered without a reply while the parent was active moments
   // ago, and the parent wakes for it at once. Sent again once answered, it is not recorded twice.
