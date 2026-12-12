@@ -4,7 +4,7 @@
 [![npm version](https://img.shields.io/npm/v/omsago?label=npm)](https://www.npmjs.com/package/omsago)
 
 `oh-my-sago` (`omsago`) is an [OpenCode](https://github.com/anomalyco/opencode) server plugin that runs the installed
-[oh-my-opencode](https://github.com/code-yeongyu/oh-my-opencode) runtime through a compatibility bridge. It reuses `OmO's` agents,
+[oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) runtime through a compatibility bridge. It reuses `OmO's` agents,
 prompts, tools, hooks, and managers.
 
 ## Installation
@@ -26,7 +26,7 @@ the `omsago@1.1.121` postinstall script, you can leave it blocked: it only creat
 If you installed omsago globally with npm, run `omsago --version` to check that installed version.
 
 Use a specific version such as
-`omsago` to pin it. Do not load either `oh-my-opencode` or `oh-my-openagent`
+`omsago` to pin it. Do not load `oh-my-openagent`
 alongside `omsago`; it starts OmO itself. [OpenCode](https://github.com/anomalyco/opencode) watches for config changes.
 To force a reload, run `/reload` in the TUI or `opencode reload` from a shell.
 
@@ -127,17 +127,20 @@ did not select a named reasoning variant. No tmux configuration is needed.
   background shell or a Code Mode script that outlived its call, and that
   work's notice wakes the session again. omsago holds back `session.idle` and
   keeps reporting the session busy until it goes idle with none of its own work
-  left. Otherwise OmO would complete a background task early, then abort and
-  delete its session while the subagent was still working.
+  left, except to let a root parent take OmO's notice, as described below.
+  Otherwise OmO would complete a background task early, then abort and delete
+  its session while the subagent was still working.
 - [OpenCode](https://github.com/anomalyco/opencode) reports a finished subagent to its parent by itself, and that report
   wakes an idle parent at once. OmO's background task notice would then find the
   parent busy and wait for that turn to end, for up to a minute. So when a child
-  session that OmO created goes idle while its parent is idle, omsago sends OmO
-  the child's `session.idle` and `idle` status first and holds the child's turn
-  open. OmO completes the task by aborting the child, which answers `false` and
-  leaves the turn alone, then prompts the parent with its notice. That notice,
-  and no other prompt to the parent, ends the hold, so the parent wakes to OmO's
-  notice with [OpenCode](https://github.com/anomalyco/opencode)'s report right behind it. A notice that names only other
+  session that OmO created goes idle while its parent is idle, or a child running
+  a task OmO's tools reported goes idle while its root parent is busy or waits on
+  its own background work, omsago sends OmO the child's `session.idle` and `idle`
+  status first and holds the child's turn open. OmO completes the task by
+  aborting the child, which answers `false` and leaves the turn alone, then
+  prompts the parent with its notice. That notice, and no other prompt to the
+  parent, ends the hold, so the model reads OmO's notice with [OpenCode](https://github.com/anomalyco/opencode)'s report
+  right behind it, in the same step. A notice that names only other
   tasks leaves the child held for its own. omsago tells tasks apart by the id
   OmO's tools report for the child, or name in a retry notice, and otherwise by
   the description in the child's title. A task OmO launched before it could
@@ -176,17 +179,20 @@ did not select a named reasoning variant. No tmux configuration is needed.
   disables its `background-notification` hook, OmO sends no notices, so omsago
   holds no child's idle. omsago reads OmO's config files the way OmO 5.1.96
   does, with the same JSONC parser, and leaves out a file OmO cannot parse.
-- When OmO aborts a child it created while the child's root parent is busy, the
-  parent reports `idle` to OmO until OmO's notices have named every child it
-  aborted this way, or its last notice arrives, the one OmO sends once none of
-  the parent's tasks still runs. The wait lasts at most 6 seconds past the
-  latest such abort or notice. Other prompts to the parent, and notices of
-  other tasks, leave it reporting `idle`. OmO then sends the notice at once
-  instead of waiting for the parent's turn to end, and [OpenCode](https://github.com/anomalyco/opencode) steers it into
-  that turn. This also covers a child that finishes while its parent is busy
-  with another child's report. An abort from the parent's own work, such as a
-  synchronous `task` collecting its result, leaves the parent's status alone,
-  and a parent still running its own background work keeps reporting busy.
+- When OmO aborts a child it created while the child's root parent is busy or
+  waits on its own background work, the parent reports `idle` to OmO until OmO's
+  notices have named every child it aborted this way, or its last notice
+  arrives, the one OmO sends once none of the parent's tasks still runs. The
+  wait lasts at most 6 seconds past the latest such abort or notice. Other
+  prompts to the parent, and notices of other tasks, leave it reporting `idle`.
+  OmO then sends the notice at once instead of waiting for the parent's turn or
+  work to end, and [OpenCode](https://github.com/anomalyco/opencode) steers it into a running turn. This also covers a child
+  that finishes while its parent is busy with another child's report. An abort
+  from the parent's own work, such as a synchronous `task` collecting its
+  result, leaves the parent's status alone, and a parent that is itself a
+  child keeps reporting busy while its own work runs. When several children
+  finish at once, a later one whose notice takes longer than these bounds
+  still reports first.
 - OmO records a background notice without a reply when the parent was active
   moments ago, then sends it again a few seconds later to wake the parent,
   alone or merged with newer notices. When OmO wants the notice answered,
@@ -443,6 +449,6 @@ localhost ports. They close owned servers and remove temporary scenario roots.
 `dist/` is generated by the build; the package exports both its root and `/server`
 entry points from `dist/index.js`.
 
-The bridge is MIT-licensed. `oh-my-opencode` remains a separate dependency under
-its [Sustainable Use License](https://github.com/code-yeongyu/oh-my-opencode/blob/dev/LICENSE.md);
+The bridge is MIT-licensed. `oh-my-openagent` remains a separate dependency under
+its [Sustainable Use License](https://github.com/code-yeongyu/oh-my-openagent/blob/dev/LICENSE.md);
 this repository's license does not relicense upstream code.
