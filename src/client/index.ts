@@ -96,6 +96,8 @@ type Route = (request: Request) => Promise<Response>;
 
 /** The ids in the metadata of an OmO tool call that starts, continues or reads a background task. */
 const backgroundTask = z.object({ sessionId: z.string(), backgroundTaskId: z.string() });
+/** That metadata as OmO starts or continues the task, with its prompt, which a read lacks. */
+const startedTask = backgroundTask.extend({ prompt: z.string() });
 /** The same metadata of a task OmO launched but has not started, which names no session yet. */
 const launchedTask = z.object({
   backgroundTaskId: z.string(),
@@ -254,6 +256,7 @@ const parkedHandOff = z.object({
         created: z.number(),
         title: z.string().nullable(),
         tasks: z.array(z.string()),
+        synchronous: z.boolean().optional(),
         assigned: z.object({ launch: handedLaunch, order: z.number() }).nullable(),
         started: z.boolean(),
         firstPrompt: z.string().nullable(),
@@ -707,7 +710,11 @@ export function createClientBridge(
     toolMetadata(sessionID, metadata) {
       const task = backgroundTask.safeParse(metadata);
       if (task.success) {
-        holds.link(task.data.sessionId, task.data.backgroundTaskId);
+        holds.link(
+          task.data.sessionId,
+          task.data.backgroundTaskId,
+          startedTask.safeParse(metadata).success,
+        );
         return;
       }
       const sync = syncTask.safeParse(metadata);

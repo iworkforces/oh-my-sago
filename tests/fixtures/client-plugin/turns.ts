@@ -1194,6 +1194,41 @@ export async function verifyTurns(
   assert.ok(taskAt >= 0, JSON.stringify(taskRecords));
   assert.deepEqual(await reports(tasked), [taskAt + 1], JSON.stringify(taskRecords));
 
+  // OmO can continue that child in a synchronous `task`, which ends within the parent's turn and
+  // owes no notice, so its idle is not held although the child ran a background task before.
+  const continuedTurn = model.hold();
+  const syncing = log.mark();
+  await client.session.promptAsync({
+    path: { id: tasked.parent },
+    body: { parts: text("CLIENT_HOLD syncing parent") },
+  });
+  await continuedTurn.entered;
+  bridge.observer.toolMetadata(tasked.parent, {
+    sync: true,
+    sessionId: tasked.child,
+    taskId: tasked.child,
+  });
+  // A read of the earlier task's output names the child again, but starts no background task.
+  bridge.observer.toolMetadata(tasked.parent, {
+    backgroundTaskId: "bg_steered",
+    agent: "explore",
+    description: "steered task",
+    sessionId: tasked.child,
+    taskId: tasked.child,
+  });
+  await client.session.promptAsync({
+    path: { id: tasked.child },
+    body: { parts: text("CLIENT_CONTINUED") },
+  });
+  await log.until(idleOf(tasked.child), "a continued task's idle under a busy parent", syncing);
+  assert.ok(
+    !isBusy(await context.session.get({ sessionID: tasked.child })),
+    "the turn was not held",
+  );
+  await context.session.wait({ sessionID: tasked.child });
+  continuedTurn.release();
+  await log.until(idleOf(tasked.parent), "the parent's turn after a continued task", syncing);
+
   // OmO records a notice it wants answered without a reply while the parent was active moments
   // ago, and the parent wakes for it at once. Sent again once answered, it is not recorded twice.
   const repeated = await create();
