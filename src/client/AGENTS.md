@@ -79,9 +79,14 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 - An abort of a held child claims the hold instead of interrupting the native turn.
   Keep the waits for the claim and the parent's notice bounded.
 - Under a busy parent, or one waiting on its own work, hold only a root parent's child that
-  runs a task OmO reported (`IdleHolds.runsTask`): a synchronous task's child ends inside its
-  parent's turn. A notice that releases a held child is admitted with `resume: false`, so the
-  child's report wakes the parent, or reaches its running turn, right behind it in one step.
+  runs a background task OmO reported (`IdleHolds.runsTask`): a synchronous task's child ends
+  inside its parent's turn, also when OmO continues a former background child synchronously,
+  until OmO starts or continues a background task in it again; a `background_output` read
+  carries no prompt and does not count. A notice that releases a held child is admitted with
+  `resume: false`, so the child's report wakes the parent, or reaches its running turn, right
+  behind it in one step. OpenCode 2.5.1 has no hook before a step promotes the inbox, so a
+  running turn that starts a step in the millisecond or so between the two admissions still
+  takes the notice one step ahead.
   When `IdleHolds.prompted` released nothing because the hold ended first, the prompt route
   wakes the parent by the notice's admission id unless a turn already took it in.
 - Link a background child to its OmO task before OmO claims it idle. Task metadata and a

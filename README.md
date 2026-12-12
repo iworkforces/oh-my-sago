@@ -134,13 +134,17 @@ did not select a named reasoning variant. No tmux configuration is needed.
   wakes an idle parent at once. OmO's background task notice would then find the
   parent busy and wait for that turn to end, for up to a minute. So when a child
   session that OmO created goes idle while its parent is idle, or a child running
-  a task OmO's tools reported goes idle while its root parent is busy or waits on
-  its own background work, omsago sends OmO the child's `session.idle` and `idle`
+  a background task OmO's tools reported, and not since continued in a
+  synchronous `task`, goes idle while its root parent is busy or waits on its
+  own background work, omsago sends OmO the child's `session.idle` and `idle`
   status first and holds the child's turn open. OmO completes the task by
   aborting the child, which answers `false` and leaves the turn alone, then
   prompts the parent with its notice. That notice, and no other prompt to the
   parent, ends the hold, so the model reads OmO's notice with [OpenCode](https://github.com/anomalyco/opencode)'s report
-  right behind it, in the same step. A notice that names only other
+  right behind it, in the same step. A busy parent's turn can still start a
+  step in the millisecond or so between the notice and the report, and then
+  reads the notice one step early: [OpenCode](https://github.com/anomalyco/opencode) hands a running turn its new input
+  at each step with no plugin hook to wait on. A notice that names only other
   tasks leaves the child held for its own. omsago tells tasks apart by the id
   OmO's tools report for the child, or name in a retry notice, and otherwise by
   the description in the child's title. A task OmO launched before it could

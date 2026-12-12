@@ -288,7 +288,8 @@ export function promptRoutes(
       // OmO records a notice it wants answered without a reply while the parent was active moments
       // ago, and wakes the parent for it seconds later. The parent wakes for it now, unless the
       // notice releases a child: OpenCode's report of that child then wakes the parent, or reaches
-      // its running turn, right behind the notice, so the model reads both in one step.
+      // its running turn, right behind the notice, so the model reads both in one step, unless that
+      // turn starts a step between the two.
       resume: wake && !holds.reports(sessionID, text),
     };
     const hidden = hideMarkers(text);
