@@ -74,9 +74,14 @@
   fails the typecheck. The part reaches OmO's hooks as a `snapshot` part, like compaction and
   effort parts, and returns as the native part: an edit to it is rejected like any edit that can't
   be represented, while edits to the known parts of its message apply. A tool result of an unknown
-  kind hides its call the same way. A message of an unknown role keeps its place, id, metadata and
-  content, shows OmO opaque parts only, and takes no part in tool pairing; in its turn it sits
-  with the user and system messages, after the tool results.
+  kind hides its call the same way. A message of an unknown role keeps its id, metadata and
+  content, shows OmO opaque parts only, and takes no part in tool pairing. It also keeps its exact
+  position, unlike a user or system message, which still follows its turn's tool results.
+  `answerTurn` returns it apart, with the message before it in its turn, and `restoreTurns` puts
+  it directly after the output message standing for that message: the assistant's message as
+  rebuilt, what a tool message's first result batch became, a user or system message itself, or a
+  previous message of an unknown role. One that led its turn goes first. One that followed a tool
+  message left without results goes after the turn's last repaired message.
 - `cleanInternalPrompts` removes markers, dedupes reminder blocks and already-returned
   child answers, and keeps a repeated notice if dropping it would leave the turn with
   nothing to answer. Across turns, only OmO's repeated reminders are deduped.

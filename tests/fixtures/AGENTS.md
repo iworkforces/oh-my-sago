@@ -52,7 +52,9 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   to distinguish a native formatter run from a no-op and an OmO hashline edit.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)
   directly with JSON on stdin. It does not use the CLI harness. It also returns the notices the
-  installed OmO builds and its idle time, so a candidate whose notice headers change fails.
+  installed OmO builds and its idle time, so a candidate whose notice headers change fails, and the
+  hooks its factory returns when set up with a client that answers nothing, which a test compares
+  with `omoReturnedHooks` in both directions.
 
 ## Build a scenario
 
@@ -140,9 +142,16 @@ when an install, or the registry read of the `types` check, still failed with a 
 after its last attempt, and `candidate` for every other failure, so a `scenario`, `identity` or
 `notices` failure is never infrastructure. A passing check and leg have a `null` stage and cause.
 `retry_transient` in [compat-versions.sh](../../scripts/compat-versions.sh) runs every
-`bun install` and `npm install` of the three runners and that registry read: at most 3 attempts
-within 300 s, each attempt limited to an equal share of the time left, so a hanging connection is
-killed and tried again. It prints every failed attempt to the log and retries only output it
+`bun install` and `npm install` of the three runners and that registry read: at most 3 attempts,
+the count of a registry listing, each killed after 100 s so a hanging connection is tried again.
+The retries of all the commands of one leg share a single 300 s budget that starts when the script
+sources the helper, and the `$(...)` that reads the `effect` pin sees the same clock. The first
+attempt of every command always runs. A further one runs only while the budget leaves room for the
+2 s or 4 s pause before it, and takes at most the time that is left. Once the budget is spent, each
+later command gets exactly one attempt, and a transient failure then ends with the cause
+`infrastructure`. A leg therefore spends at most 300 s on retries plus 100 s for each command after
+the first: 600 s for a leg of four commands, the most one candidate has, against the 20 minutes of
+every job. It prints every failed attempt to the log and retries only output it
 recognizes as a network or registry error, such as npm's `ECONNRESET` or `E503` and bun's
 `ConnectionClosed downloading` or `GET ... - 503`. An unmet peer, a version the registry lists but
 cannot resolve, a `404`, a frozen lockfile that no longer matches and any output it does not name
@@ -263,9 +272,15 @@ check for an added host, the OmO check for an added OmO, and the joint check for
 addition creates with the other package's listed versions. A change that adds nothing skips the
 three jobs, so no matrix is empty, and a failing leg fails CI, which keeps the release workflow
 from publishing. The base is the pull request's base commit, or for a push its previous tip. A
-manual run, a branch's first push and a push whose previous tip left the checkout use the merge base
-with the default branch. A push to the default branch without its previous tip fails the job, as
-does any base it cannot read: an unknown base never reads as nothing added.
+manual run, a branch's first push and a push to another branch whose previous tip left the checkout
+use the merge base with the default branch. A change with no earlier commit to compare with does
+not fail the job: a push to the default branch whose previous tip is zeros or left the checkout (a
+first push or a force push), and a push or manual run that has no merge base with
+`origin/<default branch>`, log that and use an empty base. Every version the manifest lists then
+counts as added and every matching leg runs, a superset of what changed and never nothing. A base
+commit that exists but whose `package.json` or `qualified` list cannot be read still fails the job,
+as does a pull request whose base is missing: an unknown base never reads as nothing added. A
+manual run on the default branch compares HEAD with itself and adds nothing.
 
 The legs take the same inputs through `workflow_call` as on dispatch. A called run reports its
 caller's event name, so their job conditions and matrices follow the version inputs, never

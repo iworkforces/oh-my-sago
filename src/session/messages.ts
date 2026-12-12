@@ -22,6 +22,7 @@ import {
   answerTurn,
   isUnknownKind,
   isUnknownRole,
+  type KeptMessage,
   pairResults,
   type RequestMessage,
   type RequestPart,
@@ -257,24 +258,55 @@ function message(
   }
 }
 
+/**
+ * Puts each message of an unknown role back directly after the output message standing for the
+ * message it followed, which for a run of them is the one before. One that led its turn goes
+ * first. One whose predecessor has no output message, such as a tool message left without
+ * results, follows `fallback`, the last repaired message, behind any that went there before it.
+ */
+function keepInPlace(
+  known: readonly RequestMessage[],
+  kept: readonly KeptMessage[],
+  standing: ReadonlyMap<RequestMessage, RequestMessage>,
+  fallback: RequestMessage | undefined,
+): RequestMessage[] {
+  const stands = new Map(standing);
+  const following = new Map<RequestMessage | undefined, RequestMessage[]>();
+  for (const { native, after } of kept) {
+    const anchor = after === undefined ? undefined : (stands.get(after) ?? fallback);
+    const group = following.get(anchor);
+    if (group === undefined) following.set(anchor, [native]);
+    else group.push(native);
+    stands.set(native, native);
+  }
+  const place = (current: RequestMessage): RequestMessage[] => [
+    current,
+    ...(following.get(current) ?? []).flatMap(place),
+  ];
+  return [...(following.get(undefined) ?? []).flatMap(place), ...known.flatMap(place)];
+}
+
 function restoreTurns(
   messages: readonly RequestMessage[],
   pairing: RestoredPairing,
 ): RequestMessage[] {
   return splitTurns(messages).flatMap((turn) => {
-    const { assistant, batches, rest } = answerTurn(turn, pairing);
+    const { assistant, batches, rest, kept } = answerTurn(turn, pairing);
     const repaired: RequestMessage[] = [];
+    // The output message that stands for each known native message of the turn.
+    const standing = new Map<RequestMessage, RequestMessage>();
     if (assistant !== undefined) {
       const { native, content } = assistant;
-      repaired.push(
+      const rebuilt =
         content.length === native.content.length
           ? native
           : withNativeParts(
               new AssistantMessage({ role: native.role, content: [] }),
               content,
               nativeFields(native),
-            ),
-      );
+            );
+      repaired.push(rebuilt);
+      standing.set(native, rebuilt);
     }
     const claimed = new Set<RequestMessage>();
     for (const { native, content } of batches) {
@@ -286,18 +318,20 @@ function restoreTurns(
           content.every((part, index) => part === owner.content[index])
         ) {
           repaired.push(owner);
+          standing.set(owner, owner);
           continue;
         }
       }
-      repaired.push(
-        withNativeParts(
-          new ToolMessage({ role: MessageRole.Tool, content: [] }),
-          content,
-          owner === undefined ? undefined : nativeFields(owner),
-        ),
+      const rebuilt = withNativeParts(
+        new ToolMessage({ role: MessageRole.Tool, content: [] }),
+        content,
+        owner === undefined ? undefined : nativeFields(owner),
       );
+      repaired.push(rebuilt);
+      if (owner !== undefined) standing.set(owner, rebuilt);
     }
-    return [...repaired, ...rest];
+    for (const native of rest) standing.set(native, native);
+    return keepInPlace([...repaired, ...rest], kept, standing, repaired.at(-1));
   });
 }
 

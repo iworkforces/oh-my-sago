@@ -13,6 +13,7 @@ import { z } from "zod";
 import { finishedTasks, isNotice, unknownNoticeHeaders } from "../src/client/notices.js";
 import { omoTaskTtlMs, readOmoConfig, stoppedSince } from "../src/client/omo-files.js";
 import { defaultIdleHoldBounds } from "../src/client/sessions.js";
+import { omoReturnedHooks, routedLegacyHooks } from "../src/hooks.js";
 import { restrictOmoToolPrompt } from "../src/session/omo-tool-prompt.js";
 import { retainedNotices } from "../src/toast.js";
 
@@ -29,9 +30,13 @@ const omoBundle = z.object({
   notices: z.array(z.string()),
   minIdleMs: z.number(),
   toolPrompt: z.string(),
+  hooks: z.array(z.string()),
 });
 
-/** Runs the installed OmO's own config reader over the cases, with what else its bundle exposes. */
+/**
+ * Runs the installed OmO's own config reader over the cases, with what else its bundle exposes and
+ * the hooks its factory returns.
+ */
 async function readWithOmo(root: string, cases: readonly ConfigCase[]) {
   const child = Bun.spawn(
     [
@@ -282,6 +287,25 @@ test("omsago knows every header of the installed OmO's notices and waits as long
   // Each notice names the task that ended by its id, which releases the child running it.
   expect(notices.filter((notice) => finishedTasks(notice).length === 0)).toEqual([]);
   expect(minIdleMs).toBe(defaultIdleHoldBounds.minTaskMs);
+}, 60_000);
+
+test("the routed hooks omsago expects OmO to return are the ones the installed OmO returns", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-hooks-"));
+  const { hooks } = await readWithOmo(realpathSync(fixture.path), []);
+
+  // Hooks OmO returns that omsago does not route, such as the ones in `unsupportedLegacyHooks`,
+  // are no part of the baseline.
+  const routed = new Set(hooks.filter((hook) => routedLegacyHooks.has(hook)));
+  const baseline = {
+    omoReturnsButBaselineLacks: [...routed].filter((hook) => !omoReturnedHooks.has(hook)).sort(),
+    baselineHasButOmoDoesNotReturn: [...omoReturnedHooks]
+      .filter((hook) => !routed.has(hook))
+      .sort(),
+  };
+  expect(
+    baseline,
+    `omoReturnedHooks in src/hooks.ts differs from the routed hooks the installed OmO returns. Update it, and the OmO version its comment names, together with the qualified OmO version.`,
+  ).toEqual({ omoReturnsButBaselineLacks: [], baselineHasButOmoDoesNotReturn: [] });
 }, 60_000);
 
 test("OmO's cached tool inventory is filtered for each request", async () => {

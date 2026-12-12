@@ -101,31 +101,37 @@ jobs:
               fi
               ;;
           esac
+          # A change with no earlier commit to compare with has an empty base: every version the
+          # manifest lists counts as added, so every matching leg runs, never none of them.
+          no_base=
           if [[ -z "$base" && "$EVENT_NAME" != pull_request ]]; then
             # A manual run, or a push without a usable previous commit, is compared with the point
-            # where its branch left the default branch. The default branch has no such point, so a
-            # push to it cannot say what it added, and the step fails.
+            # where its branch left the default branch. The default branch has no such point, and
+            # a history that shares no commit with it has none either.
             if [[ "$EVENT_NAME" == push && "$REF_NAME" == "$DEFAULT_BRANCH" ]]; then
-              echo "The previous tip of $DEFAULT_BRANCH is not in the checkout, so what this push added to the qualified list is unknown" >&2
-              exit 1
+              no_base="the previous tip of $DEFAULT_BRANCH is not in the checkout"
+            elif ! base=$(git merge-base HEAD "origin/$DEFAULT_BRANCH" 2> /dev/null); then
+              no_base="HEAD and origin/$DEFAULT_BRANCH have no merge base"
             fi
-            base=$(git merge-base HEAD "origin/$DEFAULT_BRANCH") || {
-              echo "HEAD and origin/$DEFAULT_BRANCH share no commit to compare the qualified list with" >&2
-              exit 1
-            }
           fi
 
-          # An unreadable base never means that nothing was added.
-          base_manifest=$(mktemp)
-          if ! git cat-file -e "$base^{commit}" 2> /dev/null ||
-            ! git show "$base:package.json" > "$base_manifest"; then
-            echo "Cannot read package.json at '$base', the base of this $EVENT_NAME run, so what it added to the qualified list is unknown" >&2
-            exit 1
-          fi
-          if ! base_hosts=$(qualified_versions "$base_manifest" @opencode/cli) ||
-            ! base_omos=$(qualified_versions "$base_manifest" oh-my-opencode); then
-            echo "The qualified list at $base is unreadable, so what this run added to it is unknown" >&2
-            exit 1
+          if [[ -n "$no_base" ]]; then
+            echo "There is no earlier commit to compare the qualified list with ($no_base), so every version it lists counts as added"
+            base_hosts=
+            base_omos=
+          else
+            # An unreadable base never means that nothing was added.
+            base_manifest=$(mktemp)
+            if ! git cat-file -e "$base^{commit}" 2> /dev/null ||
+              ! git show "$base:package.json" > "$base_manifest"; then
+              echo "Cannot read package.json at '$base', the base of this $EVENT_NAME run, so what it added to the qualified list is unknown" >&2
+              exit 1
+            fi
+            if ! base_hosts=$(qualified_versions "$base_manifest" @opencode/cli) ||
+              ! base_omos=$(qualified_versions "$base_manifest" oh-my-opencode); then
+              echo "The qualified list at $base is unreadable, so what this run added to it is unknown" >&2
+              exit 1
+            fi
           fi
           hosts=$(qualified_versions package.json @opencode/cli)
           omos=$(qualified_versions package.json oh-my-opencode)
@@ -152,7 +158,7 @@ jobs:
           new_hosts=$(jq -Rnc '[inputs | select(length > 0)]' <<< "$new_hosts")
           new_omos=$(jq -Rnc '[inputs | select(length > 0)]' <<< "$new_omos")
           printf 'Compared with %s: added hosts %s, added OmO %s, pairs %s\n' \
-            "$base" "$new_hosts" "$new_omos" "$pairs"
+            "${base:-nothing}" "$new_hosts" "$new_omos" "$pairs"
           {
             echo "hosts=$new_hosts"
             echo "omos=$new_omos"
