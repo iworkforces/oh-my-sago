@@ -4,6 +4,7 @@ import { legacySkill } from "./client/discovery.js";
 import { createClientBridge } from "./client/index.js";
 import { readOmoConfig } from "./client/omo-files.js";
 import { registerDomains } from "./domains/index.js";
+import { registerTdd } from "./domains/tdd.js";
 import { forgetWarning, warnOnce } from "./drift.js";
 import { LegacyTool, ToastVariant } from "./enums.js";
 import { driftedHookSet, routedLegacyHooks, unsupportedLegacyHooks } from "./hooks.js";
@@ -129,6 +130,7 @@ const plugin: Plugin.Plugin = Plugin.define({
       bridge.observer,
     );
     stack.defer(domains.dispose);
+    if (omo.tdd) stack.defer(await registerTdd(context, config.data.agent));
     stack.defer(
       await registerSessions(
         context,

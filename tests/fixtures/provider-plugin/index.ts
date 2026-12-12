@@ -26,6 +26,7 @@ import { agentModelPrompt } from "../identities.js";
 import { tuningPrompt } from "../omsago-tuning.js";
 import { delegationScript } from "./delegation.js";
 import { planningAgentHeader, planningScript } from "./planning.js";
+import { tddScript } from "./tdd.js";
 
 export const reloadFixture = {
   launch: "Launch the held reload child",
@@ -45,6 +46,8 @@ function prompted(request: Parameters<Script>[0], text: string): boolean {
 const script: Script = async (request) => {
   const planning = planningScript(request);
   if (planning !== undefined) return planning;
+  const tdd = tddScript(request);
+  if (tdd !== undefined) return tdd;
   if (prompted(request, "omsago_GUARD")) {
     if (request.prompt.some((message) => message.role === MessageRole.Tool))
       return answer("guard checked");

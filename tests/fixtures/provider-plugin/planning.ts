@@ -40,7 +40,11 @@ export const prometheusPatchCase = "Prometheus patch case:";
 
 const f = planningFixture;
 
-function call(toolName: string, input: unknown, toolCallId: string): Awaited<ReturnType<Script>> {
+export function call(
+  toolName: string,
+  input: unknown,
+  toolCallId: string,
+): Awaited<ReturnType<Script>> {
   return {
     ...answer(""),
     content: [{ type: ContentKind.ToolCall, toolCallId, toolName, input: JSON.stringify(input) }],
