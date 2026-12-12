@@ -14,7 +14,12 @@ import {
 import { cliHost } from "./cli-host.js";
 import { agentModelPrompt } from "./identities.js";
 import { highModel } from "./scripted-provider.js";
-import { verifyAgentTasks, verifyDelegation, writeDelegationConfig } from "./omsago-delegation.js";
+import {
+  verifyAgentTasks,
+  verifyDelegation,
+  verifyWaitingTask,
+  writeDelegationConfig,
+} from "./omsago-delegation.js";
 import { verifyGuard, verifyLifecycle } from "./omsago-lifecycle.js";
 import { verifyLocations } from "./omsago-locations.js";
 import type { MainReceipt } from "./omsago-receipts.js";
@@ -240,6 +245,7 @@ for (const agent of [modelAgent, undefined]) {
 const delegation = await verifyDelegation(host, selected.id);
 // OmO's own primary agents deny call_omo_agent, which the user's own agent may call.
 const agentTasks = await verifyAgentTasks(host, defaultAgent);
+const waitingTask = await verifyWaitingTask(host, defaultAgent);
 const guard = await verifyGuard(host, selected.id, directory);
 const lifecycle = await verifyLifecycle(host, directory, sources);
 const locations = await verifyLocations(host, directory, sources, selected.id, session.id);
@@ -253,6 +259,7 @@ console.log(
     agentTuning,
     ...delegation,
     agentTasks,
+    waitingTask,
     ...guard,
     ...lifecycle,
     ...locations,

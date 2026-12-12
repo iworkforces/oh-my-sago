@@ -63,7 +63,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 - Keep retry, held idle, and background waits distinct in [sessions.ts](./sessions.ts).
   Retry status applies only while native execution is busy. A child held for OmO's notice
   can report idle before the native turn ends; a session waiting on its own background
-  work stays busy to OmO. Don't treat another session's work as a reason to keep it busy.
+  work stays busy to OmO, unless it is a root parent awaiting OmO's notice: the status route
+  applies `IdleHolds.status` last. Don't treat another session's work as a reason to keep
+  it busy.
 - OpenCode 2.4.4 publishes `session.step.started` and writes the assistant record only once the
   provider streams its first content part. Until then a child's row has no model, which is
   expected: a fixture that needs a running step calls `ScriptResponse.begin()`, and no assertion
@@ -76,6 +78,17 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   the clock. A live retry that arrives after its time is still reported first.
 - An abort of a held child claims the hold instead of interrupting the native turn.
   Keep the waits for the claim and the parent's notice bounded.
+- Under a busy parent, or one waiting on its own work, hold only a root parent's child that
+  runs a background task OmO reported (`IdleHolds.runsTask`): a synchronous task's child ends
+  inside its parent's turn, also when OmO continues a former background child synchronously,
+  until OmO starts or continues a background task in it again; a `background_output` read
+  carries no prompt and does not count. A notice that releases a held child is admitted with
+  `resume: false`, so the child's report wakes the parent, or reaches its running turn, right
+  behind it in one step. OpenCode 2.5.1 has no hook before a step promotes the inbox, so a
+  running turn that starts a step in the millisecond or so between the two admissions still
+  takes the notice one step ahead.
+  When `IdleHolds.prompted` released nothing because the hold ended first, the prompt route
+  wakes the parent by the notice's admission id unless a turn already took it in.
 - Link a background child to its OmO task before OmO claims it idle. Task metadata and a
   `call_omo_agent` result that names a session link through `IdleHolds.link`, which keeps the
   link until the bridge adopts that session and hands it on with the child; a `Session ID: pending`

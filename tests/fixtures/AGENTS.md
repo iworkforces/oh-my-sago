@@ -23,7 +23,9 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   [omsago-plugin](omsago-plugin/) wraps the real server entry and records setup and cleanup;
   [provider-plugin](provider-plugin/) scripts the model responses for that scenario. Its
   `fixture-wait-reports` command waits until a parent holds reports from a given number of
-  children, as the twin `call_omo_agent` probe needs.
+  children, as the twin `call_omo_agent` probe needs, or, with a source after the count such as
+  `1 shell`, that many reports from that source. The waiting-parent probe uses it to end once its
+  own shell reported, after OmO's notice and the child's report arrived in one step.
   The [queue scenario](omsago-queue-scenario.ts) pairs the same server wrapper with
   [queue-provider-plugin](queue-provider-plugin/) to check that a queued task wakes its idle
   parent and updates native Todo before it finishes.

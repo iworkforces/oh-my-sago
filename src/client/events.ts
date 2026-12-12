@@ -1156,9 +1156,10 @@ export function clientEvents(
       };
 
       /**
-       * Holds the turn of a child OmO created at its idle while its parent is idle, and has the event
-       * loop announce that idle at once; see `IdleHolds`. Never rejects, since a failing idle hook
-       * fails the child's execution.
+       * Holds the turn of a child OmO created at its idle while its parent is idle, or of a child
+       * running a task OmO reported while its root parent is busy or waits on its own work, and has
+       * the event loop announce that idle at once; see `IdleHolds`. Never rejects, since a failing
+       * idle hook fails the child's execution.
        */
       let goalUnread = false;
       /**
@@ -1194,8 +1195,12 @@ export function clientEvents(
             raceAbort(signal, context.session.get({ sessionID: parentID }, options)),
             goalMayRunOn(sessionID),
           ]);
-          if (goal) return;
-          if (!owns(parent) || isBusy(parent) || waits.has(parentID)) return;
+          if (goal || !owns(parent)) return;
+          // Under a busy or waiting parent only a root's child running a task OmO reported waits for
+          // OmO's notice: a synchronous task's child ends within its parent's turn, and OmO reads a
+          // child parent's status as its own task still running.
+          const occupied = isBusy(parent) || waits.has(parentID);
+          if (occupied && (parent.parentID !== undefined || !holds.runsTask(sessionID))) return;
           const held = holds.park(sessionID);
           enqueue({ early: sessionID });
           await raceAbort(signal, held);

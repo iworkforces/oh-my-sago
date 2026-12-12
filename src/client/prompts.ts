@@ -67,13 +67,13 @@ export function promptRoutes(
    * still waiting in the session inbox comes in with this prompt's wake, and one a turn answered or
    * still runs with is already the model's, so neither is admitted again; with nothing new, the
    * prompt only wakes the session. A notice a turn took in but ended without answering is admitted
-   * again.
+   * again. Returns the id of the admission still carrying a notice, if any.
    */
   const admitNotices = async (
     prompt: NativePrompt,
     { notices, markers, annotatedParts }: NoticeAdmission,
     options: { signal: AbortSignal },
-  ): Promise<void> => {
+  ): Promise<string | undefined> => {
     const { sessionID } = prompt;
     const pending = pendingAdmissions?.(sessionID);
     const earlier = notices.flatMap((notice) => {
@@ -109,7 +109,7 @@ export function promptRoutes(
       // OpenCode takes a prompt whose id it already holds as that prompt, and only wakes the session.
       if (waiting !== undefined && prompt.resume === true)
         await context.session.prompt({ ...prompt, id: waiting }, options);
-      return;
+      return waiting;
     }
     let admitted = prompt;
     if (had.size > 0) {
@@ -126,6 +126,21 @@ export function promptRoutes(
     }
     const admission = await context.session.prompt(admitted, options);
     state.noticed(sessionID, fresh, admission.id);
+    return admission.id;
+  };
+  /**
+   * Wakes the session for a prompt admitted without a wake, as the report of a child it releases
+   * wakes the session instead, when it released none: the child's hold ended first. That report
+   * may have woken the session already, and a turn that took the prompt in needs no other wake.
+   */
+  const wakeUnreleased = async (
+    prompt: NativePrompt & { readonly id: string },
+    options: { signal: AbortSignal },
+  ): Promise<void> => {
+    const records = await context.session.context({ sessionID: prompt.sessionID }, options);
+    options.signal.throwIfAborted();
+    if (!records.some((record) => record.id === prompt.id))
+      await context.session.prompt({ ...prompt, resume: true }, options);
   };
   return async (
     request: Request,
@@ -260,6 +275,7 @@ export function promptRoutes(
       input.parts,
       input.messageID,
     );
+    const wake = input.noReply !== true || awaitsReply(text);
     const prompt = {
       sessionID,
       text,
@@ -270,9 +286,11 @@ export function promptRoutes(
         ...annotations,
       },
       // OmO records a notice it wants answered without a reply while the parent was active moments
-      // ago, and wakes the parent for it seconds later. The parent wakes for it now, unless
-      // OpenCode's report of a child the notice releases is about to.
-      resume: input.noReply !== true || (awaitsReply(text) && !holds.reports(sessionID, text)),
+      // ago, and wakes the parent for it seconds later. The parent wakes for it now, unless the
+      // notice releases a child: OpenCode's report of that child then wakes the parent, or reaches
+      // its running turn, right behind the notice, so the model reads both in one step, unless that
+      // turn starts a step between the two.
+      resume: wake && !holds.reports(sessionID, text),
     };
     const hidden = hideMarkers(text);
     const notices =
@@ -282,15 +300,21 @@ export function promptRoutes(
         ? noticeBlocks(hidden.text)
         : undefined;
     if (notices !== undefined) {
-      await admitNotices(prompt, { notices, markers: hidden.markers, annotatedParts }, options);
-      holds.prompted(sessionID, text);
+      const id = await admitNotices(
+        prompt,
+        { notices, markers: hidden.markers, annotatedParts },
+        options,
+      );
+      if (!holds.prompted(sessionID, text) && wake && !prompt.resume && id !== undefined)
+        await wakeUnreleased({ ...prompt, id }, options);
       return new Response(null, { status: 204 });
     }
     const admission = await context.session.prompt(
       { ...prompt, ...(input.messageID === undefined ? {} : { id: input.messageID }) },
       options,
     );
-    holds.prompted(sessionID, text);
+    if (!holds.prompted(sessionID, text) && wake && !prompt.resume)
+      await wakeUnreleased({ ...prompt, id: admission.id }, options);
     if (operation === SessionOperation.PromptAsync) return new Response(null, { status: 204 });
     await context.session.wait({ sessionID }, options);
     const session = await context.session.get({ sessionID }, options);

@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   DefaultModelVariant,
+  NativeAction,
   OmoAgentName,
   PartKind,
+  PermissionEffect,
   ReasoningEffort,
   RecordType,
   SessionOutcome,
@@ -46,6 +48,8 @@ const records = z.object({
 const agentResult =
   /^Background agent task launched successfully\.\n\nTask ID: (\S+)\nSession ID: (\S+)\n/;
 const childReply = /^child complete (.+)$/s;
+/** The header of OmO's last notice to a parent, sent once none of its tasks still runs. */
+const lastNoticeHeader = /^\[ALL BACKGROUND TASKS COMPLETE\]$/m;
 const reportedEffort = z.object({ reasoningEffort: z.string().nullable() });
 // A null effort means the chosen model does not offer xhigh and keeps its normal settings.
 const childEfforts: Readonly<Record<string, ReasoningEffort | null>> = {
@@ -159,6 +163,43 @@ export async function verifyAgentTasks(host: CliHost, agent: string): Promise<"p
     );
     assert.equal(reports.length, 1, `${taskID}\n${dump}`);
   }
+  return "passed";
+}
+
+/**
+ * A parent waiting on its own background shell takes OmO's notice of a finished background agent
+ * in the same step as OpenCode's report of the agent's child, right ahead of it, and only then lets
+ * its shell end.
+ */
+export async function verifyWaitingTask(host: CliHost, agent: string): Promise<"passed"> {
+  const parent = z.object({ data: session }).parse(
+    await host.request("/api/session", {
+      agent,
+      model: { providerID: "omsago-test", id: "scripted" },
+      permissions: [{ action: NativeAction.Shell, resource: "*", effect: PermissionEffect.Allow }],
+    }),
+  ).data;
+  await host.request(`/api/session/${parent.id}/prompt`, { text: "omsago_WAITING" });
+  await host.request(`/api/session/${parent.id}/command`, {
+    name: "fixture-wait-reports",
+    text: "1 shell",
+  });
+  const history = records.parse(await host.request(`/api/session/${parent.id}/context`)).data;
+  const dump = JSON.stringify(history);
+  const synthetic = (source: string) =>
+    history.flatMap((record, index) =>
+      record.type === RecordType.Synthetic && record.metadata?.["source"] === source ? [index] : [],
+    );
+  const [report, ...others] = synthetic("subagent");
+  assert.ok(report !== undefined && others.length === 0, dump);
+  const notices = history.flatMap((record, index) =>
+    record.type === RecordType.User && lastNoticeHeader.test(record.text ?? "") ? [index] : [],
+  );
+  assert.deepEqual(notices, [report - 1], dump);
+  assert.ok(
+    synthetic("shell").every((index) => index > report),
+    dump,
+  );
   return "passed";
 }
 

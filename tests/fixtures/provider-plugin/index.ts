@@ -24,7 +24,7 @@ import {
 import { Plugin } from "@opencode/plugin";
 import { agentModelPrompt } from "../identities.js";
 import { tuningPrompt } from "../omsago-tuning.js";
-import { delegationScript } from "./delegation.js";
+import { delegationScript, settleWith } from "./delegation.js";
 import { planningAgentHeader, planningScript } from "./planning.js";
 import { tddScript } from "./tdd.js";
 
@@ -174,6 +174,12 @@ export default Plugin.define({
     await using scope = new AsyncDisposableStack();
     const cleanup = await provider.setup(context);
     if (cleanup) scope.defer(cleanup);
+    settleWith((sessionID, signal) =>
+      context.session.wait(
+        { sessionID },
+        { signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(60_000)]) },
+      ),
+    );
     scope.defer(await addGptModel(context));
     scope.defer(await addScriptedModel(context, highModel.id));
     scope.defer(await addScriptedModel(context, effortModel.id, effortVariants));
@@ -201,13 +207,14 @@ export default Plugin.define({
               );
             },
           });
-          // Waits until the session holds a report from each of that many children, then for the
-          // turn those reports wake.
+          // Waits until the session holds a report from each of that many children, or that many
+          // reports from another source, as `1 shell` asks, then for the turn those reports wake.
           editor.add({
             name: "fixture-wait-reports",
             async execute(event) {
               const { sessionID } = event;
-              const expected = Number(event.prompt.text.trim());
+              const [count, source = "subagent"] = event.prompt.text.trim().split(/\s+/);
+              const expected = Number(count);
               const controller = new AbortController();
               const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
               const subscription = context.event.subscribe({
@@ -234,9 +241,8 @@ export default Plugin.define({
               const reported = async () =>
                 new Set(
                   (await context.session.context({ sessionID })).flatMap((record) =>
-                    record.type === RecordType.Synthetic &&
-                    record.metadata?.["source"] === "subagent"
-                      ? [record.metadata["childID"]]
+                    record.type === RecordType.Synthetic && record.metadata?.["source"] === source
+                      ? [record.metadata["childID"] ?? record.id]
                       : [],
                   ),
                 ).size;

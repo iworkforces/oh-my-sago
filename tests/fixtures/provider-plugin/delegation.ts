@@ -1,10 +1,21 @@
 import assert from "node:assert/strict";
 import { APICallError } from "@ai-sdk/provider";
-import { ContentKind, MessageRole, OmoAgentName } from "../../../src/enums.js";
+import { ContentKind, MessageRole, NativeTool, OmoAgentName } from "../../../src/enums.js";
 import type { JsonRecord } from "../../../src/domains/value.js";
-import { aborted, answer, type Script, testModel } from "../scripted-provider.js";
+import { aborted, answer, type Script, sessionHeader, testModel } from "../scripted-provider.js";
 
 const childStarted = Promise.withResolvers<void>();
+/** The file, relative to the location, whose creation ends the `omsago_WAITING` parent's shell. */
+const waitingRelease = "omsago-waiting.release";
+/** The `omsago_WAITING` parent, once its turn is about to end with its own shell still running. */
+const waitingParent = Promise.withResolvers<string>();
+type Settled = (sessionID: string, signal: AbortSignal | undefined) => Promise<void>;
+let settled: Settled = () => Promise.reject(new Error("The delegation script needs settleWith"));
+
+/** Gives the script the host's wait for a session's execution to settle. */
+export function settleWith(wait: Settled): void {
+  settled = wait;
+}
 
 export const delegationScript: Script = async (request) => {
   const text = request.prompt
@@ -28,6 +39,15 @@ export const delegationScript: Script = async (request) => {
     childStarted.resolve();
     return blocked;
   }
+  // The `omsago_WAITING` parent's child ends once the parent's turn has, so the parent then waits
+  // on its own shell alone, linked to the child's task as OmO's tool returned.
+  if (text.includes("omsago_CHILD_WAITED")) {
+    await Promise.race([
+      waitingParent.promise.then((parentID) => settled(parentID, request.abortSignal)),
+      aborted(request.abortSignal),
+    ]);
+    return answer("child complete");
+  }
   // The reply carries the reasoning effort this request's provider options actually sent.
   if (text.includes("omsago_CHILD_OK"))
     return answer(
@@ -46,6 +66,7 @@ export const delegationScript: Script = async (request) => {
     "omsago_FAILURE",
     "omsago_CANCEL",
     "omsago_AGENTS",
+    "omsago_WAITING",
   ].find((name) => text.includes(name));
   assert.ok(mode !== undefined, text);
   const results = request.prompt
@@ -77,6 +98,50 @@ export const delegationScript: Script = async (request) => {
           ]),
         )
       : answer("omsago ready");
+  // A background agent, and a shell of the parent's own that ends only once a request carries
+  // OmO's last notice with OpenCode's report of the agent's child behind it, so the parent waits on
+  // its own work as the child ends.
+  if (mode === "omsago_WAITING") {
+    const shell = request.tools?.find((tool) => tool.name === NativeTool.Shell);
+    assert.ok(shell, JSON.stringify(request.tools?.map((tool) => tool.name)));
+    if (results.length === 0)
+      return calls(
+        [
+          "call_omo_agent",
+          {
+            description: "Waited research",
+            prompt: "omsago_CHILD_WAITED",
+            subagent_type: OmoAgentName.Explore,
+            run_in_background: true,
+          },
+        ],
+        [
+          shell.name,
+          { command: `until [ -e ${waitingRelease} ]; do sleep 0.05; done`, background: true },
+        ],
+      );
+    const fresh = request.prompt
+      .slice(request.prompt.findLastIndex((message) => message.role === MessageRole.Assistant) + 1)
+      .filter((message) => message.role === MessageRole.User)
+      .flatMap((message) =>
+        message.content.flatMap((part) => (part.type === ContentKind.Text ? [part.text] : [])),
+      )
+      .join("\n");
+    const reportAt = fresh.indexOf('<background-result kind="subagent"');
+    if (reportAt >= 0) {
+      // The model reads OmO's last notice in the same request as OpenCode's report, ahead of it.
+      const noticeAt = fresh.search(/^\[ALL BACKGROUND TASKS COMPLETE\]$/m);
+      assert.ok(noticeAt >= 0 && noticeAt < reportAt, fresh);
+      return call(shell.name, { command: `touch ${waitingRelease}` });
+    }
+    const sessionID = request.headers?.[sessionHeader];
+    assert.ok(
+      sessionID !== undefined && sessionID !== "",
+      "The parent request must name its session",
+    );
+    waitingParent.resolve(sessionID);
+    return answer("omsago ready");
+  }
   const sync = [
     "omsago_SYNC",
     "omsago_CATEGORY",

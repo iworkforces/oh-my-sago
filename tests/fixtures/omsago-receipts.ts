@@ -23,6 +23,7 @@ export const mainReceipt = z.strictObject({
   failure: passed,
   cancellation: passed,
   agentTasks: passed,
+  waitingTask: passed,
   guard: passed,
   lifecycle: passed,
   locations: passed,
