@@ -5,6 +5,7 @@ import { tool } from "@opencode-ai/plugin";
 import type { Config } from "@opencode-ai/sdk";
 import { Mcp, Model, Plugin } from "@opencode/plugin";
 import { z } from "zod";
+import { codeModeExample } from "../../../src/domains/code-mode.js";
 import { registerDomains } from "../../../src/domains/index.js";
 import {
   AgentMode,
@@ -231,6 +232,26 @@ const script: Script = async (request) => {
           toolCallId: "shell-1",
           toolName: NativeTool.Shell,
           input: JSON.stringify({ command: "printf shell-before", timeout: 5000 }),
+        },
+      ],
+      finishReason: { unified: "tool-calls", raw: "tool_calls" },
+    };
+  if (asked(request, "Run the input block."))
+    return {
+      ...answer(""),
+      content: [
+        {
+          type: ContentKind.ToolCall,
+          toolCallId: "execute-1",
+          toolName: NativeTool.Execute,
+          input: JSON.stringify({
+            code: [
+              `// @input: ${codeModeExample.name} <<'END'`,
+              codeModeExample.text,
+              "END",
+              `return inputs.${codeModeExample.name};`,
+            ].join("\n"),
+          }),
         },
       ],
       finishReason: { unified: "tool-calls", raw: "tool_calls" },

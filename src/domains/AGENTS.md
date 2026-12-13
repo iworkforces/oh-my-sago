@@ -78,6 +78,14 @@ to native OpenCode v2 registrations.
   legacy after-hook fails. Check OmO's `skill` requests by OpenCode skill ID, and OmO's own skill named like one as `omo:<name>`. Check a
   `skill_mcp` call as `skill_mcp` on `<server>_<operation>` before OmO runs it. Report
   `skill://<id>` as the base directory of an OpenCode skill without a file.
+- [code-mode.ts](code-mode.ts) appends `codeModeGuidance` to the `execute` tool of every request
+  that offers it, on the context, generate and compaction hooks, and reshapes only the request's
+  copy. OpenCode suggests input blocks only for multi-line text and only with `full_codemode`, so
+  models put shell commands, regexes and Markdown in template literals whose backticks, `${` and
+  backslashes fail Code Mode's parse or silently change the text. The
+  [domain scenario](../../tests/fixtures/domain-scenario.ts) checks that the guidance reaches the
+  request once, never its wording, and that `codeModeExample` comes back verbatim from a host
+  without `full_codemode`.
 - Report OmO's text through [drift.ts](../drift.ts) only behind a fixed anchor, so error strings and
   user text stay quiet. A skill result that opens with `## Skill: ` but whose header `withSkillBase` can't
   read reports `skill header` drift once and still returns what it returned before.

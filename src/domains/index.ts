@@ -6,6 +6,7 @@ import { permissionEffects } from "../enums.js";
 import { forSession } from "../client/toast-session.js";
 import { LegacyHook, NativePermissionHook, NativeShellHook } from "../hooks.js";
 import { type AgentTuning, registerAgents } from "./agents.js";
+import { registerCodeMode } from "./code-mode.js";
 import { registerCommands } from "./commands.js";
 import { registerMcp } from "./mcp.js";
 import { legacyAction } from "./permissions.js";
@@ -46,6 +47,7 @@ export async function registerDomains(
   scope.defer(
     await registerTools(context, hooks, await prepareTools(context, hooks, observer), observer),
   );
+  scope.defer(await registerCodeMode(context));
   scope.defer(
     (
       await context.shell.hook(NativeShellHook.CreateBefore, async (event) => {

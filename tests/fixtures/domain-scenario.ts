@@ -11,6 +11,7 @@ import {
   TodoStatus,
   ToolStateStatus,
 } from "../../src/enums.js";
+import { codeModeExample, codeModeGuidance } from "../../src/domains/code-mode.js";
 import { cliHost } from "./cli-host.js";
 import { DomainFixtureAgent, DomainFixturePatch } from "./identities.js";
 
@@ -363,6 +364,8 @@ assert.ok("bridge_echo" in toolDescriptions, listed);
 assert.equal("bridge_unrepresentable" in toolDescriptions, false, listed);
 assert.ok("question" in toolDescriptions, listed);
 assert.notEqual(toolDescriptions["question"], "reshaped before the hook failed");
+// omsago adds its Code Mode guidance to the `execute` tool each request offers, once.
+assert.equal(toolDescriptions[NativeTool.Execute]?.split(codeModeGuidance).length, 2, listed);
 
 // A legacy `task` denial hides the legacy task tool as it hides the native `subagent` one.
 assert.equal("task" in toolDescriptions, false, listed);
@@ -397,6 +400,20 @@ assert.deepEqual(
       args: { command: "printf shell-edited", timeout: 5000 },
     },
   ],
+);
+// The input block the guidance shows reaches the program verbatim, also without `full_codemode`.
+const scripting = await session(PermissionEffect.Allow, NativeAction.Execute);
+await host.request(`/api/session/${scripting.id}/prompt`, { text: "Run the input block." });
+await host.request(`/api/session/${scripting.id}/command`, { name: "fixture-wait", text: "" });
+const scripted = records
+  .parse(await host.request(`/api/session/${scripting.id}/context`))
+  .data.flatMap((record) => (record.type === RecordType.Assistant ? (record.content ?? []) : []))
+  .find((part) => part.type === PartKind.Tool);
+assert.equal(scripted?.state?.status, ToolStateStatus.Completed, JSON.stringify(scripted));
+assert.deepEqual(
+  scripted.state.content,
+  [{ type: PartKind.Text, text: codeModeExample.text }],
+  JSON.stringify(scripted),
 );
 // A native patch call reaches legacy hooks as `apply_patch` with its patchText, and adds the file.
 const patching = await nativeToolsSession();
