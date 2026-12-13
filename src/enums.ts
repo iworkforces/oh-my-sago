@@ -530,6 +530,7 @@ export const NativeTool = {
   Patch: "patch",
   Shell: "shell",
   TodoWrite: "todowrite",
+  Execute: "execute",
 } as const;
 export type NativeTool = (typeof NativeTool)[keyof typeof NativeTool];
 
