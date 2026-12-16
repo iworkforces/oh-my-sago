@@ -79,7 +79,7 @@ export type OmoSetup = {
    * child's idle and pairs no launch, which serve only to place a notice.
    */
   readonly notices: boolean;
-  /** How long OmO may let a task it launched wait to start; OmO's 30 minutes by default. */
+  /** How long to retain an unpaired launch before checking for an orphan; 30 minutes by default. */
   readonly taskTtlMs?: number;
   /** The request options of OmO's agent definitions, which the agent listing reports as v1 did. */
   readonly agentTuning?: AgentTuning;

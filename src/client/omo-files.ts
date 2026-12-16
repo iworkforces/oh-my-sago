@@ -36,7 +36,7 @@ const continuationMarker = z.object({
 });
 /** OmO takes its config profile from an OpenCode config directory under `profiles/<name>`. */
 const profileDirectory = /(?:^|[\\/])profiles[\\/]([^\\/]+)[\\/]*$/;
-/** OmO's `TASK_TTL_MS`: how long it lets a task it launched wait to start, unless its config says. */
+/** OmO's default `TASK_TTL_MS`, also the minimum retention period for orphaned launches. */
 export const omoTaskTtlMs: number = 30 * 60_000;
 /** OmO looks for a project's config file in at most this many directories, from the project's up. */
 const projectDepth = 256;
@@ -146,9 +146,8 @@ export interface OmoConfig {
    */
   readonly disabledHooks: ReadonlySet<string>;
   /**
-   * How long OmO may let a task it launched wait to start, failing it as it next checks its queue:
-   * its default, or longer when a config file sets `background_task.taskTtlMs` higher. A later file
-   * can bring OmO's wait back down, so this is the longest OmO may use rather than the one it does.
+   * How long to keep an unpaired launch before checking for an orphan. Use the largest of OmO's
+   * default and any configured `background_task.taskTtlMs`. Live tasks can wait indefinitely.
    */
   readonly taskTtlMs: number;
   /**
