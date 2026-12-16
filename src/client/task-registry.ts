@@ -82,3 +82,9 @@ export function binding(
   }
   return task.data.id === taskID && task.data.parentSessionId === parentID ? task.data : undefined;
 }
+
+/** Whether OmO's registry still holds a parent's task as one it has yet to start or still runs. */
+export function isLive(taskID: string, parentID: string): boolean {
+  const read = activeTasks()?.get(taskID);
+  return isReader(read) && binding(read, taskID, parentID) !== undefined;
+}
