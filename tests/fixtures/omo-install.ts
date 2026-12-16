@@ -1,13 +1,8 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { omoRuntime } from "../../src/omo-runtime.js";
 
-/** Resolve the runtime from the selected public package, including npm's wrapper layout. */
-export function omoRuntime(): string {
-  const entry = realpathSync(Bun.resolveSync("oh-my-opencode", import.meta.dir));
-  return /^export\s+\*\s+from\s+["']oh-my-opencode["']/m.test(readFileSync(entry, "utf8"))
-    ? realpathSync(Bun.resolveSync("oh-my-opencode", dirname(entry)))
-    : entry;
-}
+export { omoRuntime };
 
 export function omoSkillsRoot(): string {
   const directory = dirname(omoRuntime());

@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin";
-import { type HookName, omoPlugin } from "oh-my-opencode";
+import type { HookName } from "oh-my-opencode";
 import { legacySkill } from "./client/discovery.js";
 import { createClientBridge } from "./client/index.js";
 import { readOmoConfig } from "./client/omo-files.js";
@@ -8,6 +8,7 @@ import { registerTdd } from "./domains/tdd.js";
 import { forgetWarning, warnOnce } from "./drift.js";
 import { LegacyTool, ToastVariant } from "./enums.js";
 import { driftedHookSet, routedLegacyHooks, unsupportedLegacyHooks } from "./hooks.js";
+import { loadOmo } from "./omo-runtime.js";
 import { pluginID } from "./plugin-id.js";
 import { qualification, warnUnqualified } from "./qualification.js";
 import { registerSessions } from "./session/index.js";
@@ -65,6 +66,7 @@ const plugin: Plugin.Plugin = Plugin.define({
         dirs: () => [],
       },
     };
+    const omoPlugin = await loadOmo();
     const hooks = await omoPlugin(omoInput, context.options);
     if (hooks.dispose !== undefined) stack.defer(hooks.dispose);
     const hookKeys = Object.keys(hooks);

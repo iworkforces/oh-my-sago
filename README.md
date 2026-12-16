@@ -59,6 +59,11 @@ Named and category-based OmO subagents use the model OmO selects. A configured
 reasoning effort or a variant selected for the launch takes precedence over the
 `xhigh` default. If the model does not offer `xhigh`, its normal settings apply.
 
+By default, OmO runs up to five background tasks per model. When all five slots
+are busy, the next task waits until a slot opens or the task is cancelled.
+omsago skips OmO's queue timeout when loading the runtime. It leaves configured
+concurrency limits and inactivity timeouts for running tasks unchanged.
+
 Agent `providerOptions` override OmO's generated defaults; a selected variant
 or per-turn setting still takes precedence. In OmO 5.1.101, put a custom
 thinking budget in `providerOptions.thinking` under your `[opencode]` agent.
@@ -155,19 +160,15 @@ did not select a named reasoning variant. No tmux configuration is needed.
   own children. A retry session that took another task's launch gives it back,
   with every launch taken after it, once OmO's notice names the session. A
   child that runs a synchronous `task` takes no launch. A launch is dropped
-  once OmO's notice names its task as ended, including a task OmO fails for
-  waiting too long to start, or once `background_cancel` or
+  once OmO's notice names its task as ended, or once `background_cancel` or
   `/stop-continuation` cancels the task without a notice. `/stop-continuation`
   counts only when OmO's stop guard notes the stop in the session's
   continuation marker, also when a later hook fails, and then drops the
   launches of the session and of the tasks OmO runs below it, but not those of
-  a child that runs a synchronous `task`. In case OmO's notice of it was lost,
-  a launch also goes once it has waited as long as OmO lets a task wait to
-  start (30 minutes, or longer when OmO's config sets
-  `background_task.taskTtlMs` higher) and OmO has checked its queue since. OmO
-  checks only while one of its background tasks runs, so omsago counts a check
-  once the child OmO started for such a task has run for 30 seconds past the
-  end of that wait, in its first execution and before OmO completed the task. A child known only by its title never
+  a child that runs a synchronous `task`. If a notice was lost, omsago can
+  discard the launch record after 30 minutes (or `background_task.taskTtlMs`
+  if longer) once OmO has had a chance to check its queue. It keeps the record
+  while OmO still lists the task as pending or running. A child known only by its title never
   goes with a task OmO reported for another
   child, and one titled without a description goes with any other task's
   notice. A tool call still running when the plugin reloads reports to the

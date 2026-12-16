@@ -25,6 +25,7 @@ import {
   taskPrompt,
 } from "./notices.js";
 import { omoTaskTtlMs } from "./omo-files.js";
+import { isLive } from "./task-registry.js";
 
 // The legacy SDK version used by OmO omits this field from its Session type.
 type LegacySession = Session & {
@@ -468,11 +469,7 @@ export class IdleHolds {
     this.#forgetLaunch(parentID, taskID);
     this.#pair(parentID);
   }
-  /**
-   * Sets how long OmO lets a task it launched wait to start. OmO fails a task that waited longer as
-   * it next checks its queue, in a notice that may be lost, so a launch goes once OmO checked after
-   * its wait; a child of a task OmO started before then took the launch.
-   */
+  /** Sets the minimum age for removing orphaned launch records if a notice was lost. */
   expireLaunchesAfter(launchMs: number): void {
     this.#launchMs = launchMs;
   }
@@ -900,7 +897,7 @@ export class IdleHolds {
       [...this.#queue(parentID), ...returned].sort((one, other) => one.order - other.order),
     );
   }
-  /** A parent's launches OmO may still start, oldest first: those OmO did not check after their wait. */
+  /** Keep live launches even after a poll: a task can start long before its child is paired. */
   #queue(parentID: string): Launch[] {
     const now = Date.now();
     const checked = Math.max(
@@ -908,7 +905,7 @@ export class IdleHolds {
       ...[...this.#running].map(([childID, since]) => this.#checkedDuring(childID, since, now)),
     );
     return (this.#launches.get(parentID) ?? []).filter(
-      (launch) => launch.recorded + this.#launchMs > checked,
+      (launch) => launch.recorded + this.#launchMs > checked || isLive(launch.taskID, parentID),
     );
   }
   /** Ends an adopted child's first execution, which may show OmO checked its queue. */
