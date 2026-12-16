@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { SessionMessageAssistant } from "@opencode/client";
 import { Plugin } from "@opencode/plugin";
+import { z } from "zod";
 import { QueuedStarts } from "../../../src/client/queued-starts.js";
 import {
   AssistantContentKind,
@@ -46,11 +47,51 @@ function todoWrite(status: typeof TodoStatus.Pending | typeof TodoStatus.InProgr
   });
 }
 
-async function verifyAdmissionRecovery(context: Plugin.Context): Promise<void> {
+// OmO's TASK_TTL_MS and POLLING_INTERVAL_MS: a poll prunes a pending task queued longer than the TTL.
+const queueTtlMs = 30 * 60_000;
+const pollIntervalMs = 3_000;
+const queuedTask = z.object({
+  status: z.string(),
+  queuedAt: z.date(),
+  error: z.string().optional(),
+});
+
+function activeTaskReaders(): Map<unknown, unknown> {
   const registry: unknown = Reflect.get(globalThis, "__omoBackgroundTaskRegistry");
   assert.ok(typeof registry === "object" && registry !== null);
   const tasks: unknown = Reflect.get(registry, "activeTasks");
   assert.ok(tasks instanceof Map);
+  return tasks;
+}
+
+// The task waits for the only slot, so a poll after the TTL must not drop it. Each reader returns the
+// task's own queuedAt Date, which ages the wait without a real 30 minutes.
+async function verifyLongQueueSurvivesPolls(): Promise<void> {
+  const waiting = [...activeTaskReaders().values()].flatMap((reader) => {
+    if (typeof reader !== "function") return [];
+    const read = () => queuedTask.parse(Reflect.apply(reader, undefined, []));
+    return read().status === "pending" ? [read] : [];
+  });
+  const [read, ...others] = waiting;
+  assert.ok(read !== undefined && others.length === 0, "exactly one task must wait for the slot");
+  read().queuedAt.setTime(Date.now() - queueTtlMs - 60_000);
+  // Two polling intervals plus slack always include a poll after the backdating.
+  const polled = AbortSignal.timeout(2 * pollIntervalMs + 1_000);
+  while (read().status === "pending" && !polled.aborted) await Bun.sleep(100);
+  const { status, queuedAt, error } = read();
+  assert.ok(
+    Date.now() - queuedAt.getTime() > queueTtlMs,
+    "the backdated wait must outlast the TTL",
+  );
+  assert.deepEqual(
+    { status, error },
+    { status: "pending", error: undefined },
+    "a poll must not drop a task that waits for the held slot",
+  );
+}
+
+async function verifyAdmissionRecovery(context: Plugin.Context): Promise<void> {
+  const tasks = activeTaskReaders();
   const directory = context.location.directory;
   const pendingTodo: SessionMessageAssistant = {
     type: RecordType.Assistant,
@@ -249,9 +290,9 @@ export default Plugin.define({
           });
           editor.add({
             name: "fixture-queue-release-blocker",
-            execute() {
+            async execute() {
+              await verifyLongQueueSurvivesPolls();
               blockerRelease.resolve();
-              return Promise.resolve();
             },
           });
           editor.add({
