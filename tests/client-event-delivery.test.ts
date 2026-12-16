@@ -999,7 +999,9 @@ test("reconnect prefetch stays bounded behind a slow first read; apply is ordere
   let inflight = 0;
   let peak = 0;
   let fail = true;
+  const missedContext = new Error("fixture: missed context");
   const saved = { attempt: 1, at: 5, error: { type: "api", message: "stale" } };
+  using errors = spyOn(console, "error").mockImplementation(() => {});
   await source.run(async () => {
     source.sessions.splice(
       0,
@@ -1016,7 +1018,7 @@ test("reconnect prefetch stays bounded behind a slow first read; apply is ordere
         await setImmediate();
         if (id === "2" && fail) {
           fail = false;
-          throw new Error("fixture: missed context");
+          throw missedContext;
         }
         return [{ ...assistant(id), ...(id === "1" ? { retry: saved } : {}) }];
       } finally {
@@ -1060,6 +1062,10 @@ test("reconnect prefetch stays bounded behind a slow first read; apply is ordere
       ),
     ).toEqual([2]);
   });
+  expect(errors.mock.calls).toEqual([
+    ["Client bridge event subscription ended; resubscribing"],
+    ["Client bridge could not resync a session", { sessionID: "2", error: missedContext }],
+  ]);
 });
 
 test.each([
