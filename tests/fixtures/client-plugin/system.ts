@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { CacheHint } from "@opencode/ai";
+import { CacheHint } from "@opencode/ai/effect";
 import type { Plugin } from "@opencode/plugin";
 import type { SessionRequest } from "@opencode/plugin/promise/session";
 import { NativeSessionHook } from "../../../src/hooks.js";
