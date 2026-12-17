@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { watch } from "node:fs";
+import { join } from "node:path";
 import {
   ContentKind,
   MessageRole,
@@ -24,6 +24,7 @@ import {
 import { Plugin } from "@opencode/plugin";
 import { agentModelPrompt } from "../identities.js";
 import { tuningPrompt } from "../omsago-tuning.js";
+import { waitForFile } from "../wait-for-file.js";
 import { delegationScript, settleWith } from "./delegation.js";
 import { planningAgentHeader, planningScript } from "./planning.js";
 import { tddScript } from "./tdd.js";
@@ -149,26 +150,16 @@ export default Plugin.define({
         sessionID !== undefined && sessionID !== "",
         "The held provider request must name its session",
       );
-      const release = reloadFixture.release(sessionID);
+      const release = join(context.location.directory, reloadFixture.release(sessionID));
       const signal = AbortSignal.any([
         ...(request.abortSignal === undefined ? [] : [request.abortSignal]),
         AbortSignal.timeout(30_000),
       ]);
       signal.throwIfAborted();
       // A running request can outlive the plugin generation that started it.
-      const released = Promise.withResolvers<void>();
-      const watcher = watch(context.location.directory, (_event, file) => {
-        if (file === release) released.resolve();
-      });
-      watcher.once("error", released.reject);
-      try {
-        const waiting = raceAbort(signal, released.promise);
-        response.begin();
-        entered.resolve();
-        await waiting;
-      } finally {
-        watcher.close();
-      }
+      response.begin();
+      entered.resolve();
+      await waitForFile(release, signal);
       return answer("Held child finished");
     });
     await using scope = new AsyncDisposableStack();
