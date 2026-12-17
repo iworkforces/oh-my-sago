@@ -640,12 +640,12 @@ export async function verifyTurns(
     assert.ok(asked.data, JSON.stringify(asked.error));
     await log.until(idleOf(variants.id), "idle after a variant prompt", mark);
   };
-  const high = {
-    variant: ReasoningEffort.High,
+  const xhigh = {
+    variant: ReasoningEffort.ExtraHigh,
     system: "variant-system",
     parts: [{ type: ContentKind.Text, text: "CLIENT_VARIANT prompt" }],
   };
-  await ask(high);
+  await ask(xhigh);
   assert.equal((await context.session.get({ sessionID: variants.id })).model?.variant, undefined);
   await ask({ parts: [{ type: ContentKind.Text, text: "CLIENT_VARIANT CLIENT_THINK" }] });
   const native = log.mark();
@@ -655,6 +655,18 @@ export async function verifyTurns(
     resume: true,
   });
   await log.until(idleOf(variants.id), "idle after a native prompt", native);
+  // OmO resumes a task from the variant on the latest legacy message.
+  const variantHistory = await client.session.messages({ path: { id: variants.id } });
+  assert.ok(variantHistory.data, JSON.stringify(variantHistory.error));
+  for (const role of [MessageRole.User, MessageRole.Assistant]) {
+    assert.deepEqual(
+      variantHistory.data
+        .filter(({ info }) => info.role === role)
+        .map(({ info }) => ("variant" in info ? info.variant : undefined)),
+      [ReasoningEffort.ExtraHigh, ReasoningEffort.High, undefined],
+      role,
+    );
+  }
   const unknown = {
     variant: "unknown",
     parts: [{ type: ContentKind.Text, text: "CLIENT_VARIANT unknown" }],
@@ -663,7 +675,7 @@ export async function verifyTurns(
   assert.deepEqual(
     model.variants.map(({ variant, system }) => ({ variant, system })),
     [
-      { variant: "high", system: true },
+      { variant: "xhigh", system: true },
       { variant: "high", system: false },
       { variant: undefined, system: false },
       { variant: undefined, system: false },

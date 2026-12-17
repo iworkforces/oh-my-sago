@@ -17,6 +17,7 @@ import {
 } from "../enums.js";
 import { skippedVariant } from "../drift.js";
 import { assertNever } from "./errors.js";
+import { storedOverrides } from "./state.js";
 import { legacyToolState } from "./tool-parts.js";
 import { legacyName } from "../domains/value.js";
 import { legacyFileSource, legacyMention } from "../prompt-mentions.js";
@@ -94,7 +95,11 @@ export function userInfo(session: SessionInfo, entry: UserProjection): UserMessa
 export function messageEntry(session: SessionInfo, entry: ProjectedMessage): LegacyMessage {
   if (entry.kind !== RecordType.User) return assistantEntry(session, entry);
   const { record } = entry;
-  const info = userInfo(session, entry);
+  // OmO reads the top-level variant when resuming a task, even though the legacy SDK omits it.
+  const override =
+    record.type === RecordType.User ? storedOverrides(session.id, record.metadata) : undefined;
+  const variant = override?.variant ?? entry.model?.variant;
+  const info = { ...userInfo(session, entry), ...(variant === undefined ? {} : { variant }) };
   const partBase = { id: `${record.id}:text`, sessionID: session.id, messageID: record.id };
   const parts: Part[] = [];
   if (record.type === RecordType.User) {
@@ -162,7 +167,13 @@ export function idleError(
 
 export function assistantEntry(session: SessionInfo, entry: ProjectedAssistant): LegacyAssistant {
   const { parentID } = entry;
-  const base = { id: entry.record.id, sessionID: session.id };
+  const variant =
+    entry.kind === RecordType.Assistant ? entry.record.model.variant : entry.model?.variant;
+  const base = {
+    id: entry.record.id,
+    sessionID: session.id,
+    ...(variant === undefined ? {} : { variant }),
+  };
   const path = { cwd: session.location.directory, root: session.location.directory };
   switch (entry.kind) {
     case RecordType.Idle: {
