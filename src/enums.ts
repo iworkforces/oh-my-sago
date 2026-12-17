@@ -8,6 +8,7 @@ import type {
   SessionMessageAssistantTool,
   SessionMessageCompaction,
   SessionMessageInfo,
+  SessionNotFoundError,
 } from "@opencode/client";
 import type {
   SessionIdleBackground,
@@ -668,7 +669,7 @@ export const ErrorName: {
   readonly Interrupt: "InterruptError";
   readonly Bridge: "BridgeError";
   readonly Compatibility: "CompatibilityError";
-  readonly SessionNotFound: "Session.NotFoundError";
+  readonly SessionNotFound: SessionNotFoundError["_tag"];
 } = {
   ProviderAuth: "ProviderAuthError",
   Unknown: "UnknownError",
@@ -684,8 +685,7 @@ export const ErrorName: {
   Interrupt: "InterruptError",
   Bridge: "BridgeError",
   Compatibility: "CompatibilityError",
-  /** The runtime's name for a missing session; the generated client types say `SessionNotFoundError`. */
-  SessionNotFound: "Session.NotFoundError",
+  SessionNotFound: "SessionNotFoundError",
 } as const satisfies Record<
   string,
   | NonNullable<AssistantMessage["error"]>["name"]
@@ -696,6 +696,6 @@ export const ErrorName: {
   | "InterruptError"
   | "BridgeError"
   | "CompatibilityError"
-  | "Session.NotFoundError"
+  | SessionNotFoundError["_tag"]
 >;
 export type ErrorName = (typeof ErrorName)[keyof typeof ErrorName];

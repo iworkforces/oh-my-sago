@@ -46,7 +46,7 @@ export function permissionRules(rules: readonly z.infer<typeof permission>[]): N
 }
 
 /** A user record's stored overrides; a value they don't parse from reads as none. */
-function storedOverrides(
+export function storedOverrides(
   sessionID: string,
   metadata: Readonly<Record<string, unknown>> | undefined,
 ): PromptOverrides | undefined {

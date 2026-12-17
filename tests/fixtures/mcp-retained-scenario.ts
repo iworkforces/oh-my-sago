@@ -1,4 +1,3 @@
-import { watch } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/client";
@@ -12,6 +11,7 @@ import {
   until,
   writeOmoConfig,
 } from "./mcp-fixture.js";
+import { waitForFile } from "./wait-for-file.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 await using mcp = mcpFixture({ "/late": "pong" });
@@ -40,31 +40,18 @@ const connected = (host: CliHost) =>
 // The probe reports once the host has registered the saved tool of the pending server.
 const retained = async () => {
   const file = join(directory, "mcp-retained.json");
-  const found = Promise.withResolvers<unknown>();
-  const read = async () => {
-    try {
-      if (await Bun.file(file).exists()) found.resolve(await Bun.file(file).json());
-    } catch (error) {
-      found.reject(error);
-    }
-  };
   const timeout = AbortSignal.timeout(20_000);
-  const expire = () => {
-    found.reject(new Error("The probe never saw the saved tool registered while pending"));
-  };
-  timeout.addEventListener("abort", expire, { once: true });
-  const watcher = watch(directory, () => {
-    void read();
-  });
   try {
-    await read();
-    return z
-      .object({ tool: z.literal("fixture_ping"), status: z.literal("pending") })
-      .parse(await found.promise);
-  } finally {
-    watcher.close();
-    timeout.removeEventListener("abort", expire);
+    await waitForFile(file, timeout);
+  } catch (error) {
+    if (!timeout.aborted) throw error;
+    throw new Error("The probe never saw the saved tool registered while pending", {
+      cause: error,
+    });
   }
+  return z
+    .object({ tool: z.literal("fixture_ping"), status: z.literal("pending") })
+    .parse(await Bun.file(file).json());
 };
 
 // The first host connects the server, which makes OpenCode save its tools.

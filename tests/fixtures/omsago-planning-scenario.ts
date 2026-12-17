@@ -11,6 +11,7 @@ import {
   OmoAgentName,
   PartKind,
   PermissionEffect,
+  ReasoningEffort,
   RecordType,
   SessionOutcome,
   ToolStateStatus,
@@ -23,11 +24,12 @@ import {
   prometheusPatchCase,
 } from "./provider-plugin/planning.js";
 import { tddFixture, tddReport } from "./provider-plugin/tdd.js";
-import { gptModel, testModel } from "./scripted-provider.js";
+import { effortModel, gptModel, testModel } from "./scripted-provider.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 const sago = f.sisyphus;
 const model = "omsago-test/scripted";
+const plannerModel = `${effortModel.providerID}/${effortModel.id}`;
 const writeConfig = (disabledAgents: readonly string[] = [], tdd?: boolean) =>
   Bun.write(
     join(directory, ".omo", "omo.json"),
@@ -40,11 +42,11 @@ const writeConfig = (disabledAgents: readonly string[] = [], tdd?: boolean) =>
         disabled_agents: disabledAgents,
         agents: {
           [OmoAgentName.Sisyphus]: { model, displayName: sago },
-          [OmoAgentName.Prometheus]: { model },
+          [OmoAgentName.Prometheus]: { model: plannerModel, reasoning: ReasoningEffort.ExtraHigh },
           [OmoAgentName.Metis]: { model, displayName: f.metis },
           [OmoAgentName.Momus]: { model, displayName: f.momus },
           [OmoAgentName.SisyphusJunior]: { model },
-          [NativeAgentName.Plan]: { model },
+          [NativeAgentName.Plan]: { model: plannerModel },
         },
         categories: { quick: { model } },
         ...(tdd === undefined ? {} : { sisyphus_agent: { tdd } }),
@@ -62,6 +64,7 @@ await using host = await cliHost(
   sources,
   {
     agent: { [NativeAgentName.Build]: { permission: { task: PermissionEffect.Allow } } },
+    agents: { reviewer: { mode: AgentMode.Subagent, model: `${plannerModel}#high` } },
   },
   { notices: "omsago-planning" },
 );
@@ -111,7 +114,15 @@ const create = async (
 ) => sessionResponse.parse(await host.request("/api/session", { agent, model: selected })).data.id;
 const getAgents = async () =>
   z
-    .object({ data: z.array(z.object({ id: z.string(), mode: z.enum(AgentMode) })) })
+    .object({
+      data: z.array(
+        z.object({
+          id: z.string(),
+          mode: z.enum(AgentMode),
+          model: z.object({ variant: z.string().optional() }).optional(),
+        }),
+      ),
+    })
     .parse(await host.request("/api/agent")).data;
 const assistantParts = (messages: z.infer<typeof records>["data"]) =>
   messages.flatMap((message) =>
@@ -236,6 +247,14 @@ assert.equal(modeOf(f.metis), AgentMode.Subagent);
 assert.equal(modeOf(f.momus), AgentMode.Subagent);
 assert.ok(modeOf(NativeAgentName.Plan), "native Plan remains registered");
 assert.equal(modeOf(OmoAgentName.Prometheus), AgentMode.Primary);
+assert.equal(agents.find((agent) => agent.id === "reviewer")?.model?.variant, ReasoningEffort.High);
+for (const id of [OmoAgentName.Prometheus, NativeAgentName.Plan]) {
+  assert.equal(
+    agents.find((agent) => agent.id === id)?.model?.variant,
+    ReasoningEffort.ExtraHigh,
+    id,
+  );
+}
 
 const consult = (mode: string): Stage => ({
   agent: f.metis,

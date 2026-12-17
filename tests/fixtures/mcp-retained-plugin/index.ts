@@ -22,7 +22,7 @@ export default Plugin.define({
         )?.status.status;
         if (registered && status === "pending") {
           const report = join(location.directory, "mcp-retained.json");
-          // The scenario watches the directory and reads the whole file once it appears.
+          // Publish only complete reports to the scenario.
           writeFileSync(`${report}.tmp`, JSON.stringify({ tool, status }));
           renameSync(`${report}.tmp`, report);
           return;

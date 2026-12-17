@@ -20,6 +20,11 @@ import {
 import { errorMessage, jsonRecord } from "./value.js";
 import { planningCollaborators, type PlanningCollaborators, registerPlanning } from "./planning.js";
 
+const modelVariant = z
+  .string()
+  .transform((value) => Model.VariantID.make(value))
+  .optional();
+
 /** Every legacy agent field the update applies, including the extras the SDK type omits. */
 const agentSettings = z.object({
   prompt: z.string().optional(),
@@ -30,10 +35,8 @@ const agentSettings = z.object({
   temperature: z.number().optional(),
   top_p: z.number().optional(),
   hidden: z.boolean().optional(),
-  variant: z
-    .string()
-    .transform((variant) => Model.VariantID.make(variant))
-    .optional(),
+  variant: modelVariant,
+  reasoning: modelVariant,
   steps: z.number().int().positive().optional(),
   options: jsonRecord.optional(),
   providerOptions: jsonRecord.optional(),
@@ -203,9 +206,10 @@ export async function registerAgents(
       removals.push(name);
     }
   }
-  const inheritedModels = overrides.some(
-    ({ model, settings: { variant } }) =>
-      model === undefined && variant !== undefined && variant !== DefaultModelVariant,
+  const models = overrides.some(
+    ({ model, settings: { variant, reasoning } }) =>
+      reasoning !== undefined ||
+      (model === undefined && variant !== undefined && variant !== DefaultModelVariant),
   )
     ? (await context.model.list({ location: { directory: context.location.directory } })).data
     : [];
@@ -219,21 +223,25 @@ export async function registerAgents(
       editor.update(name, (agent) => {
         agent.name = name;
         if (model !== undefined) agent.model = model;
-        const { variant } = settings;
+        const { variant, reasoning } = settings;
         const selectedModel = agent.model;
-        if (
-          selectedModel !== undefined &&
-          variant !== undefined &&
-          (model !== undefined ||
-            variant === DefaultModelVariant ||
-            inheritedModels.some(
+        if (selectedModel !== undefined) {
+          const offers = (id: Model.VariantID) =>
+            models.some(
               (entry) =>
                 entry.providerID === selectedModel.providerID &&
                 entry.id === selectedModel.id &&
-                entry.variants.some((offered) => offered.id === variant),
-            ))
-        )
-          agent.model = { ...selectedModel, variant };
+                entry.variants.some((offered) => offered.id === id),
+            );
+          // OmO's planner can carry reasoning separately from its fallback variant.
+          if (reasoning !== undefined && offers(reasoning))
+            agent.model = { ...selectedModel, variant: reasoning };
+          else if (
+            variant !== undefined &&
+            (model !== undefined || variant === DefaultModelVariant || offers(variant))
+          )
+            agent.model = { ...selectedModel, variant };
+        }
         const { head, tail } = placeGlobal(agent.permissions, global);
         // A legacy agent with its own prompt, like OmO's explore, replaces the native agent of the
         // same name. The native agent's allowlist would keep it from skills and MCP servers, so

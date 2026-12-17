@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ToolMessage, UserMessage } from "@opencode/ai";
+import { ToolMessage, UserMessage } from "@opencode/ai/effect";
 import type { SessionRequest } from "@opencode/plugin/promise/session";
 import { ContentKind, LegacyTool, MessageRole, ToolResultKind } from "../src/enums.js";
 import { cleanInternalPrompts } from "../src/session/messages.js";

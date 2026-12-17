@@ -8,7 +8,7 @@ import {
   ToolMessage,
   type ToolResultPart,
   UserMessage,
-} from "@opencode/ai";
+} from "@opencode/ai/effect";
 import { Model } from "@opencode/plugin";
 import type { SessionRequest, SessionRequestMessage } from "@opencode/plugin/promise/session";
 import { Session } from "@opencode/schema/session";
@@ -58,7 +58,7 @@ test("a text edit and injected message retain native media, reasoning, tool resu
     type: ContentKind.Media,
     media: Media.url("https://example.invalid/image.png", { mediaType: "image/png" }),
   };
-  const reasoning: ContentPart = {
+  const reasoning: AssistantHookMessage["content"][number] = {
     type: ContentKind.Reasoning,
     text: "private thought",
     providerMetadata: { test: { signature: "signed" } },
@@ -738,7 +738,7 @@ test("hook-created tool parts restore to native names and arguments from either 
 });
 
 test("an edited reasoning part is sent without its signature while unchanged reasoning stays native", async () => {
-  const kept: ContentPart = {
+  const kept: AssistantHookMessage["content"][number] = {
     type: ContentKind.Reasoning,
     text: "kept thought",
     providerMetadata: { test: { signature: "kept" } },
