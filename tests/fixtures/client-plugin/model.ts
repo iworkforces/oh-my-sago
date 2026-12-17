@@ -312,8 +312,10 @@ export function clientModel(): ClientModel {
 
 class ScriptFailure extends APICallError {
   constructor(retryable: boolean) {
+    const message = retryable ? "scripted capacity failure" : "scripted model failure";
     super({
-      message: retryable ? "scripted capacity failure" : "scripted model failure",
+      message,
+      responseBody: JSON.stringify({ error: { message } }),
       url: "https://omsago-test.invalid/model",
       requestBodyValues: {},
       statusCode: retryable ? 503 : 400,
