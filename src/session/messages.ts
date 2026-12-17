@@ -1,4 +1,4 @@
-import { AssistantMessage, SystemMessage, ToolMessage, UserMessage } from "@opencode/ai";
+import { AssistantMessage, SystemMessage, ToolMessage, UserMessage } from "@opencode/ai/effect";
 import type { SessionRequest } from "@opencode/plugin/promise/session";
 import type { Hooks } from "@opencode-ai/plugin";
 import type { Message as LegacyMessage, Part, ToolPart } from "@opencode-ai/sdk";
