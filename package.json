@@ -98,7 +98,7 @@
   "packageManager": "bun@1.4.5",
   "qualified": {
     "@opencode/cli": [
-      "2.6.2"
+      "2.6.3"
     ],
     "oh-my-opencode": [
       "5.1.141"
