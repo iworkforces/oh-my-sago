@@ -5,7 +5,6 @@ import { tool } from "@opencode-ai/plugin";
 import type { Config } from "@opencode-ai/sdk";
 import { Mcp, Model, Plugin } from "@opencode/plugin";
 import { z } from "zod";
-import { codeModeExample } from "../../../src/domains/code-mode.js";
 import { registerDomains } from "../../../src/domains/index.js";
 import {
   AgentMode,
@@ -236,7 +235,12 @@ const script: Script = async (request) => {
       ],
       finishReason: { unified: "tool-calls", raw: "tool_calls" },
     };
-  if (asked(request, "Run the input block."))
+  if (asked(request, "Run the input block.")) {
+    // Run the example omsago appends, including its closing line. The host may show its own first.
+    const execute = request.tools?.find((item) => item.name === NativeTool.Execute);
+    const description = execute?.type === "function" ? (execute.description ?? "") : "";
+    const start = description.lastIndexOf("\n// @input: ");
+    if (start < 0) throw new Error("Missing execute input block example");
     return {
       ...answer(""),
       content: [
@@ -244,18 +248,12 @@ const script: Script = async (request) => {
           type: ContentKind.ToolCall,
           toolCallId: "execute-1",
           toolName: NativeTool.Execute,
-          input: JSON.stringify({
-            code: [
-              `// @input: ${codeModeExample.name} <<'END'`,
-              codeModeExample.text,
-              "END",
-              `return inputs.${codeModeExample.name};`,
-            ].join("\n"),
-          }),
+          input: JSON.stringify({ code: description.slice(start + 1) }),
         },
       ],
       finishReason: { unified: "tool-calls", raw: "tool_calls" },
     };
+  }
   if (asked(request, "Run the patch tool."))
     return {
       ...answer(""),

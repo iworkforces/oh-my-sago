@@ -19,11 +19,14 @@ export const codeModeExample: { readonly name: string; readonly text: string } =
  * silently change the text.
  */
 export const codeModeGuidance: string = [
-  "Put text that holds a backtick, `${`, a backslash or both kinds of quote, such as a shell command, regex, path, Markdown or source code, in an input block even when it is a single line, never in a string or template literal. In a template literal a backtick ends the literal, `${` interpolates and a backslash starts an escape, so the program fails to parse or the text silently changes. The block runs from its `// @input:` line to a line of just its tag, so pick a tag absent from the text:",
+  "Use a plain JavaScript string for simple one-line commands. For text containing backticks, `${`, backslashes or both kinds of quote, use an input block even on one line to avoid escaping or interpolation.",
+  "Choose a tag absent from the text. Only the opening delimiter starts with `//`. Before sending, check that each closing tag is alone at column 1 with no spaces, quotes, `//` or semicolon. Start JavaScript on the next line.",
+  "If an input block `has no closing ... line`, resend the complete program with the exact tag named in the error on its own line.",
+  "This example returns the command verbatim:",
   `// @input: ${codeModeExample.name} <<'END'`,
   codeModeExample.text,
   "END",
-  `Then use \`inputs.${codeModeExample.name}\` where the text belongs.`,
+  `return inputs.${codeModeExample.name};`,
 ].join("\n");
 
 /**
