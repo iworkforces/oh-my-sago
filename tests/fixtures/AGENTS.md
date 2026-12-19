@@ -249,7 +249,8 @@ Only the host prefix is forwarded into the isolated scenario environment. The ru
 missing child install cannot fall back to an ancestor and reports each validated child executable.
 It also checks that the OmO its sources resolve is the exact `oh-my-opencode` the manifest pins.
 The qualified list cannot say which of several listed versions ran, so a different one fails the
-`identity` stage and never `notices`.
+`identity` stage and never `notices`. The packed scenario compares the OmO it reports with the
+installed plugin's own `oh-my-opencode` dependency, whatever the list it ran with says.
 
 The packed server/API/TUI, mention and client bridge fixtures run on every leg. Only the hosts
 the running checkout's manifest lists, including a promoted candidate, are qualified for private

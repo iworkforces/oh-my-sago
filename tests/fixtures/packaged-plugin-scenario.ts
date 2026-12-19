@@ -73,6 +73,7 @@ const installedManifest = Bun.file(join(installed, "package.json"));
 const packedManifest = z
   .looseObject({
     version: z.string(),
+    dependencies: z.looseObject({ "oh-my-opencode": z.string() }),
     qualified: z.object({
       "@opencode/cli": z.array(z.string()).min(1),
       "oh-my-opencode": z.array(z.string()).min(1),
@@ -163,6 +164,14 @@ const startupStatus = async () => {
   });
   const { version: omoVersion, qualified: omoQualified } = status.omo;
   assert.ok(omoVersion !== null, "the packed plugin finds the OmO it runs");
+  // The list it ran with can name several versions, so the pin its own package declares says
+  // which one it runs.
+  const pinned = packedManifest.dependencies["oh-my-opencode"];
+  assert.equal(
+    omoVersion,
+    pinned,
+    `the packed plugin runs OmO ${omoVersion}, not the pinned ${pinned}`,
+  );
   assert.equal(
     omoQualified,
     ranWith.omo.includes(omoVersion),
