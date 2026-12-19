@@ -19,6 +19,7 @@ test("user-root commands and skills are native and retain existing definitions o
     rootSymlink: "passed",
     largeTree: "passed",
     unreadable: process.getuid?.() === 0 ? "skipped" : "passed",
+    upstreamLiteral: "passed",
   });
 }, 110_000);
 

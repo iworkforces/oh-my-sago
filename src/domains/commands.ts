@@ -11,6 +11,9 @@ import { LegacyHook } from "../hooks.js";
 import { applySwitch, resolveSwitch } from "../session/model.js";
 import { forSession } from "../client/toast-session.js";
 
+/** OmO's git instructions name the tracking branch with this literal, which expands nothing. */
+const upstream = "@{upstream}";
+
 /** Parses a command's `model` once; a bad reference fails that command's runs, not registration. */
 function commandModel(name: string, model: string | undefined): Model.Ref | Error | undefined {
   if (model === undefined || model === "") return undefined;
@@ -35,7 +38,7 @@ export async function registerCommands(
         ...(definition.description === undefined ? {} : { description: definition.description }),
         async execute(event) {
           if (definition.subtask === true) throw new CompatibilityError(`command ${name}: subtask`);
-          if (/!`|@\{/.test(definition.template))
+          if (/!`|@\{/.test(definition.template.replaceAll(upstream, "")))
             throw new CompatibilityError(`command ${name}: shell or file expansion`);
           if (model instanceof Error) throw model;
           const switching = await resolveSwitch(context, event.sessionID, {
