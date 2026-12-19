@@ -28,6 +28,9 @@ const content = z.object({
   state: z
     .object({
       status: z.string(),
+      metadata: z
+        .object({ title: z.string().optional(), sessionId: z.string().optional() })
+        .optional(),
       content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional(),
     })
     .optional(),
@@ -241,6 +244,14 @@ export async function verifyDelegation(
     assert.equal(children.length, 1, JSON.stringify({ mode, parts, children }));
     const child = children[0];
     assert.ok(child);
+    // Progress alone is not a session link on the completed task. OmO must recover the
+    // metadata it published under this invocation's call ID in its after-hook.
+    if (mode === "omsago_SYNC" || mode === "omsago_BACKGROUND") {
+      assert.deepEqual(task?.state?.metadata, {
+        title: "Verify delegated execution",
+        sessionId: child.id,
+      });
+    }
     await host.request(`/api/session/${child.id}/command`, { name: "fixture-wait", text: "" });
     const current = z
       .object({ data: session })
