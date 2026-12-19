@@ -112,6 +112,10 @@ export async function cliHost(
       cwd: directory,
       env: {
         ...process.env,
+        // OmO reads the version of its host from this binary before it looks for an `opencode` on
+        // PATH, so neither that nor an inherited value can name another release. Only the child
+        // gets it.
+        OPENCODE_BIN_PATH: installed.executable,
         OPENCODE_CONFIG: config,
         OPENCODE_CONFIG_DIR: dirname(config),
         OPENCODE_DISABLE_PROJECT_CONFIG: "1",

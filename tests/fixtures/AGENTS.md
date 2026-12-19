@@ -87,6 +87,12 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   second and everything as dispatched through the first, and each send reaches the bridge once. It
   also returns the model-core frames OmO builds for `patch`, `edit`, `write` and `grep`, and for
   `apply_patch`, `read` and `grep`, which tests filter with `restrictOmoToolPrompt`.
+- [OmO's host lookup](../omo-lookup.test.ts) runs the [lookup scenario](omo-lookup-scenario.ts)
+  with [omo-lookup-plugin](omo-lookup-plugin/), which calls the installed OmO's own
+  `getOpenCodeVersion` inside the CLI process. The scenario starts two hosts with another
+  `opencode` first on `PATH`; the first also has an inherited `OPENCODE_BIN_PATH` naming a third.
+  OmO must report the CLI under test for both, and the scenario's own `PATH` and
+  `OPENCODE_BIN_PATH` must come out as they went in.
 
 ## Build a scenario
 
@@ -107,8 +113,10 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
    records the step while the script waits.
 3. Use `host.request` for JSON routes or `host.locationFetch` for the SDK. The host checks the
    installed platform CLI against its package version, binds to `127.0.0.1` on an ephemeral port,
-   and adds a generated Basic auth credential and `location[directory]` to each request. Startup waits
-   for the configured local plugin paths to be active in `/api/plugin`. After location reload,
+   and adds a generated Basic auth credential and `location[directory]` to each request. Its child
+   alone gets `OPENCODE_BIN_PATH` naming that executable, so OmO's lookup of its host's version
+   reads the CLI under test, never an `opencode` on `PATH` or an inherited path. Startup waits for
+   the configured local plugin paths to be active in `/api/plugin`. After location reload,
    call `host.waitForPlugins` with the paths expected in the new config. `host.at(directory)`
    scopes requests on the same host; include `location` in a session-create body for that directory.
 4. Emit one JSON result on stdout and put diagnostics on stderr. The caller checks
