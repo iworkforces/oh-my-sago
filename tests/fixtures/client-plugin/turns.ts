@@ -13,6 +13,7 @@ import { promptBody } from "../../../src/client/requests.js";
 import { IdleHolds, isBusy } from "../../../src/client/sessions.js";
 import { ClientSessionState, clientMetadata } from "../../../src/client/state.js";
 import { forSession } from "../../../src/client/toast-session.js";
+import { omoClient } from "../../../src/omo-client.js";
 import { markerMetadata } from "../../../src/session/markers.js";
 import {
   CompactionStatus,
@@ -44,6 +45,106 @@ export function stopContinuation(directory: string, sessionID: string): void {
     join(markers, `${sessionID}.json`),
     JSON.stringify({ sessionID, updatedAt, sources: { stop: { state: "stopped", updatedAt } } }),
   );
+}
+
+/**
+ * A prompt the bridge refuses resolves with its error through the ordinary SDK and rejects through
+ * the client OmO is handed, carrying that response's status and body. An admission and a completed
+ * prompt succeed through both. Each success stores one turn and no refusal stores any.
+ */
+export async function verifyDispatch(
+  context: Plugin.Context,
+  bridge: ReturnType<typeof createClientBridge>,
+): Promise<void> {
+  const location = { directory: context.location.directory };
+  const ordinary = bridge.input.client;
+  type Client = typeof ordinary;
+  const omo = omoClient(ordinary);
+  const { id } = await context.session.create({ location, title: "client dispatch" });
+  const path = { id };
+  const text = (value: string) => [{ type: ContentKind.Text, text: value }];
+  const selection = async () => {
+    const { agent, model, permissions } = await context.session.get({ sessionID: id });
+    return { agent, model, permissions };
+  };
+  const original = await selection();
+  const otherAgent = (await context.agent.list({ location })).data.find(
+    (agent) => agent.id !== original.agent,
+  )?.id;
+  assert.ok(otherAgent !== undefined, "the fixture host offers a second agent");
+  const malformed = { parts: text("dispatch malformed"), fallbackModel: "fixture" };
+  const unknownModel = {
+    agent: otherAgent,
+    model: { providerID: "omsago-test", modelID: "missing" },
+    tools: { read: false },
+    parts: text("dispatch unknown model"),
+  };
+  const refusals = [
+    {
+      send: (client: Client) => client.session.promptAsync({ path, body: malformed }),
+      status: 400,
+      message: promptBody.safeParse(malformed).error?.message,
+    },
+    {
+      send: (client: Client) => client.session.promptAsync({ path, body: unknownModel }),
+      status: 404,
+      message: "Unknown model omsago-test/missing",
+    },
+    {
+      send: (client: Client) => client.session.prompt({ path, body: unknownModel }),
+      status: 404,
+      message: "Unknown model omsago-test/missing",
+    },
+  ];
+  for (const { send, status, message } of refusals) {
+    // The ordinary SDK answers a refusal with its error, which the rejection carries whole.
+    const resolved = await send(ordinary);
+    assert.equal(resolved.response.status, status, JSON.stringify(resolved.error));
+    const rejected = await send(omo).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    assert.ok(rejected instanceof Error, "the OmO-facing client rejects a refused prompt");
+    assert.equal(rejected.message, message);
+    assert.deepEqual(rejected.cause, { body: resolved.error, status });
+  }
+  assert.deepEqual(await selection(), original, "a refusal leaves the session's selection");
+
+  for (const [name, client] of [
+    ["ordinary", ordinary],
+    ["omo", omo],
+  ] as const) {
+    const admitted = await client.session.promptAsync({
+      path,
+      body: { parts: text(`dispatch admitted ${name}`) },
+    });
+    assert.equal(admitted.response.status, 204, JSON.stringify(admitted.error));
+    assert.equal(admitted.error, undefined);
+    await context.session.wait({ sessionID: id });
+    const reply = await client.session.prompt({
+      path,
+      body: { parts: text(`dispatch completed ${name}`) },
+    });
+    assert.ok(reply.data, JSON.stringify(reply.error));
+    const history = await ordinary.session.messages({ path });
+    assert.deepEqual(
+      reply.data,
+      history.data?.findLast((message) => message.info.role === MessageRole.Assistant),
+      `the ${name} reply differs from the last assistant message`,
+    );
+  }
+  const accepted = [
+    "dispatch admitted ordinary",
+    "dispatch completed ordinary",
+    "dispatch admitted omo",
+    "dispatch completed omo",
+  ];
+  const stored = (await context.session.context({ sessionID: id })).flatMap((record) =>
+    record.type === RecordType.User
+      ? [accepted.find((marker) => record.text.includes(marker))]
+      : [],
+  );
+  assert.deepEqual(stored, accepted, "each admitted or completed prompt is stored once");
 }
 
 type Scenario =

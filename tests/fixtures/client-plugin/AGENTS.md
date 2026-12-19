@@ -15,7 +15,9 @@ covers shared CLI startup and cleanup.
   live retry events, legacy prompt variants and model overrides, background notices, and idle holds.
   Also `call_omo_agent` results, twin children, links, background waits and notice admissions
   handed on at reload, retrying notices, OmO contract drift warnings, which include a registry the tracker can't read
-  (a task ID an empty registry lacks is quiet), and malformed metadata.
+  (a task ID an empty registry lacks is quiet), and malformed metadata. Its `verifyDispatch` sends
+  refused and accepted prompts through the ordinary SDK and through `omoClient` on one session: the
+  refusals must reject with the response's status and body, and each success stores one turn.
 - [stability.ts](stability.ts): event stream failure and recovery, location isolation,
   stop behavior and mixed-version handoffs, session deletion and lifecycle, and the todo failure path.
 - [retry-recovery.ts](retry-recovery.ts): retry state on startup and after event stream gaps,
@@ -70,13 +72,14 @@ covers shared CLI startup and cleanup.
 
 - [index.ts](index.ts) composes the bridge, scripted model, and hooks. Its
   `fixture-client-contracts` command runs history through `verifyClient`, calls retry recovery
-  directly and reports `retryRecovery`, and awaits the assertion-only live variant probe before
-  writing `omsago.fixture` metadata. The `variants` field still comes from `verifyTurns`.
+  directly and reports `retryRecovery`, and awaits the assertion-only live variant and dispatch
+  probes before writing `omsago.fixture` metadata. The `variants` field still comes from
+  `verifyTurns`.
 - The [main client scenario](../client-scenario.ts) checks toast delivery and reads the
   combined metadata. In the [todo restart scenario](../client-todo-scenario.ts),
   `fixture-client-todos` reports the todo session ID and checks the failure path;
   `fixture-client-todo-read` uses that ID to verify the list after restart.
 - The [focused client test](../../client.test.ts) compares each scenario's exact JSON. Leave
   expected JSON unchanged when only assertions change, including additions to the live variant
-  probe. Update the matching expectation only when the reported metadata changes. Don't loosen
-  equality to make a regression pass.
+  and dispatch probes. Update the matching expectation only when the reported metadata changes.
+  Don't loosen equality to make a regression pass.

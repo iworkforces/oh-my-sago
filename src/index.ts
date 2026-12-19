@@ -8,6 +8,7 @@ import { registerTdd } from "./domains/tdd.js";
 import { forgetWarning, warnOnce } from "./drift.js";
 import { LegacyTool, ToastVariant } from "./enums.js";
 import { driftedHookSet, routedLegacyHooks, unsupportedLegacyHooks } from "./hooks.js";
+import { omoClient } from "./omo-client.js";
 import { loadOmo } from "./omo-runtime.js";
 import { pluginID } from "./plugin-id.js";
 import { qualification, warnUnqualified } from "./qualification.js";
@@ -60,6 +61,8 @@ const plugin: Plugin.Plugin = Plugin.define({
       bridge.input.client.app.skills({}, { throwOnError: true }).then(({ data }) => data);
     const omoInput = {
       ...bridge.input,
+      // OmO's idle dispatcher takes a resolved send for sent, so a refused prompt must reject.
+      client: omoClient(bridge.input.client),
       skills: {
         all,
         get: async (name: string) => (await all()).find((skill) => skill.name === name),

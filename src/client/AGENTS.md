@@ -122,7 +122,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   session whose seed read failed, that is its last idle, not `time.updated`.
 - In [prompts.ts](./prompts.ts), return an empty 204 for async prompts after admission
   handling. Synchronous prompts wait and return a projected assistant message tied to the
-  admitted user message, not a native admission record.
+  admitted user message, not a native admission record. A refused prompt stays a 400 or 404
+  response with its error body here; only the client OmO is handed rejects it (see the
+  [source guide](../AGENTS.md)).
 - A prompt's `tools` map replaces earlier session rules for the mapped native actions with
   resource `*`. Keep other actions and resources in order; don't replace the whole list.
   Check the caller's signal between the native read and write. Per-turn tool filtering stays

@@ -36,7 +36,7 @@ import {
   verifyNoticeStore,
   verifyRetainedWarnings,
 } from "./warnings.js";
-import { stopContinuation, verifyTurns } from "./turns.js";
+import { stopContinuation, verifyDispatch, verifyTurns } from "./turns.js";
 import {
   type fixtureJson,
   observeChatMessage,
@@ -214,6 +214,7 @@ export default Plugin.define({
               const retryRecovery = await verifyRetryRecovery(context, model);
               const subagents = await verifySubagents(context, model);
               await verifyLiveVariants(context, bridge, model);
+              await verifyDispatch(context, bridge);
               await verifyHistoryModels(context, bridge);
               // Before the retained warnings check, which sees the store the probe leaves.
               const noticeStore = await verifyNoticeStore(context);

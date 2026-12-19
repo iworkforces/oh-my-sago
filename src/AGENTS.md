@@ -34,6 +34,12 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   `starting` from the moment the RPC is registered. It becomes `started` at that same end-of-setup
   point, after `bridge.start()` resolves, or `no-hooks` when OmO returned an empty hook set. A setup
   that throws never reports `started`.
+- Give OmO `omoClient(bridge.input.client)` from [omo-client.ts](./omo-client.ts) as the input's
+  `client`; the bridge's own client stays as it is. The legacy SDK resolves a refused prompt with its
+  error response, and OmO's idle dispatcher counts a resolved send as sent, so a continuation for an
+  unknown model read as dispatched while no turn ran. Only `prompt` and `promptAsync` of OmO's
+  client reject, with the SDK's own error: the refusal's message, and its status and body as
+  `cause`. A 204 and a completed reply resolve as before, and nothing retries or sends twice.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
   before sessions, so a request's native tool definitions reach OmO before its system transform.
