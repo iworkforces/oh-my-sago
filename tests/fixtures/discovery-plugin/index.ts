@@ -1,6 +1,9 @@
+import { join } from "node:path";
 import { Plugin } from "@opencode/plugin";
+import { z } from "zod";
 import omsago from "../../../src/index.js";
 import { ContentKind, MessageRole } from "../../../src/enums.js";
+import { nativeOwnersFile } from "../discovery-commands.js";
 import { answer, scriptedProvider } from "../scripted-provider.js";
 
 const provider = scriptedProvider(async (request) => {
@@ -33,6 +36,28 @@ export default Plugin.define({
     await using scope = new AsyncDisposableStack();
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
+    const ownersFile = Bun.file(join(context.location.directory, nativeOwnersFile));
+    const owners = (await ownersFile.exists())
+      ? z.array(z.string()).parse(await ownersFile.json())
+      : [];
+    scope.defer(
+      (
+        await context.command.transform((editor) => {
+          for (const name of owners)
+            editor.add({
+              name,
+              description: "NATIVE owner",
+              async execute({ sessionID, prompt, delivery }) {
+                await context.session.prompt({
+                  sessionID,
+                  text: `NATIVE_OWNER ${prompt.text}`,
+                  delivery,
+                });
+              },
+            });
+        })
+      ).dispose,
+    );
     const cleanup = await omsago.setup(context);
     if (cleanup) scope.defer(cleanup);
     scope.defer(

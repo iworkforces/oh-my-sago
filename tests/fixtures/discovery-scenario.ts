@@ -12,7 +12,13 @@ import {
   ToolStateStatus,
 } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
-import { checkUpstreamLiteral, markdown, writeOmoConfig } from "./discovery-commands.js";
+import {
+  checkUpstreamLiteral,
+  type CommandReading,
+  markdown,
+  readCommand,
+  writeOmoConfig,
+} from "./discovery-commands.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
 const sources = [fileURLToPath(new URL("./discovery-plugin/", import.meta.url))];
@@ -50,11 +56,14 @@ const contextSchema = z.object({
     }),
   ),
 });
+let nativeReview: CommandReading;
 {
   await using host = await cliHost(directory, sources, {}, { notices: "discovery" });
   const commands = commandsSchema.parse(await host.request("/api/command")).data;
   assert.ok(commands.some((command) => command.name === "discovery-wait"));
   skillsSchema.parse(await host.request("/api/skill"));
+  nativeReview = await readCommand(host, directory, { name: "review", text: "ARG1" });
+  assert.ok(nativeReview.texts[0]?.includes("ARG1") === true, JSON.stringify(nativeReview));
   console.error(JSON.stringify({ missingRoots: "passed", runtime: host.runtime }));
 }
 // A root user can read files with mode 000, so the unreadable-entry checks only run unprivileged.
@@ -171,6 +180,10 @@ await markdown(
 await symlink(large, join(homedir(), ".opencode", "skills", "large"));
 await markdown(join(directory, "commands", "project-wins.md"), "project argument=$ARGUMENTS");
 await markdown(
+  join(directory, ".claude", "commands", "review.md"),
+  "---\ndescription: Bridged review\n---\nBRIDGE_REVIEW $ARGUMENTS",
+);
+await markdown(
   join(directory, "skills", "project", "SKILL.md"),
   "---\nname: discovery-project-skill\ndescription: project skill\n---\nProject instructions.",
 );
@@ -277,6 +290,11 @@ for (const [name, content] of [
   assert.ok(JSON.stringify(result.state.content).includes(content), JSON.stringify(result));
 }
 await checkUpstreamLiteral(host, directory);
+assert.deepEqual(
+  await readCommand(host, directory, { name: "review", text: "ARG1" }),
+  nativeReview,
+  "a bridged project review replaced the host's own review",
+);
 console.log(
   JSON.stringify({
     runtime: host.runtime,
@@ -291,5 +309,6 @@ console.log(
     largeTree: "passed",
     unreadable: unprivileged ? "passed" : "skipped",
     upstreamLiteral: "passed",
+    nativeCommands: "passed",
   }),
 );

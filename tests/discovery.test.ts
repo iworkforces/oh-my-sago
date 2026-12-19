@@ -20,6 +20,7 @@ test("user-root commands and skills are native and retain existing definitions o
     largeTree: "passed",
     unreadable: process.getuid?.() === 0 ? "skipped" : "passed",
     upstreamLiteral: "passed",
+    nativeCommands: "passed",
   });
 }, 110_000);
 
@@ -34,5 +35,6 @@ test("exact native skill paths avoid extra reads and bridge skills survive both 
     distinctSameFileAliases: "passed",
     skillReplay: "passed",
     locationReload: "passed",
+    commandOwnership: "passed",
   });
 }, 110_000);

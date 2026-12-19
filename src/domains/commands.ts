@@ -30,8 +30,15 @@ export async function registerCommands(
   config: Config,
   observer: LegacyObserver,
 ): Promise<Registration> {
+  // The host's own commands and those of plugins set up before this one keep their names.
+  const visible = new Set(
+    (await context.command.list({ location: { directory: context.location.directory } })).data.map(
+      ({ name }) => name,
+    ),
+  );
   return context.command.transform((editor) => {
     for (const [name, definition] of Object.entries(config.command ?? {})) {
+      if (visible.has(name)) continue;
       const model = commandModel(name, definition.model);
       editor.add({
         name,

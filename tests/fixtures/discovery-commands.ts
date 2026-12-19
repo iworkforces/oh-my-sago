@@ -6,9 +6,15 @@ import { NativeAgentName, OmoAgentName, RecordType } from "../../src/enums.js";
 import type { CliLocation } from "./cli-host.js";
 import { testModel } from "./scripted-provider.js";
 
+/** The file in a location that lists the commands the fixture plugin registers before OmO sets up. */
+export const nativeOwnersFile = "native-owners.json";
+
 const created = z.object({ data: z.object({ id: z.string() }) });
 const records = z.object({
   data: z.array(z.object({ type: z.string(), text: z.string().optional() })),
+});
+const listed = z.object({
+  data: z.array(z.object({ name: z.string(), description: z.string().optional() })),
 });
 
 export async function markdown(path: string, text: string): Promise<void> {
@@ -58,6 +64,26 @@ async function runCommand(
     ),
   };
 }
+
+export type CommandReading = {
+  readonly description: string | undefined;
+  readonly texts: readonly string[];
+};
+
+/** What the host lists as a command's description, and the user text one run of it stores. */
+export async function readCommand(
+  host: CliLocation,
+  directory: string,
+  { name, text }: Run,
+): Promise<CommandReading> {
+  const command = listed
+    .parse(await host.request("/api/command"))
+    .data.find((entry) => entry.name === name);
+  assert.ok(command !== undefined, `${name} is not listed`);
+  const { texts } = await runCommand(host, directory, { name, text });
+  return { description: command.description, texts };
+}
+
 /** OmO's `git` command tells the model to read the tracking branch with a literal `@{upstream}`. */
 export async function checkUpstreamLiteral(host: CliLocation, directory: string): Promise<void> {
   const { texts } = await runCommand(host, directory, { name: "git", text: "check upstream" });
