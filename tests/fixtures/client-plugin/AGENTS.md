@@ -81,7 +81,9 @@ covers shared CLI startup and cleanup.
 - The [main client scenario](../client-scenario.ts) checks toast delivery and reads the
   combined metadata. In the [todo restart scenario](../client-todo-scenario.ts),
   `fixture-client-todos` reports the todo session ID and checks the failure path;
-  `fixture-client-todo-read` uses that ID to verify the list after restart.
+  `fixture-client-todo-read` uses that ID to verify the list after restart. `fixture-client-fork`
+  starts the legacy feed just for a real fork, then checks its creation before the first prompt
+  and stops the feed before the unobserved compaction.
 - The [focused client test](../../client.test.ts) compares each scenario's exact JSON. Leave
   expected JSON unchanged when only assertions change, including additions to the live variant
   and dispatch probes. Update the matching expectation only when the reported metadata changes.

@@ -4,12 +4,13 @@ import { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 import { createClientBridge } from "../../../src/client/index.js";
 import { registerAgents } from "../../../src/domains/agents.js";
-import { PartKind, ReasoningEffort } from "../../../src/enums.js";
+import { LegacyEventType, PartKind, ReasoningEffort } from "../../../src/enums.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
 import { qualification } from "../../../src/qualification.js";
 import { publishNotices, toastHandlers, toastRpc } from "../../../src/toast.js";
 import { scriptedProvider } from "../scripted-provider.js";
 import { verifyClient } from "./contracts.js";
+import { EventLog } from "./events.js";
 import {
   ClientAgent,
   clientAgents,
@@ -241,6 +242,34 @@ export default Plugin.define({
               const todoSession = await verifyTodos(context, bridge);
               const todoFailure = await verifyTodoFailure(context, bridge);
               await report(event.sessionID, { todos: "passed", todoFailure, todoSession });
+            },
+          });
+          const forks = new EventLog();
+          editor.add({
+            name: "fixture-client-fork",
+            async execute(event) {
+              const id = event.prompt.text.trim();
+              if (id === "") await bridge.start(forks.sink, { notices: false });
+              else {
+                // This command's new session follows the fork on the same live feed.
+                await forks.until(
+                  (next) =>
+                    next.type === LegacyEventType.SessionCreated &&
+                    next.properties.info.id === event.sessionID,
+                  "the session created after the fork",
+                );
+                await bridge.stop();
+                const announcements = forks
+                  .since(0)
+                  .flatMap((next) =>
+                    next.type === LegacyEventType.SessionCreated && next.properties.info.id === id
+                      ? [next.properties.info.parentID]
+                      : [],
+                  );
+                assert.deepEqual(announcements, [undefined], "expected exactly one non-task fork");
+                assert.deepEqual(forks.since(0, id), [], "copied history was replayed");
+              }
+              await report(event.sessionID, { fork: "passed" });
             },
           });
           editor.add({
