@@ -22,6 +22,13 @@ interface ConfigCase {
   readonly env: Readonly<Record<string, string>>;
 }
 
+const dispatchOutcome = z.object({
+  status: z.string(),
+  sent: z.number(),
+  http: z.number().optional(),
+  reply: z.string().optional(),
+  failure: z.object({ message: z.string(), status: z.number().nullable() }).optional(),
+});
 const omoBundle = z.object({
   taskTtlMs: z.number(),
   reads: z.array(
@@ -34,12 +41,13 @@ const omoBundle = z.object({
   notices: z.array(z.string()),
   minIdleMs: z.number(),
   toolPrompt: z.string(),
+  dispatches: z.record(z.string(), z.record(z.string(), dispatchOutcome)),
   hooks: z.array(z.string()),
 });
 
 /**
- * Runs the installed OmO's own config reader over the cases, with what else its bundle exposes and
- * the hooks its factory returns.
+ * Runs the installed OmO's own config reader over the cases, with what else its bundle exposes, how
+ * its idle dispatcher reads a bridge's answers to a prompt, and the hooks its factory returns.
  */
 async function readWithOmo(root: string, cases: readonly ConfigCase[]) {
   const child = Bun.spawn(
@@ -481,6 +489,42 @@ test("a tool group OmO adds after the known ones reports drift once and stays as
   expect(
     notices.filter(({ noticeID }) => noticeID === "contract\ntool inventory group"),
   ).toHaveLength(1);
+}, 60_000);
+
+test("OmO's idle dispatcher fails a prompt the bridge refuses through the client omsago hands it", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-dispatch-"));
+  const { dispatches } = await readWithOmo(realpathSync(fixture.path), []);
+  const dispatched = (http: number, reply?: string) => ({
+    status: "dispatched",
+    sent: 1,
+    http,
+    ...(reply === undefined ? {} : { reply }),
+  });
+  const failed = (message: string, status: number) => ({
+    status: "failed",
+    sent: 1,
+    failure: { message, status },
+  });
+  const missing = "Unknown model omsago-test/missing";
+  expect(dispatches).toEqual({
+    // The SDK resolves a refusal with its error response, which the dispatcher counts as sent.
+    ordinary: {
+      malformed: dispatched(400),
+      "unknown model": dispatched(404),
+      admitted: dispatched(204),
+      completed: dispatched(200, "msg_reply"),
+      "refused reply": dispatched(404),
+    },
+    // The client OmO gets rejects it with the refusal's status and message, and still counts an
+    // admission and a reply as sent. Every send reaches the bridge once.
+    omo: {
+      malformed: failed("Invalid prompt body", 400),
+      "unknown model": failed(missing, 404),
+      admitted: dispatched(204),
+      completed: dispatched(200, "msg_reply"),
+      "refused reply": failed(missing, 404),
+    },
+  });
 }, 60_000);
 
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {

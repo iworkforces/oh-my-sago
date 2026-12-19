@@ -73,7 +73,10 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   `sisyphus_agent.tdd`, which the test takes as on when OmO leaves it unset, as OmO's task prompts
   do. It also returns the notices the installed OmO builds and its idle time, so a candidate whose
   notice headers change fails, and the hooks its factory returns when set up with a client that
-  answers nothing, which a test compares with `omoReturnedHooks` in both directions.
+  answers nothing, which a test compares with `omoReturnedHooks` in both directions. It also runs
+  the installed `dispatchInternalPrompt` over a stand-in bridge that answers and counts each prompt,
+  through the ordinary SDK and through `omoClient`: OmO must read a refusal as failed through the
+  second and everything as dispatched through the first, and each send reaches the bridge once.
 
 ## Build a scenario
 
