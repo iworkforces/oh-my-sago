@@ -14,7 +14,8 @@ covers shared CLI startup and cleanup.
   contrasting stored overrides, one of them malformed: every read path must show each prompt's
   `system` and `tools` and nothing else.
 - [turns.ts](turns.ts): turn results and errors, cancellation and prompt abort, compaction,
-  live retry events, legacy prompt variants and model overrides, background notices, and idle holds.
+  live retry events, legacy prompt variants and model overrides, the `system` and `tools` a prompt
+  stored read back through a recreated bridge, background notices, and idle holds.
   Also `call_omo_agent` results, twin children, links, background waits and notice admissions
   handed on at reload, retrying notices, OmO contract drift warnings, which include a registry the tracker can't read
   (a task ID an empty registry lacks is quiet), and malformed metadata. Its `verifyDispatch` sends

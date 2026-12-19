@@ -80,6 +80,7 @@ test("the legacy client preserves discovery envelopes, session lifecycle, pagina
     variants: "passed",
     queuedOverrides: "passed",
     overridesAfterFailure: "passed",
+    storedOverrides: "passed",
     rejectedSwitch: "passed",
     startup: "passed",
     recovery: "passed",

@@ -160,6 +160,7 @@ type Scenario =
   | "variants"
   | "queuedOverrides"
   | "overridesAfterFailure"
+  | "storedOverrides"
   | "rejectedSwitch"
   | "backgroundWait"
   | "idleHold"
@@ -867,6 +868,95 @@ export async function verifyTurns(
     { prompt: "recovered", variant: undefined, systems: ["override-recovered"] },
     { prompt: "interrupted", variant: "high", systems: ["override-interrupted"] },
     { prompt: "resumed", variant: undefined, systems: [] },
+  ]);
+
+  // A prompt's `system` and `tools` come back on its user message, apart from the neighboring
+  // prompt's and from the session's permissions as they stand now. A bridge opened afterwards reads
+  // the messages the first announced, and the prompt that follows carries none of them.
+  const storing = await create();
+  const storingRequests = model.overrides.length;
+  type Messages = NonNullable<Awaited<ReturnType<typeof client.session.messages>>["data"]>;
+  // The host adds a user message of its own when a prompt changes the session's permissions.
+  const usersOf = (messages: Messages) =>
+    messages.flatMap(({ info, parts }) =>
+      info.role === MessageRole.User &&
+      parts.some((part) => part.type === PartKind.Text && part.text.includes("CLIENT_OVERRIDE"))
+        ? [info]
+        : [],
+    );
+  const announced = (events: EventLog, id: string) =>
+    events
+      .since(0, storing.id)
+      .flatMap((event) =>
+        event.type === LegacyEventType.MessageUpdated && event.properties.info.id === id
+          ? [event.properties.info]
+          : [],
+      )
+      .at(-1);
+  const askStoring = async (bridged: typeof bridge, events: EventLog, body: PromptBody) => {
+    const mark = events.mark();
+    const asked = await bridged.input.client.session.prompt({ path: { id: storing.id }, body });
+    assert.ok(asked.data, JSON.stringify(asked.error));
+    await events.until(idleOf(storing.id), "idle after a stored prompt", mark);
+    const messages = await bridged.input.client.session.messages({ path: { id: storing.id } });
+    assert.ok(messages.data, JSON.stringify(messages.error));
+    return usersOf(messages.data);
+  };
+  const writing = createClientBridge(context, { emit: () => Promise.resolve() });
+  const writingLog = new EventLog();
+  await writing.start(writingLog.sink);
+  let stored: ReturnType<typeof usersOf>;
+  try {
+    await askStoring(writing, writingLog, {
+      system: "override-review",
+      tools: { write: false, bash: true },
+      parts: text("CLIENT_OVERRIDE review"),
+    });
+    stored = await askStoring(writing, writingLog, {
+      tools: { write: true },
+      parts: text("CLIENT_OVERRIDE implement"),
+    });
+    const [review, implement] = stored;
+    assert.equal(stored.length, 2);
+    assert.deepEqual(
+      [review?.system, review?.tools, implement?.tools],
+      ["override-review", { write: false, bash: true }, { write: true }],
+    );
+    assert.ok(implement !== undefined && !("system" in implement), "an omitted system is absent");
+    // The permission the second prompt wrote allows what the first turn disabled.
+    const edits = (await context.session.get({ sessionID: storing.id })).permissions?.filter(
+      ({ action, resource }) => action === NativeAction.Edit && resource === "*",
+    );
+    assert.deepEqual(
+      edits?.map(({ effect }) => effect),
+      [PermissionEffect.Allow],
+    );
+    for (const message of stored) assert.deepEqual(announced(writingLog, message.id), message);
+  } finally {
+    await writing.close();
+  }
+  const reading = createClientBridge(context, { emit: () => Promise.resolve() });
+  const readingLog = new EventLog();
+  await reading.start(readingLog.sink);
+  try {
+    const reread = await reading.input.client.session.messages({ path: { id: storing.id } });
+    assert.ok(reread.data, JSON.stringify(reread.error));
+    assert.deepEqual(usersOf(reread.data), stored);
+    const later = await askStoring(reading, readingLog, { parts: text("CLIENT_OVERRIDE next") });
+    const next = later[2];
+    assert.ok(
+      next !== undefined && !("system" in next) && !("tools" in next),
+      "nothing carries over",
+    );
+    assert.deepEqual(later.slice(0, 2), stored);
+    assert.deepEqual(announced(readingLog, next.id), next);
+  } finally {
+    await reading.close();
+  }
+  assert.deepEqual(overridden(storingRequests), [
+    { prompt: "review", variant: undefined, systems: ["override-review"] },
+    { prompt: "implement", variant: undefined, systems: [] },
+    { prompt: "next", variant: undefined, systems: [] },
   ]);
 
   // A rejected agent or model leaves the session's selection, permissions and records unchanged.
@@ -2455,6 +2545,7 @@ export async function verifyTurns(
     variants: "passed",
     queuedOverrides: "passed",
     overridesAfterFailure: "passed",
+    storedOverrides: "passed",
     rejectedSwitch: "passed",
     backgroundWait: "passed",
     idleHold: "passed",
