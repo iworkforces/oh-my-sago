@@ -90,7 +90,7 @@ to native OpenCode v2 registrations.
   definition it has seen into the prompt of that request and every later one as a tool to call,
   and OpenCode offers `patch` or `edit` and `write` by model. Reshape only the request's copy;
   updating a registered native tool rewraps its execute. Don't replace a completed result when the
-  legacy after-hook fails. Check OmO's `skill` requests by OpenCode skill ID, and OmO's own skill named like one as `omo:<name>`. Check a
+  legacy after-hook fails. Give each legacy `execute` the native call ID as `callID`, the `event.id` its before and after hooks see: OmO keys the metadata a tool publishes by session and call, and recovers it in the after-hook. Check OmO's `skill` requests by OpenCode skill ID, and OmO's own skill named like one as `omo:<name>`. Check a
   `skill_mcp` call as `skill_mcp` on `<server>_<operation>` before OmO runs it. Report
   `skill://<id>` as the base directory of an OpenCode skill without a file.
 - [code-mode.ts](code-mode.ts) appends `codeModeGuidance` to the `execute` tool of every request

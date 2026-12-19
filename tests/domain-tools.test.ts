@@ -67,10 +67,12 @@ async function preparedCall(
       typeof definition.execute === "function",
   );
   const { execute: executePrepared } = definition;
-  return async (call: Pick<ToolContext, "progress" | "signal">): Promise<unknown> => {
+  return async (
+    call: Pick<ToolContext, "progress" | "signal"> & Partial<Pick<ToolContext, "id">>,
+  ): Promise<unknown> => {
     const context: ToolContext = {
-      ...call,
       id: CallID.make("fixture-call"),
+      ...call,
       agent: Agent.ID.make("fixture"),
       sessionID: Session.ID.make("ses_fixture"),
       messageID: SessionMessage.ID.make("msg_fixture"),
@@ -82,6 +84,139 @@ async function preparedCall(
     };
     const result: unknown = await Reflect.apply(executePrepared, definition, [input, context]);
     return result;
+  };
+}
+
+/** Registers the hooks and returns runners for the native tool hooks the host would fire. */
+async function registeredToolHooks(hooks: Hooks, observer: LegacyObserver = quietObserver()) {
+  const handlers = new Map<string, unknown>();
+  const disposable = { dispose: async () => undefined };
+  const host = {
+    tool: {
+      transform: async () => disposable,
+      hook: async (hookName: string, handler: unknown) => {
+        handlers.set(hookName, handler);
+        return disposable;
+      },
+    },
+  };
+  const disposer: unknown = await Reflect.apply(registerTools, undefined, [
+    host,
+    hooks,
+    [],
+    observer,
+  ]);
+  assert.ok(typeof disposer === "function");
+  return {
+    run: async (hookName: string, event: Record<string, unknown>) => {
+      const handler = handlers.get(hookName);
+      assert.ok(typeof handler === "function");
+      await Reflect.apply(handler, undefined, [event]);
+    },
+    dispose: async () => {
+      await Reflect.apply(disposer, undefined, []);
+    },
+  };
+}
+
+const linkedSession = "ses_fixture";
+
+/**
+ * Stands in for OmO's tool-metadata store. A tool publishes its title and child session under the
+ * session and call it runs for, and the after-hook takes them back for that same call, keeping a
+ * session link the native result already carries.
+ */
+async function linkedHost(name: string) {
+  const stored = new Map<string, { title: string; metadata: Record<string, unknown> }>();
+  const gates = new Map<
+    string,
+    { published: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
+  >();
+  const afterCalls: { readonly tool: string; readonly callID: string }[] = [];
+  const gate = (child: string) => {
+    const known = gates.get(child);
+    if (known !== undefined) return known;
+    const created = {
+      published: Promise.withResolvers<void>(),
+      release: Promise.withResolvers<void>(),
+    };
+    gates.set(child, created);
+    return created;
+  };
+  const hooks: Hooks = {
+    tool: {
+      [name]: tool({
+        description: "Publishes a child session while it runs.",
+        args: {
+          child: tool.schema.string(),
+          mode: tool.schema.enum(["publish", "silent", "fail"]),
+        },
+        async execute({ child, mode }, context) {
+          const { callID } = z.object({ callID: z.string() }).parse(context);
+          if (mode !== "silent") {
+            const update = {
+              title: `child ${child}`,
+              metadata: { sessionId: `ses_child_${child}`, taskId: `task_${child}` },
+            };
+            context.metadata(update);
+            stored.set(`${context.sessionID}:${callID}`, update);
+          }
+          const { published, release } = gate(child);
+          published.resolve();
+          await release.promise;
+          if (mode === "fail") throw new Error(`child ${child} failed`);
+          return `done ${child}`;
+        },
+      }),
+    },
+    async "tool.execute.after"(input, output) {
+      afterCalls.push({ tool: input.tool, callID: input.callID });
+      const key = `${input.sessionID}:${input.callID}`;
+      const entry = stored.get(key);
+      if (entry === undefined) return;
+      stored.delete(key);
+      const current = z.record(z.string(), z.unknown()).parse(output.metadata);
+      output.title = entry.title;
+      output.metadata =
+        typeof current["sessionId"] === "string"
+          ? { ...entry.metadata, ...current }
+          : { ...current, ...entry.metadata };
+    },
+  };
+  const registered = await registeredToolHooks(hooks);
+  return {
+    afterCalls,
+    /** Fires the before-hook and starts the call, which stays running until its `release`. */
+    async start(child: string, mode: "publish" | "silent" | "fail") {
+      const id = `call-${child}`;
+      const input = { child, mode };
+      await registered.run(NativeToolHook.ExecuteBefore, {
+        tool: name,
+        sessionID: linkedSession,
+        id,
+        input,
+      });
+      const execute = await preparedCall(hooks, input);
+      const running = execute({
+        id: CallID.make(id),
+        signal: new AbortController().signal,
+        progress: () => Promise.resolve(),
+      });
+      await Promise.race([gate(child).published.promise, running]);
+      return { id, input, running, release: gate(child).release };
+    },
+    async finish(started: { id: string; input: unknown }, outcome: Record<string, unknown>) {
+      const event: Record<string, unknown> = {
+        tool: name,
+        sessionID: linkedSession,
+        id: started.id,
+        input: started.input,
+        ...outcome,
+      };
+      await registered.run(NativeToolHook.ExecuteAfter, event);
+      return event;
+    },
+    dispose: registered.dispose,
   };
 }
 
@@ -398,29 +533,7 @@ test.each(dispatched)(
         seen.push({ phase: "call", tool: called, args: observed });
       },
     };
-    const handlers = new Map<string, unknown>();
-    const disposable = { dispose: async () => undefined };
-    const context = {
-      tool: {
-        transform: async () => disposable,
-        hook: async (hookName: string, handler: unknown) => {
-          handlers.set(hookName, handler);
-          return disposable;
-        },
-      },
-    };
-    const dispose: unknown = await Reflect.apply(registerTools, undefined, [
-      context,
-      hooks,
-      [],
-      observer,
-    ]);
-    assert.ok(typeof dispose === "function");
-    const run = async (hookName: string, event: Record<string, unknown>) => {
-      const handler = handlers.get(hookName);
-      assert.ok(typeof handler === "function");
-      await Reflect.apply(handler, undefined, [event]);
-    };
+    const { run, dispose } = await registeredToolHooks(hooks, observer);
 
     const before = {
       tool: name,
@@ -445,9 +558,137 @@ test.each(dispatched)(
       { phase: "call", tool: legacy, args: edited },
       { phase: "after", tool: legacy, args: edited },
     ]);
-    await Reflect.apply(dispose, undefined, []);
+    await dispose();
   },
 );
+
+test.each([
+  ["link", "link"],
+  ["shell", "bash"],
+])(
+  "overlapping %s calls that finish out of order each recover their own metadata as %s",
+  async (name, legacy) => {
+    const host = await linkedHost(name);
+    const first = await host.start("a", "publish");
+    const second = await host.start("b", "publish");
+
+    second.release.resolve();
+    const secondDone = await host.finish(second, {
+      status: "completed",
+      result: await second.running,
+    });
+    first.release.resolve();
+    const firstDone = await host.finish(first, {
+      status: "completed",
+      result: await first.running,
+    });
+
+    expect(secondDone).toMatchObject({
+      result: {
+        output: "done b",
+        metadata: { title: "child b", sessionId: "ses_child_b", taskId: "task_b" },
+      },
+    });
+    expect(firstDone).toMatchObject({
+      result: {
+        output: "done a",
+        metadata: { title: "child a", sessionId: "ses_child_a", taskId: "task_a" },
+      },
+    });
+    expect(host.afterCalls).toEqual([
+      { tool: legacy, callID: "call-b" },
+      { tool: legacy, callID: "call-a" },
+    ]);
+    await host.dispose();
+  },
+);
+
+test("a call that fails supplies no metadata to the calls around it", async () => {
+  const host = await linkedHost("link");
+  const failing = await host.start("x", "fail");
+  const overlapping = await host.start("y", "silent");
+
+  failing.release.resolve();
+  await assert.rejects(failing.running, { message: "child x failed" });
+  await host.finish(failing, { status: "error" });
+  const next = await host.start("z", "silent");
+  overlapping.release.resolve();
+  next.release.resolve();
+  const overlappingDone = await host.finish(overlapping, {
+    status: "completed",
+    result: await overlapping.running,
+  });
+  const nextDone = await host.finish(next, { status: "completed", result: await next.running });
+
+  expect(overlappingDone["result"]).toEqual({
+    output: "done y",
+    content: "done y",
+    metadata: { title: "" },
+  });
+  expect(nextDone["result"]).toEqual({
+    output: "done z",
+    content: "done z",
+    metadata: { title: "" },
+  });
+  expect(host.afterCalls).toEqual([
+    { tool: "link", callID: "call-y" },
+    { tool: "link", callID: "call-z" },
+  ]);
+  await host.dispose();
+});
+
+test("a native session link on a result outranks the one recovered for its call", async () => {
+  const host = await linkedHost("link");
+  const native = await host.start("n", "publish");
+  const plain = await host.start("m", "publish");
+
+  plain.release.resolve();
+  const plainDone = await host.finish(plain, {
+    status: "completed",
+    result: await plain.running,
+  });
+  native.release.resolve();
+  const returned = z.record(z.string(), z.unknown()).parse(await native.running);
+  const nativeDone = await host.finish(native, {
+    status: "completed",
+    result: { ...returned, metadata: { sessionId: "ses_native" } },
+  });
+
+  expect(nativeDone).toMatchObject({
+    result: { metadata: { title: "child n", sessionId: "ses_native", taskId: "task_n" } },
+  });
+  expect(plainDone).toMatchObject({
+    result: { metadata: { title: "child m", sessionId: "ses_child_m", taskId: "task_m" } },
+  });
+  await host.dispose();
+});
+
+test("a legacy after-hook failure keeps the completed result", async () => {
+  const hooks: Hooks = {
+    tool: { report: tool({ description: "Report.", args: {}, execute: async () => "done" }) },
+    "tool.execute.after": () => Promise.reject(new Error("after-hook defect")),
+  };
+  const registered = await registeredToolHooks(hooks);
+  const execute = await preparedCall(hooks, {});
+  const result = await execute({
+    signal: new AbortController().signal,
+    progress: () => Promise.resolve(),
+  });
+  const event = {
+    tool: "report",
+    sessionID: linkedSession,
+    id: "fixture-call",
+    status: "completed",
+    input: {},
+    result,
+  };
+
+  const warnings = await warningsDuring(() => registered.run(NativeToolHook.ExecuteAfter, event));
+
+  expect(event.result).toBe(result);
+  expect(warnings).toEqual([{ tool: "report", reason: "after-hook defect" }]);
+  await registered.dispose();
+});
 
 test("a skill header this build can't read under OmO's anchor reports drift once and passes through", async () => {
   const load = async (returned: string) => {
