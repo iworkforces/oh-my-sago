@@ -60,6 +60,14 @@ OpenCode engine settings under the literal `[opencode]` key. For example:
 }
 ```
 
+## Compatibility
+
+**Compaction.** On OpenCode 2.6.4, omsago routes `experimental.session.compacting` so OmO can
+change the compaction prompt or add context. There is no equivalent for OmO's
+`experimental.compaction.autocontinue` hook. The bridge can't make a session resume automatically
+after compaction. This known exclusion doesn't appear under **Unrouted hooks**, which lists
+unexpected hooks. An empty list and qualified versions don't imply full feature parity.
+
 ---
 
 Made with love from Saigon!

@@ -320,9 +320,10 @@ export async function verifyNoticeStore(context: Plugin.Context): Promise<{
 }
 
 /**
- * An OmO that stops returning a hook OmO 5.1.106 returns reports drift once. One that returns all
- * of them, as 5.1.106 does without `shell.env` or `permission.ask`, or none at all, reports
- * nothing here. Run it early, as the host loads this plugin a second time later in the scenario and
+ * Missing a routed hook from OmO 5.1.152's factory baseline reports drift once. `shell.env` and
+ * `permission.ask` are routable but not expected; unsupported hooks are outside the baseline.
+ * An empty result gets setup's no-hooks error, not drift.
+ * Run this early, as the host loads this plugin a second time later in the scenario and
  * that copy's recorder takes the warnings; the notice it leaves is one the retained check expects.
  */
 export async function verifyHookSet(context: Plugin.Context): Promise<void> {

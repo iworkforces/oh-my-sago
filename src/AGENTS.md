@@ -12,15 +12,15 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   locations, when the host or the installed OmO is not in the manifest's `qualified` list,
   and never from a prompt hook. It and `status` share `qualification(host)`, memoized per host
   version, which also carries omsago's own version from the same manifest read.
-- Report an empty OmO hook set as a duplicate-entry error and list returned hooks the adapters
-  don't route, except those in `unsupportedLegacyHooks` that have no v2 equivalent and the README
-  already lists as not claimed compatible. Next to that list, `driftedHookSet` reports drift once
-  when OmO stops returning a hook that `omoReturnedHooks` holds: the routed hooks OmO 5.1.106's own
-  setup returns, so routed hooks it never returned, such as `shell.env` and `permission.ask`, never
-  count. A test in [omo-files.test.ts](../tests/omo-files.test.ts) pins that list to the installed
-  OmO in both directions, so qualifying an OmO whose routed hooks differ means editing it with the
-  version. An empty hook set keeps only the no-hooks error, and the drift notice has no claim. Keep
-  startup warnings and drift in the shared notice store as well as on stderr.
+- Report returned hooks outside `routedLegacyHooks` as unrouted, except the known exclusions in
+  `unsupportedLegacyHooks` (`experimental.compaction.autocontinue`, not the compaction prompt
+  transform). `omoReturnedHooks` is the routed subset OmO 5.1.152's factory returns. The bridge
+  can route `shell.env` and `permission.ask`, but neither is expected from this factory.
+  [omo-files.test.ts](../tests/omo-files.test.ts) checks that baseline in both directions; update
+  it and its version together when qualifying a changed factory. `driftedHookSet` reports a missing
+  expected hook once for a nonempty result. An empty result gets the separate no-hooks error
+  instead. Keep startup warnings and drift in the shared notice store as well as on stderr.
+  The drift notice has no location claim.
 - Claim the `omo.no-hooks` and unrouted-hook notices for the location whenever setup meets their
   cause, also when the repeated warning doesn't log. The claim key is the location's directory and
   never leaves the process. Only at the end of a successful setup, set the unrouted hooks `status`
