@@ -29,7 +29,12 @@ covers shared CLI startup and cleanup.
   tool turn. Checks provider requests without reporting metadata. Its agent tuning probe reports
   the provider-side settings of an agent's turns, with and without a variant, under prompt
   overrides, and for an admitted fallback-shaped prompt body. It also reports the agent a session
-  without one shows `chat.message`, and how a started bridge lists the tuned agent.
+  without one shows `chat.message`, and how a started bridge lists the tuned agent. Its history
+  probe asserts without reporting: in sessions that name no model, after a reply on another, the
+  model and variant `chat.message` gets (recorded by `observeChatMessage` before the fixture hook
+  edits anything), the reply's record and the provider's variant header must agree. A variant an
+  agent configures is the exception: the next turn's hook inherits it from the reply, nothing is
+  saved, and the request drops it. A prompt's override is never inherited, and a new one wins.
 
 ## Probe support
 

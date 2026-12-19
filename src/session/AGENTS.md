@@ -30,10 +30,28 @@
   match, and original native agent fields only when the part ID and agent name match.
 - `chat.message` sees the model the host will use: the session model, then the model of the
   session's agent, or of the default agent the host lists first when the session has none, if
-  that model is available, then the location default. It sees the stored `omsago.client`
-  variant or, if absent, that model's variant. Without a session agent it names that default
-  agent. Don't save an unchanged inherited agent, model, or variant as a per-turn override or a
-  session switch.
+  that model is available, then the model of the session's latest assistant reply if that is
+  available, then the location default. It sees the stored `omsago.client` variant or, if
+  absent, the variant that selection carries: the session's, the agent's, or the reply's unless
+  that was only its prompt's override. Without a session agent it names that default agent.
+  Don't save an unchanged inherited agent, model, or variant as a per-turn override or a session
+  switch.
+- `hostModel` in [`prompt.ts`](./prompt.ts) reads the history only when neither the session nor
+  its agent names an available model. It takes the latest assistant record in native order,
+  whatever its state, as the host does, and never looks further back: when that reply's model is
+  no longer available the turn runs on the default, not an older reply's model. The reply's
+  variant is inherited as the host carries it, unless it equals the override `storedOverrides`
+  reads from the last user record before the reply: that was only its turn's, so it reaches no
+  later turn, and a hook that sets a variant only when none is present, like OmO's think mode,
+  still sets one. A prompt's own override wins over an inherited variant. The history starts at
+  the latest completed compaction, so a session whose latest reply came before one reads as
+  having none until a new reply lands, and `chat.message` shows the default where the host still
+  runs the earlier reply's model; a reply whose user record a compaction cut off shows its
+  variant, since no override can be read. This inheritance is prompt-time only. Saving is a
+  separate step: only an agent or model the hook itself changes is saved, by `resolveSwitch` and
+  `applySwitch`. Unchanged, the inherited variant is saved as neither an override nor a switch,
+  and `experimental.model.resolve` still drops a carried variant nothing selects, so the request
+  runs without it and the next prompt reads the new latest reply.
 - In [`index.ts`](./index.ts), `experimental.model.resolve` applies a stored primary-turn
   variant only if the resolved model offers it. With no stored variant, it drops one the host
   carried over from an earlier request unless the session's model or the agent's model selects it

@@ -4,9 +4,9 @@ import type { PromptMention } from "@opencode/schema/prompt";
 import type { Hooks } from "@opencode-ai/plugin";
 import type { Part, UserMessage } from "@opencode-ai/sdk";
 import { CompatibilityError, metadata } from "../domains/value.js";
-import { clientMetadata, promptOverrides } from "../client/state.js";
+import { clientMetadata, promptOverrides, storedOverrides } from "../client/state.js";
 import { BridgeError, assertNever } from "../client/errors.js";
-import { AgentMode, MessageRole, PartKind } from "../enums.js";
+import { AgentMode, MessageRole, PartKind, RecordType } from "../enums.js";
 import { LegacyHook } from "../hooks.js";
 import {
   checkedMention,
@@ -24,6 +24,38 @@ import {
 } from "../prompt-files.js";
 import { acceptPromptFile, projectPromptFiles } from "./prompt-hook-files.js";
 
+type Selection = {
+  readonly providerID: string;
+  readonly id: string;
+  readonly variant?: string | undefined;
+};
+
+/**
+ * The model, with its variant, the host runs a turn on when the session names none: the agent's
+ * own if it is available, else the one its latest assistant reply ran. A reply variant equal to
+ * the override stored on the user record before it was that turn's alone and is not inherited.
+ */
+async function hostModel(
+  context: Plugin.Context,
+  sessionID: string,
+  agentModel: Selection | undefined,
+): Promise<Selection | undefined> {
+  const location = { directory: context.location.directory };
+  const models = (await context.model.list({ location })).data;
+  const isAvailable = (model: Selection) =>
+    models.some((entry) => entry.providerID === model.providerID && entry.id === model.id);
+  if (agentModel !== undefined && isAvailable(agentModel)) return agentModel;
+  const records = await context.session.context({ sessionID });
+  const reply = records.findLast((record) => record.type === RecordType.Assistant);
+  if (reply === undefined || !isAvailable(reply.model)) return undefined;
+  const asked = records
+    .slice(0, records.lastIndexOf(reply))
+    .findLast((record) => record.type === RecordType.User);
+  const override = storedOverrides(sessionID, asked?.metadata)?.variant;
+  const { providerID, id, variant } = reply.model;
+  return { providerID, id, variant: variant === override ? undefined : variant };
+}
+
 export async function transformPrompt(
   context: Plugin.Context,
   event: SessionPrompt,
@@ -35,7 +67,8 @@ export async function transformPrompt(
   const session = await context.session.get({ sessionID: event.sessionID });
   const location = { directory: context.location.directory };
   // Without a session agent, the host runs the turn as its default agent, the first selectable one
-  // it lists. Without a session model, it runs on that agent's model if available, else the default.
+  // it lists. Without a session model, it runs on that agent's model if available, else on the
+  // model of the session's latest reply if still available, else the default.
   const listed =
     session.agent === undefined || session.model === undefined
       ? (await context.agent.list({ location })).data
@@ -46,12 +79,7 @@ export async function transformPrompt(
       : listed.find((entry) => entry.id === session.agent);
   const agentID = session.agent ?? runsAs?.id ?? "";
   const agentModel = session.model === undefined ? runsAs?.model : undefined;
-  const available =
-    agentModel !== undefined &&
-    (await context.model.list({ location })).data.some(
-      (entry) => entry.providerID === agentModel.providerID && entry.id === agentModel.id,
-    );
-  const inherited = session.model ?? (available ? agentModel : undefined);
+  const inherited = session.model ?? (await hostModel(context, event.sessionID, agentModel));
   const selected = inherited ?? (await context.model.default({ location })).data;
   if (selected === null)
     throw new BridgeError(404, "No default model is available for this session");

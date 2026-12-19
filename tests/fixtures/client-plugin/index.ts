@@ -39,10 +39,12 @@ import {
 import { stopContinuation, verifyTurns } from "./turns.js";
 import {
   type fixtureJson,
+  observeChatMessage,
   observeChatParams,
   observeTunedHook,
   verifyAgentTuning,
   verifyChatParams,
+  verifyHistoryModels,
   verifyLiveVariants,
 } from "./variants.js";
 import { registerSessions } from "../../../src/session/index.js";
@@ -107,6 +109,7 @@ export default Plugin.define({
         context,
         {
           async "chat.message"(input, output) {
+            observeChatMessage(input, output.message);
             observeTunedHook(input.sessionID, {
               hook: "chat.message",
               agent: input.agent,
@@ -211,6 +214,7 @@ export default Plugin.define({
               const retryRecovery = await verifyRetryRecovery(context, model);
               const subagents = await verifySubagents(context, model);
               await verifyLiveVariants(context, bridge, model);
+              await verifyHistoryModels(context, bridge);
               // Before the retained warnings check, which sees the store the probe leaves.
               const noticeStore = await verifyNoticeStore(context);
               await report(event.sessionID, {
