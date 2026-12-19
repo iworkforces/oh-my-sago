@@ -5,6 +5,7 @@ import type { Registration } from "@opencode/plugin/promise/registration";
 import type { LegacyObserver } from "./tools.js";
 import { CompatibilityError, errorMessage } from "./value.js";
 import { expandCommand } from "./command-expansion.js";
+import { commandTextParts } from "./command-parts.js";
 import { promptInput } from "./prompt.js";
 import { AgentMode, PartKind } from "../enums.js";
 import { LegacyHook } from "../hooks.js";
@@ -79,28 +80,31 @@ export async function registerCommands(
                 },
               ],
             };
+          // OmO answers a dispatch once, keyed by the first identity field it finds. Without one it
+          // skips the same command and arguments for 100 ms, which drops an intentional repeat.
+          const dispatch = {
+            command: name,
+            sessionID: event.sessionID,
+            arguments: argumentsText,
+            messageID: id,
+          };
           const since = Date.now();
           try {
             await forSession(event.sessionID, async () => {
-              await hooks[LegacyHook.CommandExecuteBefore]?.(
-                { command: name, sessionID: event.sessionID, arguments: argumentsText },
-                output,
-              );
+              await hooks[LegacyHook.CommandExecuteBefore]?.(dispatch, output);
             });
           } finally {
             observer.command(event.sessionID, name, since);
           }
-          const text = output.parts
-            .map((part) => {
-              if (part.type !== PartKind.Text)
-                throw new CompatibilityError(`command ${name}: ${part.type} part`);
-              return part.text;
-            })
-            .join("\n");
+          const prompt = promptInput(
+            event.prompt,
+            expanded,
+            commandTextParts(name, { id, text: expanded.text }, output.parts),
+          );
           await applySwitch(context, event.sessionID, switching);
           await context.session.prompt({
             sessionID: event.sessionID,
-            ...promptInput(event.prompt, expanded, text),
+            ...prompt,
             delivery: event.delivery,
           });
         },

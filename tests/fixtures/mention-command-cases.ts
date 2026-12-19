@@ -19,7 +19,12 @@ import {
   range,
   token,
 } from "./mention-cases.js";
-import { countHookRun, flowCommandConfig } from "./mention-command-flow.js";
+import {
+  countHookRun,
+  flowCommandCases,
+  flowCommandConfig,
+  flowHook,
+} from "./mention-command-flow.js";
 
 export const commandConfig = {
   "bridge-mention": { template: "Review: $ARGUMENTS" },
@@ -55,6 +60,7 @@ export const commandBefore: NonNullable<Hooks["command.execute.before"]> = async
   if (input.command === "bridge-mention") text.text += " [command hook]";
   if (input.command === "bridge-mention-edit") text.text = text.text.replace(/ tail$/, " edit");
   if (input.command === "bridge-mention-truncate") text.text = text.text.replace(/ tail$/, "");
+  flowHook(input, output);
 };
 
 export const commandTextCases = {
@@ -211,5 +217,6 @@ export function commandCases(directory: string): readonly {
         skills: [offset === undefined ? { id: mentionSkill } : skill(offset + beforeSkill.length)],
       };
     }),
+    ...flowCommandCases(),
   ];
 }

@@ -1,8 +1,10 @@
+import type { TextPart } from "@opencode-ai/sdk";
 import type { CommandInvocation } from "@opencode/plugin/promise/command";
 import type { Plugin } from "@opencode/plugin";
 import type { PromptMention } from "@opencode/schema/prompt";
 import {
   checkedMention,
+  joinedPromptText,
   offsetMention,
   unchangedMention,
   withMention,
@@ -17,8 +19,9 @@ type NativePrompt = Pick<
 export function promptInput(
   prompt: CommandInvocation["prompt"],
   expanded: ExpandedCommand,
-  text: string,
+  parts: readonly TextPart[],
 ): NativePrompt {
+  const { text } = joinedPromptText(parts);
   const { argumentSpan } = expanded;
   const projected =
     argumentSpan === undefined

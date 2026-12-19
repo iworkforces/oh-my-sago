@@ -4,7 +4,7 @@ import { z } from "zod";
 import { cliHost } from "./cli-host.js";
 import { testFiles } from "./mention-cases.js";
 import { commandCases, commandTextCases, commandTextConfig } from "./mention-command-cases.js";
-import { inlineControls, rejectedCommands } from "./mention-command-flow.js";
+import { inlineControls, omoBlock, rejectedCommands } from "./mention-command-flow.js";
 import { testModel } from "./scripted-provider.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
@@ -31,12 +31,14 @@ const records = z.object({
 const session = async () =>
   created.parse(await host.request("/api/session", { location: { directory }, model: testModel }))
     .data.id;
-const user = async (id: string) => {
-  const users = records
+const users = async (id: string) =>
+  records
     .parse(await host.request(`/api/session/${id}/context`))
     .data.filter((record) => record.type === "user");
-  const [record] = users;
-  assert.ok(users.length === 1 && record?.text !== undefined, "expected one stored user turn");
+const user = async (id: string) => {
+  const stored = await users(id);
+  const [record] = stored;
+  assert.ok(stored.length === 1 && record?.text !== undefined, "expected one stored user turn");
   return record;
 };
 
@@ -76,6 +78,19 @@ for (const scenario of commandCases(directory)) {
   if (scenario.skills !== undefined)
     assert.deepEqual((await user(id)).skills, scenario.skills, scenario.name);
 }
+
+const repeated = await session();
+const repeat = () =>
+  host.request(`/api/session/${repeated}/command`, { name: "bridge-omo-block", text: "again" });
+await repeat();
+await repeat();
+await host.request(`/api/session/${repeated}/command`, { name: "fixture-command-wait", text: "" });
+const again = omoBlock("bridge-omo-block", "again");
+assert.deepEqual(
+  (await users(repeated)).map((record) => record.text),
+  [again, again],
+  "the same command twice in one session is two dispatches",
+);
 
 // A refused command changes nothing: no turn, the same agent and model, and no hook run first.
 const selection = z.object({

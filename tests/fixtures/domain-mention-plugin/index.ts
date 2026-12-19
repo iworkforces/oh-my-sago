@@ -259,7 +259,7 @@ export default Plugin.define({
               await observations.verify(sessionID, scenario.expected);
             },
           });
-          for (const command of flowCommands()) editor.add(command);
+          for (const command of flowCommands(context)) editor.add(command);
         })
       ).dispose,
     );
