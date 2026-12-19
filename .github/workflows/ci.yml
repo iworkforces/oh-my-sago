@@ -10,8 +10,12 @@ on:
 permissions:
   contents: read
 
+# Each push is compared with the tip before it, so its run is the only one that checks what that
+# push added to the qualified list. It gets a group of its own: a later push neither cancels it
+# nor replaces it while it waits. Runs for one pull request, or manual runs on one ref, still
+# supersede each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
