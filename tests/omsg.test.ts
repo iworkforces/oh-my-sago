@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
+import { noHooksNotice } from "../src/toast.js";
 import { compatNoticesSnapshots } from "./fixtures/compat-notices.js";
 import {
+  duplicateHostName,
   mainReceipt,
   planningReceipt,
   queueReceipt,
@@ -22,6 +24,19 @@ function expectNoDriftPerHost(stderr: string): void {
   expect(drifted, stderr).toEqual([]);
 }
 
+// The host that starts with two legacy OmO entries keeps OmO's startup error until it stops, since
+// its reload reads the cached scan. No other host of the scenario holds it.
+function expectNoHooksOnlyOnDuplicateHost(stderr: string): void {
+  const holders = compatNoticesSnapshots(stderr)
+    .filter(
+      (snapshot) =>
+        "notices" in snapshot &&
+        snapshot.notices.some(({ noticeID }) => noticeID === noHooksNotice),
+    )
+    .map(({ scenario }) => scenario);
+  expect(holders, stderr).toEqual([duplicateHostName]);
+}
+
 test("the real OmO factory runs its agent and skill tool on the pinned OpenCode CLI", async () => {
   const result = await runScenario("./omsago-scenario.ts");
   expect(result.exitCode, result.stderr).toBe(0);
@@ -40,9 +55,11 @@ test("the real OmO factory runs its agent and skill tool on the pinned OpenCode 
     waitingTask: "passed",
     guard: "passed",
     lifecycle: "passed",
+    duplicateStartup: "passed",
     locations: "passed",
   });
   expectNoDriftPerHost(result.stderr);
+  expectNoHooksOnlyOnDuplicateHost(result.stderr);
 }, 110_000);
 
 test("a queued OmO task wakes its idle parent to update native Todo before it finishes", async () => {

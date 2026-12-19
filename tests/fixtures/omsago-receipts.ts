@@ -2,6 +2,9 @@ import { z } from "zod";
 
 const passed = z.literal("passed");
 
+/** What the host that starts with two legacy OmO entries reports its retained notices as. */
+export const duplicateHostName = "omsago-duplicate";
+
 // The JSON line each OmO scenario child prints on stdout. Producers check their literal against
 // the inferred type; consumers parse the child's stdout with the schema.
 export const queueReceipt = z.strictObject({ queuedStart: passed });
@@ -26,6 +29,7 @@ export const mainReceipt = z.strictObject({
   waitingTask: passed,
   guard: passed,
   lifecycle: passed,
+  duplicateStartup: passed,
   locations: passed,
 });
 

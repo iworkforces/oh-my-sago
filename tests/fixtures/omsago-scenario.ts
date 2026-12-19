@@ -21,7 +21,7 @@ import {
   verifyWaitingTask,
   writeDelegationConfig,
 } from "./omsago-delegation.js";
-import { verifyGuard, verifyLifecycle } from "./omsago-lifecycle.js";
+import { verifyDuplicateStartup, verifyGuard, verifyLifecycle } from "./omsago-lifecycle.js";
 import { verifyLocations } from "./omsago-locations.js";
 import type { MainReceipt } from "./omsago-receipts.js";
 import {
@@ -83,6 +83,9 @@ const sources = ["./provider-plugin/", "./omsago-plugin/"].map((path) =>
 const defaultAgent = "omsago-own";
 const modelAgent = "omsago-own-model";
 const deniedDirectory = "/omsago-denied/**";
+// These hosts start and stop one after another before the main one, so each reports its notices in
+// start order, and none of them reaches the fake tmux the main host runs under.
+const duplicateStartup = await verifyDuplicateStartup(directory, sources);
 const tmux = await installFakeTmux();
 await using host = await cliHost(
   directory,
@@ -277,6 +280,7 @@ console.log(
     waitingTask,
     ...guard,
     ...lifecycle,
+    ...duplicateStartup,
     ...locations,
   } satisfies MainReceipt),
 );

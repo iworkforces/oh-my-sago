@@ -50,6 +50,17 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   tmux hears only OmO's `-V` check through them and through every later reload, and one `tmux`
   notice, with no address in it, stays until a reload with the panes off withdraws it. The host
   stops with no notice left, so the canaries' notice gate needs no entry for it.
+  The duplicate startup case in [omsago-lifecycle.ts](omsago-lifecycle.ts) uses the RPC checks in
+  [omsago-duplicate.ts](omsago-duplicate.ts). It runs two hosts before the main one starts,
+  so before the fake `tmux` is on `PATH`. The first has two distinct OmO entries in a legacy
+  `plugin` array of the workspace's `.opencode/opencode.json`, which only OmO reads here because
+  the host's project config is off. OmO's factory then returns no hooks: `inspect` says `no-hooks`,
+  `status` lists no unrouted hook, `omo.no-hooks` is retained once with no hook-set drift notice,
+  and the user's own agent stays while none of OmO's appears. Removing the entries and reloading
+  runs setup again and changes nothing, since OmO scans a directory once per process. The second
+  host starts on the same workspace and starts OmO, and so do one entry and one entry named twice
+  in two more locations of it. The first host reports under `duplicateHostName` of
+  [omsago-receipts.ts](omsago-receipts.ts), and only it may hold `omo.no-hooks`.
   The [queue scenario](omsago-queue-scenario.ts) pairs the same server wrapper with
   [queue-provider-plugin](queue-provider-plugin/) to check that a queued task wakes its idle
   parent and updates native Todo before it finishes.
@@ -216,14 +227,17 @@ read, never an empty list. [compat-notices.ts](compat-notices.ts) writes and par
 (`compatNoticesSnapshots`). The receipts on stdout and the scenarios' own assertions don't change.
 
 [omsg.test.ts](../omsg.test.ts) checks that every host of the pinned OmO's scenarios reported and
-holds no `contract\n` drift notice. The three canary runners read the lines before they assert a
+holds no `contract\n` drift notice, and that only the omsago scenario's duplicate host holds
+`omo.no-hooks`. The three canary runners read the lines before they assert a
 receipt, through `requireExplainedNotices`, and exit with status 21 when a scenario retained a
 notice that neither its design nor the run explains. `qualification` explains itself on an unlisted
 run, which `compatUnlisted` reads from the manifest of the checkout the run executes from, so a
 promoted run that raises it fails. A runner lists the notices a scenario provokes on purpose: the
 packaged scenario keeps `qualification` because it lists only `0.0.0-fixture` as qualified OmO, and
 the mentions scenario keeps the `legacy request` drift because it sends malformed message bodies and
-asserts their 400s. A host that could not report fails a run only when its scenario succeeded, so a
+asserts their 400s. The OmO canary keeps `omo.no-hooks` for the omsago scenario's duplicate host
+alone, by the name that host reports under, so the same notice on any other host still fails the
+run. A host that could not report fails a run only when its scenario succeeded, so a
 scenario that died early reports its own failure. The identity assertions run through
 `compatIdentity`, which exits with status 20.
 
