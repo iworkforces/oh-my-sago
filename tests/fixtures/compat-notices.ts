@@ -90,7 +90,7 @@ const runtimePrefix = "opencode v";
 const packageIdentity = z.object({ name: z.string(), version: z.string() });
 
 /** The OmO version the checkout's sources resolve, found as src/qualification.ts finds it. */
-function installedOmoVersion(): string | undefined {
+export function installedOmoVersion(): string | undefined {
   const source = fileURLToPath(new URL("../../src/", import.meta.url));
   let directory = dirname(Bun.resolveSync(omoPackage, source));
   for (;;) {

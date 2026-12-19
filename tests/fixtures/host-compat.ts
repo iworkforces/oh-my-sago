@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import manifest from "../../package.json" with { type: "json" };
 import { cliInstall } from "./cli-host.js";
-import { compatIdentity, compatUnlisted, requireExplainedNotices } from "./compat-notices.js";
+import {
+  compatIdentity,
+  compatUnlisted,
+  installedOmoVersion,
+  requireExplainedNotices,
+} from "./compat-notices.js";
 import { runScenario } from "./run-scenario.js";
 
 // Scenarios that load omsago's server entry report their retained notices. Each lists the notices
@@ -25,6 +31,12 @@ const installed = await compatIdentity(async () => {
     `opencode v${process.argv[2]}`,
     "candidate install differs from requested version",
   );
+
+  // OmO stays at the manifest's exact pin. The qualified list cannot say which of its versions the
+  // sources resolve, so the resolved version is compared with the pin itself.
+  const pinned = manifest.dependencies["oh-my-opencode"];
+  const resolved = installedOmoVersion();
+  assert.equal(resolved, pinned, `sources resolve OmO ${resolved}, not the pinned ${pinned}`);
 
   // A missing prefix below a valid install must fail in the isolated child, not find its ancestor.
   const missing = join(prefix, "missing-host");

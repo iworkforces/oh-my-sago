@@ -247,6 +247,9 @@ in an independent temporary directory with `--ignore-scripts`, temporary HOME an
 `OMSAGO_HOST_PREFIX=<absolute-prefix> bun run tests/fixtures/host-compat.ts <exact-version>`.
 Only the host prefix is forwarded into the isolated scenario environment. The runner checks a
 missing child install cannot fall back to an ancestor and reports each validated child executable.
+It also checks that the OmO its sources resolve is the exact `oh-my-opencode` the manifest pins.
+The qualified list cannot say which of several listed versions ran, so a different one fails the
+`identity` stage and never `notices`.
 
 The packed server/API/TUI, mention and client bridge fixtures run on every leg. Only the hosts
 the running checkout's manifest lists, including a promoted candidate, are qualified for private
