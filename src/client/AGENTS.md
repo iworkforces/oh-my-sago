@@ -8,7 +8,10 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   routes requests in process. Keep `http://omsago.invalid` as its internal origin for older
   bridge versions that still require it during reload handoff.
 - Keep `input.serverUrl` separate. Its loopback returns legacy 404s so OmO's own fetch client
-  falls back to the plugin SDK. Don't serve SDK routes on that listener. One listener serves
+  falls back to the plugin SDK. Don't serve SDK routes on that listener. With OmO's tmux
+  integration on, OmO takes that URL for a server in its own process and would attach panes to
+  it, so setup keeps OmO's pane manager off (see the [source guide](../AGENTS.md)); the listener
+  and its lease stay as they are. One listener serves
   every bridge in the process and stops one handoff window after the last of them releases it.
   OmO keeps the address of the instance it set up last, whose directory may have no open bridge,
   so don't key the lease by directory. Older versions keep per-directory listeners under

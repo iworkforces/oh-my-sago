@@ -9,7 +9,7 @@ import { forgetWarning, warnOnce } from "./drift.js";
 import { LegacyTool, ToastVariant } from "./enums.js";
 import { driftedHookSet, routedLegacyHooks, unsupportedLegacyHooks } from "./hooks.js";
 import { omoClient } from "./omo-client.js";
-import { loadOmo } from "./omo-runtime.js";
+import { loadOmo, tmuxConfigHook } from "./omo-runtime.js";
 import { pluginID } from "./plugin-id.js";
 import { qualification, warnUnqualified } from "./qualification.js";
 import { registerSessions } from "./session/index.js";
@@ -29,6 +29,9 @@ import {
 import { registerUserDiscovery } from "./user-discovery.js";
 
 const backgroundNotificationHook = "background-notification" satisfies HookName;
+const tmuxPanesNotice = "omo.tmux-panes";
+const tmuxPanesMessage =
+  "omsago: Skipping automatic tmux panes because the bridge cannot serve `opencode attach`. Tasks still report to the parent session. Set tmux.enabled to false in OmO's config to silence this warning.";
 
 const plugin: Plugin.Plugin = Plugin.define({
   id: pluginID,
@@ -59,6 +62,10 @@ const plugin: Plugin.Plugin = Plugin.define({
     const all = () =>
       setupSkills ??
       bridge.input.client.app.skills({}, { throwOnError: true }).then(({ data }) => data);
+    // Whether OmO's config turned its tmux panes on. OmO attaches each pane to the server it was
+    // given, here a listener that serves nothing, and skips checking that address once tmux is on, so
+    // it gets its tmux config back with the pane manager off.
+    let panes = false;
     const omoInput = {
       ...bridge.input,
       // OmO's idle dispatcher takes a resolved send for sent, so a refused prompt must reject.
@@ -67,6 +74,10 @@ const plugin: Plugin.Plugin = Plugin.define({
         all,
         get: async (name: string) => (await all()).find((skill) => skill.name === name),
         dirs: () => [],
+      },
+      [tmuxConfigHook]: <Config extends { readonly enabled: boolean }>(tmux: Config): Config => {
+        panes ||= tmux.enabled;
+        return { ...tmux, enabled: false };
       },
     };
     const omoPlugin = await loadOmo();
@@ -100,6 +111,11 @@ const plugin: Plugin.Plugin = Plugin.define({
         { claim },
       );
       met.add(noticeID);
+    }
+    if (panes) {
+      // The bridge's listener doesn't meet OmO's attach contract. Keep the v1 notice kinds.
+      warnOnce("drift", tmuxPanesNotice, tmuxPanesMessage, undefined, { claim });
+      met.add(tmuxPanesNotice);
     }
     driftedHookSet(hookKeys);
     // OmO aborts its child sessions through the legacy client while it shuts down, so events stop

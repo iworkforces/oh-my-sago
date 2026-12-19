@@ -28,12 +28,24 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   causes it didn't meet this time. A notice goes, with a `withdrawn` event, only when its last claim
   does, so one location's fix never removes another's error; forget its warning key so a returning
   cause logs and raises it again. A failed setup releases nothing. Never claim or withdraw any
-  other notice.
+  other notice, except `omo.tmux-panes` below.
 - Keep the registration's setup `phase` in the setup closure beside `reported`, not in any store
   shared across reloads, so a reloaded location answers with its successor's phase. It is
   `starting` from the moment the RPC is registered. It becomes `started` at that same end-of-setup
   point, after `bridge.start()` resolves, or `no-hooks` when OmO returned an empty hook set. A setup
   that throws never reports `started`.
+- Load OmO through `loadOmo` in [omo-runtime.ts](./omo-runtime.ts), whose Bun loader edits lines
+  of OmO's runtime in memory: one `changes` entry per line, each with the export that marks it
+  applied and its own drift message. One keeps a task waiting for a concurrency slot from timing
+  out. The other passes the tmux config OmO builds for its pane manager through the
+  `tmuxConfigHook` of the input setup hands OmO. OmO attaches each pane to `input.serverUrl`, the
+  fallback listener that answers 404, and with tmux on it takes that URL for a server in its own
+  process and skips the health check that would stop it. So setup notes whether the config turned
+  tmux on and returns the config with `enabled: false`: OmO opens, replaces and attaches no pane,
+  and its `interactive_bash` tool and `tmux -V` check still read the config as written. When tmux
+  was on, raise `omo.tmux-panes`, a `drift` notice without any address or credential, and claim it
+  like the notices above. Don't clear OmO's in-process server marker, give OmO another `serverUrl`
+  (it would guess a local port) or edit the user's config instead.
 - Give OmO `omoClient(bridge.input.client)` from [omo-client.ts](./omo-client.ts) as the input's
   `client`; the bridge's own client stays as it is. The legacy SDK resolves a refused prompt with its
   error response, and OmO's idle dispatcher counts a resolved send as sent, so a continuation for an
