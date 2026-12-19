@@ -21,7 +21,7 @@ import type {
 } from "@opencode/client";
 import { EventQueue, type NativeEvent } from "../src/client/event-queue.js";
 import type { LegacyEvent } from "../src/client/events.js";
-import { LegacyEventType, SessionEventType } from "../src/enums.js";
+import { LegacyEventType, NativeTool, SessionEventType } from "../src/enums.js";
 import { markerMetadata } from "../src/session/markers.js";
 import { EventSource, eventSession } from "./fixtures/client-plugin/event-source.js";
 import { idleOf } from "./fixtures/client-plugin/events.js";
@@ -144,14 +144,14 @@ function progress(sessionID: string, step: number, id = "call"): SessionToolProg
   };
 }
 
-function toolSuccess(sessionID: string): SessionToolSuccess {
+function toolSuccess(sessionID: string, assistantMessageID = "assistant"): SessionToolSuccess {
   return {
     ...base(),
     type: SessionEventType.ToolSuccess,
     durable: { ...durable(sessionID), version: 2 },
     data: {
       sessionID,
-      assistantMessageID: "assistant",
+      assistantMessageID,
       id: "call",
       content: [{ type: "text", text: "done" }],
       executed: true,
@@ -1367,6 +1367,43 @@ test("a fork whose snapshot fails is announced once by the catch-up retry", asyn
   expect(firstArguments(errors)).toContain("Client bridge skipped events it could not snapshot");
 });
 
+type Item = { readonly content: string; readonly status: "pending" | "completed" };
+const unfinished: Item[] = [
+  { content: "a", status: "completed" },
+  { content: "b", status: "pending" },
+];
+
+/** An assistant record whose one `todowrite` call completed with `todos`. */
+function todoWrite(id: string, todos: Item[], created = 2): SessionMessageAssistant {
+  return {
+    ...assistant(
+      [
+        {
+          type: "tool",
+          id: "call",
+          name: NativeTool.TodoWrite,
+          time: { created, ran: created },
+          state: {
+            status: "completed",
+            input: { todos },
+            content: [{ type: "text", text: "done" }],
+          },
+        },
+      ],
+      id,
+    ),
+    time: { created },
+  };
+}
+
+function todosOf(events: readonly LegacyEvent[], sessionID: string) {
+  return events.flatMap((event) =>
+    event.type === LegacyEventType.TodoUpdated && event.properties.sessionID === sessionID
+      ? [event.properties.todos]
+      : [],
+  );
+}
+
 test("a later live change cannot overtake creation after a failed fork read", async () => {
   const source = new EventSource();
   source.sessions.push(eventSession("marker"));
@@ -1392,4 +1429,20 @@ test("a later live change cannot overtake creation after a failed fork read", as
     ]);
   });
   expect(firstArguments(errors)).toContain("Client bridge skipped events it could not snapshot");
+});
+
+test("late tool success for a reverted write must not restore the old list", async () => {
+  const source = new EventSource();
+  source.sessions.push(
+    { ...eventSession("todo"), revert: { messageID: "ask" } },
+    eventSession("marker"),
+  );
+  source.read = async (id) =>
+    id === "todo" ? [user("ask", 1), todoWrite("hidden", unfinished)] : [];
+  await source.run(async () => {
+    await source.send(toolSuccess("todo", "hidden"));
+    await source.send(renamed("marker"));
+    await source.log.until(updatedOf("marker"), "the barrier");
+    expect(todosOf(source.log.since(0), "todo")).toEqual([]);
+  });
 });

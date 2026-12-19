@@ -29,7 +29,7 @@ export interface TodoRun {
   >;
 }
 
-export function latestTodoRun(records: readonly SessionMessageInfo[]): TodoRun | undefined {
+function latestTodoRun(records: readonly SessionMessageInfo[]): TodoRun | undefined {
   for (let i = records.length - 1; i >= 0; i--) {
     const record = records[i];
     if (record?.type !== RecordType.Assistant) continue;

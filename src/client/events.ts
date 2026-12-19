@@ -676,14 +676,14 @@ export function clientEvents(
               }
               case SessionEventType.ToolSuccess: {
                 if (pending.length > 0) await flush();
-                const todos = await raceAbort(
+                const update = await raceAbort(
                   signal,
-                  currentTodoUpdate(context.session, { ...event.data, records }, options),
+                  currentTodoUpdate(context.session, { ...event.data, session, records }, options),
                 );
-                if (todos !== undefined)
+                if (update !== undefined)
                   await emit(sessionID, {
                     type: LegacyEventType.TodoUpdated,
-                    properties: { sessionID, todos },
+                    properties: { sessionID, todos: update.todos },
                   });
                 break;
               }

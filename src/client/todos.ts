@@ -17,13 +17,7 @@ import {
 } from "../enums.js";
 import { nativeTodoListKey } from "../native-todo.js";
 import { BridgeError, assertNever } from "./errors.js";
-import {
-  type TodoRun,
-  type TodoSource,
-  completedBoundary,
-  latestTodoRun,
-  todoSource,
-} from "./todo-source.js";
+import { type TodoRun, type TodoSource, completedBoundary, todoSource } from "./todo-source.js";
 
 const nativeTodos = z.array(
   z.object({ content: z.string(), status: z.enum(todoStatuses) }).strip(),
@@ -192,26 +186,43 @@ export async function sessionTodos(
   return legacyTodos(todos);
 }
 
+/** A list and the key of the write or checkpoint it comes from. */
+export interface TodoUpdate {
+  readonly key: string;
+  readonly todos: Todo[];
+}
+
 /**
  * Returns the current list only if this successful call still owns it.
  * Tool events carry no tool name, so the call is identified from the session's tool records.
  */
 export async function currentTodoUpdate(
-  session: Plugin.Context["session"],
+  sessions: Plugin.Context["session"],
   observation: {
-    readonly sessionID: string;
+    readonly session: SessionInfo;
     readonly assistantMessageID: string;
     readonly id: string;
     readonly records: readonly SessionMessageInfo[];
   },
   options: Options,
-): Promise<Todo[] | undefined> {
-  const { records, sessionID, assistantMessageID, id } = observation;
-  const latest = latestTodoRun(records);
-  if (latest?.assistantMessageID !== assistantMessageID || latest.id !== id) return undefined;
-  // Another write can finish while this event still holds an older batch snapshot.
-  const current = latestTodoRun(await session.context({ sessionID }, options));
-  if (current?.assistantMessageID !== assistantMessageID || current.id !== id) return undefined;
-  const todos = writtenTodos(current.state);
-  return todos === undefined ? undefined : legacyTodos(todos);
+): Promise<TodoUpdate | undefined> {
+  const { records, session, assistantMessageID, id } = observation;
+  const latest = todoSource(session, records);
+  if (
+    latest?.kind !== "write" ||
+    latest.run.assistantMessageID !== assistantMessageID ||
+    latest.run.id !== id
+  )
+    return undefined;
+  // The write may have been superseded or reverted since the batch was read.
+  const request = { sessionID: session.id };
+  const [info, history] = await Promise.all([
+    sessions.get(request, options),
+    sessions.context(request, options),
+  ]);
+  const current = todoSource(info, history);
+  if (current?.kind !== "write" || current.key !== latest.key) return undefined;
+  const todos = writtenTodos(current.run.state);
+  if (todos === undefined) return undefined;
+  return { key: current.key, todos: legacyTodos(todos) };
 }
