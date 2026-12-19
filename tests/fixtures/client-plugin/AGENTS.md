@@ -10,7 +10,9 @@ covers shared CLI startup and cleanup.
   cycles, and invalid release dates.
 - [history.ts](history.ts): selective history reads, request context (including a model the
   enabled list omits), and synchronous reply conversion. Getters record which payloads the bridge
-  reads.
+  reads. Its `storedTurns` from [history-records.ts](history-records.ts) are adjacent prompts with
+  contrasting stored overrides, one of them malformed: every read path must show each prompt's
+  `system` and `tools` and nothing else.
 - [turns.ts](turns.ts): turn results and errors, cancellation and prompt abort, compaction,
   live retry events, legacy prompt variants and model overrides, background notices, and idle holds.
   Also `call_omo_agent` results, twin children, links, background waits and notice admissions

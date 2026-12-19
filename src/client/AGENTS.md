@@ -135,6 +135,13 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   variant override. Keep its other overrides for the same turn. A prompt body's top-level
   `reasoningEffort`, which OmO's fallback retry sends, is stored as `options.reasoningEffort`
   unless the body sets that option itself.
+- A legacy user message shows the `system` and `tools` its prompt stored, as sent, through
+  `userInfo` in [message-entries.ts](./message-entries.ts), so single reads, pages, event diffs and
+  the latest-user lookup of request hooks agree. Never infer them from the session's permissions
+  as they stand now, and show no provider setting or other metadata. A field the prompt omitted
+  is absent, an explicit `false` stays, and a stored value that doesn't parse shows nothing.
+  Reading never applies overrides; only the turn's own request does. The variant is named
+  apart in `messageEntry`, since a request resolves its own.
 - Use the same projection in [messages.ts](./messages.ts) for reads, sync replies, and event
   diffs. Keep message and part IDs stable across snapshots. Name a tool part and its arguments
   through `legacyName` and `legacyArguments`, since OmO matches history against legacy names.
