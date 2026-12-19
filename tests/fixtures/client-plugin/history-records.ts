@@ -5,6 +5,8 @@ import type {
   SessionMessageInfo,
   SessionMessageUser,
 } from "@opencode/client";
+import { clientMetadata } from "../../../src/client/state.js";
+import type { Json } from "../../../src/domains/value.js";
 import {
   AssistantContentKind,
   PromptFileSourceKind,
@@ -138,4 +140,73 @@ export function historyRecords(): {
   ];
   const appended = fileUser("appended-user", 20);
   return { assertReads, model, user, oldReply, middle, reply, extraUsers, earlier, rows, appended };
+}
+
+/** One stored prompt, its reply, and the `system` and `tools` its legacy user message must show. */
+export interface StoredTurn {
+  readonly user: SessionMessageUser;
+  readonly reply: SessionMessageAssistant;
+  readonly shown: { readonly system?: string; readonly tools?: Readonly<Record<string, boolean>> };
+  /** The variant the stored prompt chose; the session model's own shows when it chose none. */
+  readonly variant?: string;
+}
+
+/**
+ * Adjacent turns with contrasting stored overrides: every setting with provider options that must
+ * not show, an enabled tool with no `system`, no metadata, and a value that does not parse though
+ * part of it is valid.
+ */
+export function storedTurns(): readonly StoredTurn[] {
+  const turn = (
+    id: string,
+    created: number,
+    stored: Json | undefined,
+    shown: StoredTurn["shown"],
+    variant?: string,
+  ): StoredTurn => ({
+    user: {
+      type: RecordType.User,
+      id,
+      time: { created },
+      text: id,
+      ...(stored === undefined ? {} : { metadata: { [clientMetadata]: stored } }),
+    },
+    reply: {
+      type: RecordType.Assistant,
+      id: `${id}-reply`,
+      time: { created: created + 1 },
+      agent: "reply-agent",
+      model: testModel,
+      content: [{ type: AssistantContentKind.Text, text: `${id} answer` }],
+    },
+    shown,
+    ...(variant === undefined ? {} : { variant }),
+  });
+  return [
+    turn(
+      "review",
+      31,
+      {
+        system: "Review only.",
+        tools: { write: false, bash: true },
+        variant: "high",
+        temperature: 0.2,
+        topP: 0.9,
+        topK: 40,
+        maxOutputTokens: 512,
+        options: { reasoningEffort: "low", secret: "provider option" },
+        params: { secret: "provider param" },
+      },
+      { system: "Review only.", tools: { write: false, bash: true } },
+      "high",
+    ),
+    turn("implement", 33, { tools: { write: true } }, { tools: { write: true } }),
+    turn("plain", 35, undefined, {}),
+    turn(
+      "damaged",
+      37,
+      { system: "damaged system", tools: { write: "no" }, secret: "raw stored value" },
+      {},
+    ),
+  ];
 }

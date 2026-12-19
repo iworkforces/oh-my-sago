@@ -45,10 +45,25 @@ to native OpenCode v2 registrations.
 - [commands.ts](commands.ts) validates agent and model switches via [model.ts](../session/model.ts)
   before changing the session. Match native text-only expansion and outer trimming before the hook
   via [command-expansion.ts](command-expansion.ts).
-  Reject subtasks, shell or file expansion, and non-text parts returned by the hook.
+  Reject subtasks, shell or file expansion, and non-text parts returned by the hook. A subtask is
+  `subtask: true` or an agent in `subagent` mode with `subtask` unset; an explicit `false` runs
+  inline, and an absent agent implies nothing. The literal `@{upstream}` that OmO's `git` command
+  uses expands nothing, so the template check removes that exact text first.
+  Register no command whose name `command.list` already shows, the host's own or an earlier
+  plugin's, so a legacy definition cannot replace a native handler or its description. Read the
+  list on every setup and keep no names in module state. The pinned host registers project files
+  after plugins, so they already win a name.
+  Give each dispatch its own `messageID` in the hook input: OmO answers each identity once, and
+  without one it keys on command and arguments for 100 ms, which drops an intentional repeat.
+  [command-parts.ts](command-parts.ts) drops the unedited expansion only when the hook added a part
+  with OmO's `<auto-slash-command>` tags, and keeps every other part.
   Apply switches only after the hook output is accepted. Rebase prompt mentions via
   [prompt.ts](prompt.ts) only within the surviving range of one raw `$ARGUMENTS` expansion or
   implicit append, and only if that range survives the hook unchanged at the same offset.
+  A part with `synthetic`, `metadata` or `time` also sends the part layout as prompt text
+  metadata, so the session hook shows OmO's goal marker to `chat.message` as its own synthetic
+  part and the turn keeps no marker once OmO consumes it. An annotation that is not JSON refuses
+  the command before the switch.
 - [mcp.ts](mcp.ts) keeps native configured definitions over competing legacy definitions.
   Toggle-only entries update existing servers. Honor `enabled: false` for an existing
   server even if the rest of the legacy entry is malformed. Map a legacy server definition's
@@ -75,7 +90,7 @@ to native OpenCode v2 registrations.
   definition it has seen into the prompt of that request and every later one as a tool to call,
   and OpenCode offers `patch` or `edit` and `write` by model. Reshape only the request's copy;
   updating a registered native tool rewraps its execute. Don't replace a completed result when the
-  legacy after-hook fails. Check OmO's `skill` requests by OpenCode skill ID, and OmO's own skill named like one as `omo:<name>`. Check a
+  legacy after-hook fails. Give each legacy `execute` the native call ID as `callID`, the `event.id` its before and after hooks see: OmO keys the metadata a tool publishes by session and call, and recovers it in the after-hook. Check OmO's `skill` requests by OpenCode skill ID, and OmO's own skill named like one as `omo:<name>`. Check a
   `skill_mcp` call as `skill_mcp` on `<server>_<operation>` before OmO runs it. Report
   `skill://<id>` as the base directory of an OpenCode skill without a file.
 - [code-mode.ts](code-mode.ts) appends `codeModeGuidance` to the `execute` tool of every request
@@ -102,5 +117,12 @@ to native OpenCode v2 registrations.
 
 - [Domain test](../../tests/domains.test.ts) runs the [CLI fixture](../../tests/fixtures/domain-scenario.ts).
   Start there for command rejection, hook fallback, metadata, MCP isolation, and disposal.
+- The [mentions scenario](../../tests/fixtures/domain-mentions-scenario.ts) runs in the same test.
+  Start there for what a bridged command sends: a refused command leaves the session's agent,
+  model and history as they were, OmO's tagged part and goal marker leave one expansion and no
+  marker, and a repeated command is two dispatches.
+- [Discovery test](../../tests/discovery.test.ts) runs OmO's own commands through this bridge.
+  Start there for `@{upstream}`, one expansion per turn, a project `review` that must not replace
+  the host's, and a plugin's command that keeps its name across a reload.
 - [MCP restart test](../../tests/mcp-retained.test.ts) restarts a host whose server holds its
   startup. Start there for how `watchMcpServers` treats tools registered before a server connects.

@@ -14,6 +14,7 @@ import {
   ToolStateStatus,
 } from "../../src/enums.js";
 import type { CliHost } from "./cli-host.js";
+import { type FakeTmux, expectNoPanes } from "./omsago-tmux.js";
 import { effortModel, highModel } from "./scripted-provider.js";
 
 const session = z.object({
@@ -28,6 +29,9 @@ const content = z.object({
   state: z
     .object({
       status: z.string(),
+      metadata: z
+        .object({ title: z.string().optional(), sessionId: z.string().optional() })
+        .optional(),
       content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional(),
     })
     .optional(),
@@ -203,20 +207,23 @@ export async function verifyWaitingTask(host: CliHost, agent: string): Promise<"
   return "passed";
 }
 
+const delegationModes = [
+  "omsago_SYNC",
+  "omsago_BACKGROUND",
+  "omsago_CATEGORY",
+  "omsago_DEFAULT_AGENT",
+  "omsago_DEFAULT_CATEGORY",
+  "omsago_UNSUPPORTED",
+  "omsago_FAILURE",
+  "omsago_CANCEL",
+];
+
 export async function verifyDelegation(
   host: CliHost,
   agent: string,
+  modes: readonly string[] = delegationModes,
 ): Promise<Readonly<Record<"delegation" | "background" | "failure" | "cancellation", "passed">>> {
-  for (const mode of [
-    "omsago_SYNC",
-    "omsago_BACKGROUND",
-    "omsago_CATEGORY",
-    "omsago_DEFAULT_AGENT",
-    "omsago_DEFAULT_CATEGORY",
-    "omsago_UNSUPPORTED",
-    "omsago_FAILURE",
-    "omsago_CANCEL",
-  ]) {
+  for (const mode of modes) {
     const parent = z.object({ data: session }).parse(
       await host.request("/api/session", {
         agent,
@@ -241,6 +248,14 @@ export async function verifyDelegation(
     assert.equal(children.length, 1, JSON.stringify({ mode, parts, children }));
     const child = children[0];
     assert.ok(child);
+    // Progress alone is not a session link on the completed task. OmO must recover the
+    // metadata it published under this invocation's call ID in its after-hook.
+    if (mode === "omsago_SYNC" || mode === "omsago_BACKGROUND") {
+      assert.deepEqual(task?.state?.metadata, {
+        title: "Verify delegated execution",
+        sessionId: child.id,
+      });
+    }
     await host.request(`/api/session/${child.id}/command`, { name: "fixture-wait", text: "" });
     const current = z
       .object({ data: session })
@@ -270,4 +285,18 @@ export async function verifyDelegation(
     failure: "passed",
     cancellation: "passed",
   } as const;
+}
+
+/**
+ * With OmO's tmux panes on, a synchronous and a background task still start, run in a child of
+ * their own and report to their parent. That, together with a tmux that heard only OmO's
+ * availability check, tells a blocked attach from a task that never started.
+ */
+export async function verifyTmuxDelegation(
+  host: CliHost,
+  agent: string,
+  tmux: FakeTmux,
+): Promise<void> {
+  await verifyDelegation(host, agent, ["omsago_SYNC", "omsago_BACKGROUND"]);
+  await expectNoPanes(tmux);
 }

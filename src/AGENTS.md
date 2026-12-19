@@ -12,15 +12,15 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   locations, when the host or the installed OmO is not in the manifest's `qualified` list,
   and never from a prompt hook. It and `status` share `qualification(host)`, memoized per host
   version, which also carries omsago's own version from the same manifest read.
-- Report an empty OmO hook set as a duplicate-entry error and list returned hooks the adapters
-  don't route, except those in `unsupportedLegacyHooks` that have no v2 equivalent and the README
-  already lists as not claimed compatible. Next to that list, `driftedHookSet` reports drift once
-  when OmO stops returning a hook that `omoReturnedHooks` holds: the routed hooks OmO 5.1.106's own
-  setup returns, so routed hooks it never returned, such as `shell.env` and `permission.ask`, never
-  count. A test in [omo-files.test.ts](../tests/omo-files.test.ts) pins that list to the installed
-  OmO in both directions, so qualifying an OmO whose routed hooks differ means editing it with the
-  version. An empty hook set keeps only the no-hooks error, and the drift notice has no claim. Keep
-  startup warnings and drift in the shared notice store as well as on stderr.
+- Report returned hooks outside `routedLegacyHooks` as unrouted, except the known exclusions in
+  `unsupportedLegacyHooks` (`experimental.compaction.autocontinue`, not the compaction prompt
+  transform). `omoReturnedHooks` is the routed subset OmO 5.1.152's factory returns. The bridge
+  can route `shell.env` and `permission.ask`, but neither is expected from this factory.
+  [omo-files.test.ts](../tests/omo-files.test.ts) checks that baseline in both directions; update
+  it and its version together when qualifying a changed factory. `driftedHookSet` reports a missing
+  expected hook once for a nonempty result. An empty result gets the separate no-hooks error
+  instead. Keep startup warnings and drift in the shared notice store as well as on stderr.
+  The drift notice has no location claim.
 - Claim the `omo.no-hooks` and unrouted-hook notices for the location whenever setup meets their
   cause, also when the repeated warning doesn't log. The claim key is the location's directory and
   never leaves the process. Only at the end of a successful setup, set the unrouted hooks `status`
@@ -28,12 +28,30 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   causes it didn't meet this time. A notice goes, with a `withdrawn` event, only when its last claim
   does, so one location's fix never removes another's error; forget its warning key so a returning
   cause logs and raises it again. A failed setup releases nothing. Never claim or withdraw any
-  other notice.
+  other notice, except `omo.tmux-panes` below.
 - Keep the registration's setup `phase` in the setup closure beside `reported`, not in any store
   shared across reloads, so a reloaded location answers with its successor's phase. It is
   `starting` from the moment the RPC is registered. It becomes `started` at that same end-of-setup
   point, after `bridge.start()` resolves, or `no-hooks` when OmO returned an empty hook set. A setup
   that throws never reports `started`.
+- Load OmO through `loadOmo` in [omo-runtime.ts](./omo-runtime.ts), whose Bun loader edits lines
+  of OmO's runtime in memory: one `changes` entry per line, each with the export that marks it
+  applied and its own drift message. One keeps a task waiting for a concurrency slot from timing
+  out. The other passes the tmux config OmO builds for its pane manager through the
+  `tmuxConfigHook` of the input setup hands OmO. OmO attaches each pane to `input.serverUrl`, the
+  fallback listener that answers 404, and with tmux on it takes that URL for a server in its own
+  process and skips the health check that would stop it. So setup notes whether the config turned
+  tmux on and returns the config with `enabled: false`: OmO opens, replaces and attaches no pane,
+  and its `interactive_bash` tool and `tmux -V` check still read the config as written. When tmux
+  was on, raise `omo.tmux-panes`, a `drift` notice without any address or credential, and claim it
+  like the notices above. Don't clear OmO's in-process server marker, give OmO another `serverUrl`
+  (it would guess a local port) or edit the user's config instead.
+- Give OmO `omoClient(bridge.input.client)` from [omo-client.ts](./omo-client.ts) as the input's
+  `client`; the bridge's own client stays as it is. The legacy SDK resolves a refused prompt with its
+  error response, and OmO's idle dispatcher counts a resolved send as sent, so a continuation for an
+  unknown model read as dispatched while no turn ran. Only `prompt` and `promptAsync` of OmO's
+  client reject, with the SDK's own error: the refusal's message, and its status and body as
+  `cause`. A 204 and a completed reply resolve as before, and nothing retries or sends twice.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
   before sessions, so a request's native tool definitions reach OmO before its system transform.
@@ -73,8 +91,9 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   with a `noticeID` and each `withdrawn`; abort the previous request so the latest wins. Never
   poll it. `rpc.unavailable` and transport errors on either fetch share one retry timer, which
   stops at the first answer. `rpc.method_not_found` (an older server) and a malformed answer set
-  none, and an older server keeps today's toasts and no indicator. A `withdrawn` forgets that
-  notice's shown ID so a re-raised notice toasts again.
+  none, and an older server keeps today's toasts and no indicator. A `withdrawn` removes that ID
+  from the queue and shown set. Ignore it in requests already in flight, but allow a later live
+  notice or a new request to show it again.
 - [compatibility-status.ts](./compatibility-status.ts) reads `protocol` and `version` loosely
   first and adds a TUI-only `mismatch` notice when the version differs from `omsagoVersion()` or the
   protocol from `statusProtocol` (a `status` answer) or `inspectionProtocol` (an `inspect` answer).

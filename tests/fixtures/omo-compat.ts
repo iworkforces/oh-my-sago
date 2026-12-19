@@ -4,9 +4,10 @@ import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import manifest from "../../package.json" with { type: "json" };
+import { noHooksNotice } from "../../src/toast.js";
 import { cliInstall } from "./cli-host.js";
 import { compatIdentity, compatUnlisted, requireExplainedNotices } from "./compat-notices.js";
-import { mainReceipt } from "./omsago-receipts.js";
+import { duplicateHostName, mainReceipt } from "./omsago-receipts.js";
 import { runScenario } from "./run-scenario.js";
 
 const installed = await compatIdentity(() => {
@@ -30,7 +31,11 @@ const installed = await compatIdentity(() => {
 
 const script = "./omsago-scenario.ts";
 const child = await runScenario(script);
-requireExplainedNotices(script, child, { unlisted: compatUnlisted(installed.runtime) });
+// Only the host that starts with two legacy OmO entries retains OmO's startup error, on purpose.
+requireExplainedNotices(script, child, {
+  unlisted: compatUnlisted(installed.runtime),
+  designedOn: { [duplicateHostName]: [noHooksNotice] },
+});
 assert.equal(child.exitCode, 0, child.stderr);
 const receipt = JSON.stringify(installed);
 assert.ok(child.stderr.split("\n").includes(receipt), `missing child host receipt: ${receipt}`);

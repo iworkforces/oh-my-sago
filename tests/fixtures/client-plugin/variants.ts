@@ -1,19 +1,28 @@
 import assert from "node:assert/strict";
 import type { Plugin } from "@opencode/plugin";
+import type { Config } from "@opencode-ai/sdk";
 import { z } from "zod";
 import { applySwitch } from "../../../src/session/model.js";
 import { type ClientBridge, createClientBridge } from "../../../src/client/index.js";
-import type { AgentTuning } from "../../../src/domains/agents.js";
+import { clientMetadata } from "../../../src/client/state.js";
+import { type AgentTuning, registerAgents } from "../../../src/domains/agents.js";
 import {
   ContentKind,
+  NativeAgentName,
   PartKind,
   ReasoningEffort,
   RecordType,
   ToolStateStatus,
 } from "../../../src/enums.js";
-import { type Script, testModel, variantHeader } from "../scripted-provider.js";
+import {
+  addScriptedModel,
+  modelVariants,
+  type Script,
+  testModel,
+  variantHeader,
+} from "../scripted-provider.js";
 import { EventLog } from "./events.js";
-import { ClientAgent, type ClientModel } from "./model.js";
+import { ClientAgent, type ClientModel, clientVariants } from "./model.js";
 
 type CallOptions = Parameters<Script>[0];
 const paramsRequests = new Map<string, CallOptions[]>();
@@ -32,6 +41,45 @@ const tunedHooks = new Map<string, unknown[]>();
 /** Records what a legacy hook saw of a request in a session `verifyAgentTuning` runs. */
 export function observeTunedHook(sessionID: string, seen: Readonly<Record<string, unknown>>): void {
   tunedHooks.get(sessionID)?.push(structuredClone(seen));
+}
+
+/** A model and variant as `chat.message` showed them, the host ran them or the provider saw them. */
+interface Choice {
+  readonly model: string;
+  readonly variant: string | undefined;
+}
+
+interface ChatModel {
+  readonly providerID: string;
+  readonly modelID: string;
+}
+
+const choice = (providerID: string, modelID: string, variant: unknown): Choice => ({
+  model: `${providerID}/${modelID}`,
+  variant: typeof variant === "string" ? variant : undefined,
+});
+const chatMessages = new Map<string, { input: Choice | undefined; message: Choice }[]>();
+
+/** Records the model and variant a `chat.message` hook gets as its input and as its message. */
+export function observeChatMessage(
+  input: {
+    readonly sessionID: string;
+    readonly model?: ChatModel | undefined;
+    readonly variant?: string | undefined;
+  },
+  message: { readonly model: ChatModel },
+): void {
+  chatMessages.get(input.sessionID)?.push({
+    input:
+      input.model === undefined
+        ? undefined
+        : choice(input.model.providerID, input.model.modelID, input.variant),
+    message: choice(
+      message.model.providerID,
+      message.model.modelID,
+      "variant" in message ? message.variant : undefined,
+    ),
+  });
 }
 
 /**
@@ -308,5 +356,193 @@ export async function verifyLiveVariants(
       ],
     },
     "Provider requests after selecting xhigh natively",
+  );
+}
+
+const previous = { providerID: testModel.providerID, id: "history-previous" } as const;
+const retired = { providerID: testModel.providerID, id: "history-retired" } as const;
+/** OmO-style agents on `previous`, on `retired`, and on `previous` with a variant of its own. */
+const HistoryAgent = {
+  Previous: "client-history-previous",
+  Retired: "client-history-retired",
+  Configured: "client-history-configured",
+} as const;
+const label = ({ providerID, id }: { readonly providerID: string; readonly id: string }) =>
+  `${providerID}/${id}`;
+const on = (model: { readonly providerID: string; readonly id: string }, variant?: string) =>
+  choice(model.providerID, model.id, variant);
+const only = <T>(items: readonly T[], what: string): T => {
+  const [item] = items;
+  assert.ok(items.length === 1 && item !== undefined, `Expected one ${what}, saw ${items.length}`);
+  return item;
+};
+
+/**
+ * Runs turns in sessions that name no model, after a reply on another one, and reads each turn four
+ * ways: the model and variant `chat.message` got as input and as its message, the model the host
+ * ran as the reply's record, and the variant the provider saw. The four must agree: the session's
+ * model, else an agent's listed model, else the model of the session's latest reply while it is
+ * listed, else the default. A turn's variant override is no later turn's.
+ */
+export async function verifyHistoryModels(
+  context: Plugin.Context,
+  bridge: ClientBridge,
+): Promise<void> {
+  const location = { directory: context.location.directory };
+  await using scope = new AsyncDisposableStack();
+  scope.defer(await addScriptedModel(context, previous.id, modelVariants(clientVariants)));
+  await using retiring = new AsyncDisposableStack();
+  retiring.defer(await addScriptedModel(context, retired.id));
+  const agents = await registerAgents(
+    context,
+    z.custom<Config>().parse({
+      agent: {
+        [HistoryAgent.Previous]: { model: label(previous) },
+        [HistoryAgent.Retired]: { model: label(retired) },
+        [HistoryAgent.Configured]: { model: label(previous), variant: ReasoningEffort.High },
+      },
+    }),
+    [],
+  );
+  scope.defer(agents.dispose);
+  const listed = async () => (await context.model.list({ location })).data.map(label);
+  assert.ok((await listed()).includes(label(retired)), "The retired model is listed");
+  const fallback = on(testModel);
+  const defaulted = (await context.model.default({ location })).data;
+  assert.equal(defaulted === null ? undefined : label(defaulted), fallback.model);
+  const create = async (agent: string | undefined, title: string) =>
+    (await context.session.create({ location, ...(agent === undefined ? {} : { agent }), title }))
+      .id;
+  const native = (sessionID: string, text: string) => async () => {
+    await context.session.prompt({ sessionID, text, resume: true });
+  };
+  const withVariant = (sessionID: string, text: string, variant: string) => async () => {
+    const body = { variant, parts: [{ type: ContentKind.Text, text }] };
+    const admitted = await bridge.input.client.session.promptAsync({
+      path: { id: sessionID },
+      body,
+    });
+    assert.equal(admitted.response.status, 204, JSON.stringify(admitted.error));
+  };
+  const turn = async (sessionID: string, send: () => Promise<void>) => {
+    const hooks: { input: Choice | undefined; message: Choice }[] = [];
+    const requests: CallOptions[] = [];
+    chatMessages.set(sessionID, hooks);
+    paramsRequests.set(sessionID, requests);
+    try {
+      await send();
+      await context.session.wait({ sessionID });
+    } finally {
+      chatMessages.delete(sessionID);
+      paramsRequests.delete(sessionID);
+    }
+    const reply = (await context.session.context({ sessionID })).findLast(
+      (record) => record.type === RecordType.Assistant,
+    );
+    assert.ok(reply !== undefined, "The turn left no assistant reply");
+    return {
+      ...only(hooks, "chat.message call"),
+      reply: choice(reply.model.providerID, reply.model.id, reply.model.variant),
+      header: only(requests, "provider request").headers?.[variantHeader],
+    };
+  };
+  const agree = (expected: Choice) => ({
+    input: expected,
+    message: expected,
+    reply: expected,
+    header: expected.variant,
+  });
+  // Inheriting a selection for a turn never saves it: the session keeps no model, records no
+  // switch, and the turn's prompt stores no override.
+  const unpinned = async (sessionID: string) => {
+    const records = await context.session.context({ sessionID });
+    assert.deepEqual(
+      {
+        model: (await context.session.get({ sessionID })).model,
+        switches: records.filter((record) => record.type === RecordType.ModelSwitched).length,
+        override: records.findLast((record) => record.type === RecordType.User)?.metadata?.[
+          clientMetadata
+        ],
+      },
+      { model: undefined, switches: 0, override: undefined },
+    );
+  };
+
+  const history = await create(HistoryAgent.Previous, "history model");
+  const override = await turn(
+    history,
+    withVariant(history, "reply on the agent's model", ReasoningEffort.High),
+  );
+  await context.session.switchAgent({ sessionID: history, agent: NativeAgentName.Build });
+  const inherited = await turn(history, native(history, "reply on the latest reply's model"));
+  await unpinned(history);
+  await context.session.switchAgent({ sessionID: history, agent: HistoryAgent.Retired });
+  const agentModel = await turn(history, native(history, "reply on another agent's model"));
+  await unpinned(history);
+  await context.session.switchModel({
+    sessionID: history,
+    model: { ...previous, variant: ReasoningEffort.Low },
+  });
+  const sessionModel = await turn(history, native(history, "reply on the session's model"));
+
+  // A variant an agent configures is no prompt's override: the next turn's hook inherits it from
+  // the latest reply, nothing saves it, and the request, which nothing selects it for, drops it.
+  const high = on(previous, ReasoningEffort.High);
+  const onVariant = async (title: string) => {
+    const sessionID = await create(HistoryAgent.Configured, title);
+    const own = await turn(sessionID, native(sessionID, "reply on the agent's own variant"));
+    assert.deepEqual(own, agree(high));
+    await context.session.switchAgent({ sessionID, agent: NativeAgentName.Build });
+    return sessionID;
+  };
+  const carrying = await onVariant("history variant");
+  const carried = await turn(carrying, native(carrying, "reply after the agent's variant"));
+  await unpinned(carrying);
+  const lapsed = await turn(carrying, native(carrying, "reply after the carried variant"));
+  const overriding = await onVariant("history variant overridden");
+  const won = await turn(
+    overriding,
+    withVariant(overriding, "reply on the prompt's variant", ReasoningEffort.Low),
+  );
+  assert.deepEqual(
+    { carried, lapsed, won },
+    {
+      // The hook inherits the reply's variant; nothing selects it, so the request drops it.
+      carried: { ...agree(on(previous)), input: high, message: high },
+      // The dropped variant is not carried on: the next turn runs without one.
+      lapsed: agree(on(previous)),
+      // A prompt's own variant wins over the inherited one.
+      won: agree(on(previous, ReasoningEffort.Low)),
+    },
+  );
+
+  const gone = await create(HistoryAgent.Previous, "history model gone");
+  await turn(gone, native(gone, "reply on the previous model"));
+  await context.session.switchAgent({ sessionID: gone, agent: HistoryAgent.Retired });
+  await turn(gone, native(gone, "reply on the retired model"));
+  await retiring.disposeAsync();
+  assert.ok(!(await listed()).includes(label(retired)), "The retired model left the list");
+  await context.session.switchAgent({ sessionID: gone, agent: NativeAgentName.Build });
+  const unavailable = await turn(gone, native(gone, "reply after the latest model left"));
+  await unpinned(gone);
+
+  const blank = await create(undefined, "no history");
+  const fresh = await turn(blank, native(blank, "first reply"));
+  assert.deepEqual(
+    { override, inherited, agentModel, sessionModel, unavailable, fresh },
+    {
+      // The agent's own model, with the variant the prompt asked for.
+      override: agree(on(previous, ReasoningEffort.High)),
+      // No agent model: the latest reply's model, without the reply's variant.
+      inherited: agree(on(previous)),
+      // An agent's model is ahead of the latest reply's.
+      agentModel: agree(on(retired)),
+      // The session's model, with its variant, is ahead of both.
+      sessionModel: agree(on(previous, ReasoningEffort.Low)),
+      // The latest reply's model is no longer listed: the default, not an older reply's model.
+      unavailable: agree(fallback),
+      // No reply yet: the default.
+      fresh: agree(fallback),
+    },
   );
 }

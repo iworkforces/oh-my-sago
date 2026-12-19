@@ -26,6 +26,8 @@ import {
   commandTextConfig,
   mentionSkillInfo,
 } from "../mention-command-cases.js";
+import { alternateModel, flowCommands } from "../mention-command-flow.js";
+import { consumeGoalMarker } from "../mention-command-goal.js";
 import {
   rejectMalformedAnnotations,
   verifyNoticeAnnotationAdmission,
@@ -37,7 +39,7 @@ import {
   provenanceCases,
   staleText,
 } from "../mention-provenance-cases.js";
-import { answer, scriptedProvider, testModel } from "../scripted-provider.js";
+import { addScriptedModel, answer, scriptedProvider, testModel } from "../scripted-provider.js";
 import {
   nativeSourceReview,
   nativeEditReview,
@@ -75,6 +77,7 @@ export default Plugin.define({
     const bridges = scope.use(new AsyncDisposableStack());
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
+    scope.defer(await addScriptedModel(context, alternateModel));
     const toasts = await context.rpc.register(
       toastRpc,
       toastHandlers(() => ({
@@ -99,6 +102,7 @@ export default Plugin.define({
       "command.execute.before": commandBefore,
       async "chat.message"(input, output) {
         observations.hook.set(input.sessionID, structuredClone(output.parts));
+        consumeGoalMarker(output.parts);
         const provenance = editProvenanceParts(output.parts, directory);
         if (provenance !== undefined) {
           output.parts = provenance;
@@ -257,6 +261,7 @@ export default Plugin.define({
               await observations.verify(sessionID, scenario.expected);
             },
           });
+          for (const command of flowCommands(context, providerTexts)) editor.add(command);
         })
       ).dispose,
     );

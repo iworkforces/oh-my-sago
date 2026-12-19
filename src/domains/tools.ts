@@ -27,6 +27,11 @@ import { nativeTodoListKey } from "../native-todo.js";
 
 type ToolArgs = NonNullable<Hooks["tool"]>[string]["args"];
 type AskInput = Parameters<ToolContext["ask"]>[0];
+/**
+ * The legacy context plus the `callID` OmO keys the metadata a tool publishes by, which the SDK's
+ * type omits.
+ */
+type LegacyToolContext = ToolContext & { readonly callID: string };
 const titleKey = "title";
 const skillMcpCall = z.object({
   mcp_name: z.string(),
@@ -168,39 +173,41 @@ export async function prepareTools(
               metadata: args,
             });
         }
+        const legacyContext: LegacyToolContext = {
+          callID: call.id,
+          sessionID: call.sessionID,
+          messageID: call.messageID,
+          agent: call.agent,
+          directory: context.location.directory,
+          worktree: context.location.project.directory,
+          abort: call.signal,
+          metadata(update) {
+            observer.toolMetadata(call.sessionID, update.metadata ?? {});
+            const pending = call.progress(
+              degradedMetadata(
+                { ...update.metadata, [titleKey]: update.title },
+                `${name} progress`,
+              ),
+            );
+            if (progress.has(pending)) return;
+            const order = nextProgress++;
+            progress.set(pending, order);
+            void pending.then(
+              () => {
+                progress.delete(pending);
+              },
+              (reason: unknown) => {
+                progress.delete(pending);
+                if (progressFailure === undefined || order < progressFailure.order) {
+                  progressFailure = { order, reason };
+                }
+              },
+            );
+          },
+          ask,
+        };
         const returned = await forSession(call.sessionID, () =>
-          definition.execute(args, {
-            sessionID: call.sessionID,
-            messageID: call.messageID,
-            agent: call.agent,
-            directory: context.location.directory,
-            worktree: context.location.project.directory,
-            abort: call.signal,
-            metadata(update) {
-              observer.toolMetadata(call.sessionID, update.metadata ?? {});
-              const pending = call.progress(
-                degradedMetadata(
-                  { ...update.metadata, [titleKey]: update.title },
-                  `${name} progress`,
-                ),
-              );
-              if (progress.has(pending)) return;
-              const order = nextProgress++;
-              progress.set(pending, order);
-              void pending.then(
-                () => {
-                  progress.delete(pending);
-                },
-                (reason: unknown) => {
-                  progress.delete(pending);
-                  if (progressFailure === undefined || order < progressFailure.order) {
-                    progressFailure = { order, reason };
-                  }
-                },
-              );
-            },
-            ask,
-          }),
+          definition.execute(args, legacyContext),
         );
         const result =
           name === LegacyTool.Skill && typeof returned === "string"

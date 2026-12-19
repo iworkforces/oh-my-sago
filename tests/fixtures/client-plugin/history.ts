@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import type { SessionInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
+import type { UserMessage } from "@opencode-ai/sdk";
 import { Agent } from "@opencode/schema/agent";
 import { Model } from "@opencode/schema/model";
 import { Provider } from "@opencode/schema/provider";
 import { Session } from "@opencode/schema/session";
 import { createClientBridge } from "../../../src/client/index.js";
-import { PartKind, SessionOutcome } from "../../../src/enums.js";
+import { clientMetadata } from "../../../src/client/state.js";
+import { MessageRole, PartKind, SessionOutcome } from "../../../src/enums.js";
 import { requestContext, resolveSwitch } from "../../../src/session/model.js";
 import { testModel } from "../scripted-provider.js";
-import { historyRecords } from "./history-records.js";
+import { historyRecords, type StoredTurn, storedTurns } from "./history-records.js";
 
 export async function verifySelectiveHistory(
   native: Plugin.Context,
@@ -290,4 +292,88 @@ export async function verifySelectiveHistory(
   assertReads("synchronous reply", [`${reply.id}:tool`]);
   assert.deepEqual([sync.data.info.id, sync.data.info.parentID], [reply.id, user.id]);
   assert.deepEqual(sync.data.parts, replyParts);
+
+  // Each stored prompt shows the `system` and `tools` it carried, exactly, and nothing of its
+  // neighbors', its provider options or a value that does not parse, on every read path. Reading
+  // never changes the records, and the damaged value is reported once.
+  const turns = storedTurns();
+  const stored = turns.flatMap((turn) => [turn.user, turn.reply]);
+  const untouched = structuredClone(stored);
+  const shownBy = ({ user: { id, time }, shown, variant }: StoredTurn) => {
+    const named = variant ?? nativeSession.model?.variant;
+    return {
+      id,
+      sessionID,
+      time,
+      role: MessageRole.User,
+      agent: nativeSession.agent,
+      model: {
+        providerID: nativeSession.model?.providerID ?? "",
+        modelID: nativeSession.model?.id ?? "",
+      },
+      ...(named === undefined ? {} : { variant: named }),
+      ...shown,
+    };
+  };
+  const ignored = "omsago: Ignoring stored metadata of an unexpected shape";
+  const warned: unknown[][] = [];
+  const warn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    if (args[0] === ignored) warned.push(args);
+    else warn(...args);
+  };
+  try {
+    visible = stored;
+    const all = await client.messages({ path, throwOnError: true });
+    assert.deepEqual(
+      all.data.flatMap(({ info }) => (info.role === MessageRole.User ? [info] : [])),
+      turns.map(shownBy),
+    );
+    assert.ok(
+      all.data.every(
+        ({ info }) => info.role === MessageRole.User || !("system" in info || "tools" in info),
+      ),
+      "only user messages carry overrides",
+    );
+    const walked: typeof all.data = [];
+    for (let cursor: string | null | undefined; cursor !== null;) {
+      const pageQuery = { limit: 3, before: cursor ?? undefined };
+      const page = await client.messages({ path, query: pageQuery, throwOnError: true });
+      walked.unshift(...page.data);
+      cursor = page.response.headers.get("x-next-cursor");
+    }
+    assert.deepEqual(walked, all.data);
+    for (const turn of turns) {
+      const one = await client.message({
+        path: { ...path, messageID: turn.user.id },
+        throwOnError: true,
+      });
+      assert.deepEqual(
+        one.data,
+        all.data.find(({ info }) => info.id === turn.user.id),
+      );
+    }
+    const latest: UserMessage[] = [];
+    for (const [index, turn] of turns.entries()) {
+      visible = stored.slice(0, 2 * index + 1);
+      const { message } = await requestContext(context, request);
+      // The request's own variant and model win, so a stored variant never reaches this message.
+      assert.deepEqual(message, {
+        id: turn.user.id,
+        sessionID,
+        role: MessageRole.User,
+        time: turn.user.time,
+        ...requested,
+        ...turn.shown,
+      });
+      latest.push(message);
+    }
+    // Messages the reads returned share nothing with the stored records.
+    for (const { tools } of latest)
+      if (tools !== undefined) tools["write"] = tools["write"] !== true;
+    assert.deepEqual(stored, untouched);
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual(warned, [[ignored, { sessionID: session.id, key: clientMetadata }]]);
 }

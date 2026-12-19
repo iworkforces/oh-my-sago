@@ -6,9 +6,11 @@ import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/client";
 import { z } from "zod";
 import { cliHost } from "./cli-host.js";
+import { checkCommandOwnership } from "./discovery-command-reload.js";
 import { skillReadProbe } from "./discovery-read-plugin/index.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
+await checkCommandOwnership(directory);
 const plugin = fileURLToPath(new URL("./discovery-read-plugin/", import.meta.url));
 const bridgeRoot = join(await realpath(homedir()), ".opencode", "skills");
 const nativeRoot = join(bridgeRoot, "nested");
@@ -147,5 +149,6 @@ console.log(
     distinctSameFileAliases: "passed",
     skillReplay: "passed",
     locationReload: "passed",
+    commandOwnership: "passed",
   }),
 );

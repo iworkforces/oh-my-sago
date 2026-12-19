@@ -4,12 +4,13 @@ import { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 import { createClientBridge } from "../../../src/client/index.js";
 import { registerAgents } from "../../../src/domains/agents.js";
-import { PartKind, ReasoningEffort } from "../../../src/enums.js";
+import { LegacyEventType, PartKind, ReasoningEffort } from "../../../src/enums.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
 import { qualification } from "../../../src/qualification.js";
 import { publishNotices, toastHandlers, toastRpc } from "../../../src/toast.js";
 import { scriptedProvider } from "../scripted-provider.js";
 import { verifyClient } from "./contracts.js";
+import { EventLog } from "./events.js";
 import {
   ClientAgent,
   clientAgents,
@@ -36,13 +37,15 @@ import {
   verifyNoticeStore,
   verifyRetainedWarnings,
 } from "./warnings.js";
-import { stopContinuation, verifyTurns } from "./turns.js";
+import { stopContinuation, verifyDispatch, verifyTurns } from "./turns.js";
 import {
   type fixtureJson,
+  observeChatMessage,
   observeChatParams,
   observeTunedHook,
   verifyAgentTuning,
   verifyChatParams,
+  verifyHistoryModels,
   verifyLiveVariants,
 } from "./variants.js";
 import { registerSessions } from "../../../src/session/index.js";
@@ -107,6 +110,7 @@ export default Plugin.define({
         context,
         {
           async "chat.message"(input, output) {
+            observeChatMessage(input, output.message);
             observeTunedHook(input.sessionID, {
               hook: "chat.message",
               agent: input.agent,
@@ -211,6 +215,8 @@ export default Plugin.define({
               const retryRecovery = await verifyRetryRecovery(context, model);
               const subagents = await verifySubagents(context, model);
               await verifyLiveVariants(context, bridge, model);
+              await verifyDispatch(context, bridge);
+              await verifyHistoryModels(context, bridge);
               // Before the retained warnings check, which sees the store the probe leaves.
               const noticeStore = await verifyNoticeStore(context);
               await report(event.sessionID, {
@@ -236,6 +242,34 @@ export default Plugin.define({
               const todoSession = await verifyTodos(context, bridge);
               const todoFailure = await verifyTodoFailure(context, bridge);
               await report(event.sessionID, { todos: "passed", todoFailure, todoSession });
+            },
+          });
+          const forks = new EventLog();
+          editor.add({
+            name: "fixture-client-fork",
+            async execute(event) {
+              const id = event.prompt.text.trim();
+              if (id === "") await bridge.start(forks.sink, { notices: false });
+              else {
+                // This command's new session follows the fork on the same live feed.
+                await forks.until(
+                  (next) =>
+                    next.type === LegacyEventType.SessionCreated &&
+                    next.properties.info.id === event.sessionID,
+                  "the session created after the fork",
+                );
+                await bridge.stop();
+                const announcements = forks
+                  .since(0)
+                  .flatMap((next) =>
+                    next.type === LegacyEventType.SessionCreated && next.properties.info.id === id
+                      ? [next.properties.info.parentID]
+                      : [],
+                  );
+                assert.deepEqual(announcements, [undefined], "expected exactly one non-task fork");
+                assert.deepEqual(forks.since(0, id), [], "copied history was replayed");
+              }
+              await report(event.sessionID, { fork: "passed" });
             },
           });
           editor.add({

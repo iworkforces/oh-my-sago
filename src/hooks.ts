@@ -85,8 +85,8 @@ export const LegacyHook: {
 } as const satisfies Record<string, keyof Hooks>;
 
 /**
- * Legacy hooks OmO returns that OpenCode v2 has no equivalent for. The README lists them as not
- * claimed compatible, so setup does not report them as unrouted.
+ * Known OmO hooks without an OpenCode v2 equivalent. Setup excludes these from the unexpected
+ * unrouted hooks. The compaction prompt transform is routed separately from continuation.
  */
 export const unsupportedLegacyHooks: ReadonlySet<string> = new Set([
   "experimental.compaction.autocontinue",
@@ -102,8 +102,8 @@ export const routedLegacyHooks: ReadonlySet<string> = new Set([
 ] satisfies (keyof Hooks | "dispose")[]);
 
 /**
- * The routed hooks OmO 5.1.106 returns, as its own setup shows. Routed hooks it never returned,
- * such as `shell.env` and `permission.ask`, are not here, so their absence is no drift. A test in
+ * The routed hooks OmO 5.1.152 returns at setup. The bridge can route `shell.env` and
+ * `permission.ask`, but the factory doesn't return them, so their absence is no drift. A test in
  * `tests/omo-files.test.ts` pins this list to the installed OmO in both directions: an OmO that
  * stops returning one of these, or returns another routed hook, fails it until this list and the
  * version above are updated together with the qualified OmO version.
@@ -126,8 +126,8 @@ export const omoReturnedHooks: ReadonlySet<string> = new Set([
 ] satisfies (keyof Hooks | "dispose")[]);
 
 /**
- * Says once that OmO stopped returning a hook it returned in 5.1.106, which the adapters then skip.
- * An OmO that returns no hooks at all is the no-hooks notice's cause, not this one's.
+ * Report drift once if a nonempty result lacks an expected hook. An empty result triggers the
+ * separate no-hooks error in setup instead.
  */
 export function driftedHookSet(returned: readonly string[]): void {
   if (returned.length === 0) return;

@@ -22,6 +22,13 @@ interface ConfigCase {
   readonly env: Readonly<Record<string, string>>;
 }
 
+const dispatchOutcome = z.object({
+  status: z.string(),
+  sent: z.number(),
+  http: z.number().optional(),
+  reply: z.string().optional(),
+  failure: z.object({ message: z.string(), status: z.number().nullable() }).optional(),
+});
 const omoBundle = z.object({
   taskTtlMs: z.number(),
   reads: z.array(
@@ -34,12 +41,14 @@ const omoBundle = z.object({
   notices: z.array(z.string()),
   minIdleMs: z.number(),
   toolPrompt: z.string(),
+  patchPrompt: z.string(),
+  dispatches: z.record(z.string(), z.record(z.string(), dispatchOutcome)),
   hooks: z.array(z.string()),
 });
 
 /**
- * Runs the installed OmO's own config reader over the cases, with what else its bundle exposes and
- * the hooks its factory returns.
+ * Runs the installed OmO's own config reader over the cases, with what else its bundle exposes, how
+ * its idle dispatcher reads a bridge's answers to a prompt, and the hooks its factory returns.
  */
 async function readWithOmo(root: string, cases: readonly ConfigCase[]) {
   const child = Bun.spawn(
@@ -420,6 +429,108 @@ test("OmO's cached tool inventory is filtered for each request", async () => {
   expect(warnings).toEqual([]);
 }, 60_000);
 
+const fileOperations = "## File operations";
+const advice = {
+  edit: (tool: string) => `Use \`${tool}\` for ALL file edits and creations.`,
+  reread: (tool: string) => `Do not re-read a file immediately after a successful \`${tool}\`;`,
+  read: "Use `read` for ALL file inspection.",
+  grep: "For text or filename search, use the `grep` tool",
+  specialized: "Specialized search available this turn: `grep`.",
+};
+
+test("OmO's patch advice names the patch tool OpenCode offers and its re-read advice goes with it", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-patch-"));
+  const { patchPrompt } = await readWithOmo(realpathSync(fixture.path), []);
+  // The installed OmO says each of these before the filter changes it.
+  expect(patchPrompt).toContain(advice.edit("apply_patch"));
+  expect(patchPrompt).toContain(advice.reread("apply_patch"));
+  expect(patchPrompt).toContain("- apply_patch: Apply a patch.");
+  const warnings = warningsDuring(() => {
+    const filter = (...offered: string[]) => restrictOmoToolPrompt(patchPrompt, new Set(offered));
+    const patch = filter("patch");
+    expect(patch).toContain(advice.edit("patch"));
+    expect(patch).toContain(advice.reread("patch"));
+    expect(patch).not.toContain("apply_patch");
+    const applyPatch = filter("apply_patch");
+    expect(applyPatch).toContain(advice.edit("apply_patch"));
+    expect(applyPatch).toContain(advice.reread("apply_patch"));
+    expect(applyPatch).toContain("- apply_patch: Apply a patch.");
+    for (const editing of [patch, applyPatch]) {
+      expect(editing).toContain(fileOperations);
+      expect(editing).not.toContain(advice.read);
+      expect(editing).not.toContain(advice.grep);
+    }
+    const neither = filter("read", "grep");
+    expect(neither).not.toContain("apply_patch");
+    expect(neither).not.toContain("for ALL file edits and creations");
+    expect(neither).not.toContain("Do not re-read a file immediately");
+    expect(neither).toContain(advice.read);
+    expect(neither).toContain("- read: Read a file.");
+  });
+  expect(warnings).toEqual([]);
+}, 60_000);
+
+test("OmO's inspection and search advice goes with the read and grep tools OpenCode offers", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-inspect-"));
+  const { patchPrompt } = await readWithOmo(realpathSync(fixture.path), []);
+  for (const line of [advice.read, advice.grep, advice.specialized])
+    expect(patchPrompt).toContain(line);
+  expect(patchPrompt).toContain("- read: Read a file.");
+  expect(patchPrompt).toContain("- grep: Search content.");
+  const warnings = warningsDuring(() => {
+    const filter = (...offered: string[]) =>
+      restrictOmoToolPrompt(patchPrompt, new Set(["apply_patch", ...offered]));
+    const read = filter("read");
+    expect(read).toContain(advice.read);
+    expect(read).toContain("- read: Read a file.");
+    for (const line of [advice.grep, advice.specialized, "- grep:", "### Search"])
+      expect(read).not.toContain(line);
+    const grep = filter("grep");
+    expect(grep).toContain(advice.grep);
+    expect(grep).toContain(advice.specialized);
+    expect(grep).toContain("- grep: Search content.");
+    for (const line of [advice.read, "- read:"]) expect(grep).not.toContain(line);
+    const neither = filter();
+    for (const line of [advice.read, advice.grep, advice.specialized, "- read:", "- grep:"])
+      expect(neither).not.toContain(line);
+    // The patch advice keeps its heading whichever of the two stays.
+    for (const kept of [read, grep, neither]) {
+      expect(kept).toContain(fileOperations);
+      expect(kept).toContain(advice.edit("apply_patch"));
+    }
+  });
+  expect(warnings).toEqual([]);
+}, 60_000);
+
+test("an offer with no file tool leaves no file-operations heading and prose outside OmO's frame as written", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-no-files-"));
+  const { patchPrompt } = await readWithOmo(realpathSync(fixture.path), []);
+  const section = /^## File operations\n[\s\S]*?(?=^<)/m.exec(patchPrompt)?.[0] ?? "";
+  expect(section).toContain(advice.edit("apply_patch"));
+  const heading = "## Available Tools";
+  const start = patchPrompt.indexOf(heading);
+  const inventory = patchPrompt.slice(start, patchPrompt.indexOf("\n## ", start) + 1);
+  const specialized = patchPrompt.split("\n").filter((line) => line.startsWith(advice.specialized));
+  expect(specialized).toHaveLength(1);
+  // The same advice in text no OmO frame holds is the user's own, whatever OpenCode offers.
+  const warnings = warningsDuring(() => {
+    const restricted = restrictOmoToolPrompt(`${section}${patchPrompt}`, new Set());
+    expect(restricted.startsWith(section)).toBe(true);
+    expect(restricted.endsWith("Fixture agent role.")).toBe(true);
+    const frame = restricted.slice(section.length);
+    for (const gone of [fileOperations, heading, advice.read, advice.grep, advice.specialized])
+      expect(frame).not.toContain(gone);
+    // Every other line OmO wrote stays.
+    const dropped = new Set([...inventory.split("\n"), ...section.split("\n"), ...specialized]);
+    expect(
+      patchPrompt
+        .split("\n")
+        .filter((line) => line !== "" && !dropped.has(line) && !frame.includes(line)),
+    ).toEqual([]);
+  });
+  expect(warnings).toEqual([]);
+}, 60_000);
+
 test("an inventory OmO lists in a form this build doesn't read reports drift once and stays as is", async () => {
   using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-tools-drift-"));
   const { toolPrompt } = await readWithOmo(realpathSync(fixture.path), []);
@@ -481,6 +592,42 @@ test("a tool group OmO adds after the known ones reports drift once and stays as
   expect(
     notices.filter(({ noticeID }) => noticeID === "contract\ntool inventory group"),
   ).toHaveLength(1);
+}, 60_000);
+
+test("OmO's idle dispatcher fails a prompt the bridge refuses through the client omsago hands it", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-dispatch-"));
+  const { dispatches } = await readWithOmo(realpathSync(fixture.path), []);
+  const dispatched = (http: number, reply?: string) => ({
+    status: "dispatched",
+    sent: 1,
+    http,
+    ...(reply === undefined ? {} : { reply }),
+  });
+  const failed = (message: string, status: number) => ({
+    status: "failed",
+    sent: 1,
+    failure: { message, status },
+  });
+  const missing = "Unknown model omsago-test/missing";
+  expect(dispatches).toEqual({
+    // The SDK resolves a refusal with its error response, which the dispatcher counts as sent.
+    ordinary: {
+      malformed: dispatched(400),
+      "unknown model": dispatched(404),
+      admitted: dispatched(204),
+      completed: dispatched(200, "msg_reply"),
+      "refused reply": dispatched(404),
+    },
+    // The client OmO gets rejects it with the refusal's status and message, and still counts an
+    // admission and a reply as sent. Every send reaches the bridge once.
+    omo: {
+      malformed: failed("Invalid prompt body", 400),
+      "unknown model": failed(missing, 404),
+      admitted: dispatched(204),
+      completed: dispatched(200, "msg_reply"),
+      "refused reply": failed(missing, 404),
+    },
+  });
 }, 60_000);
 
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {

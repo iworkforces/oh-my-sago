@@ -8,7 +8,10 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   routes requests in process. Keep `http://omsago.invalid` as its internal origin for older
   bridge versions that still require it during reload handoff.
 - Keep `input.serverUrl` separate. Its loopback returns legacy 404s so OmO's own fetch client
-  falls back to the plugin SDK. Don't serve SDK routes on that listener. One listener serves
+  falls back to the plugin SDK. Don't serve SDK routes on that listener. With OmO's tmux
+  integration on, OmO takes that URL for a server in its own process and would attach panes to
+  it, so setup keeps OmO's pane manager off (see the [source guide](../AGENTS.md)); the listener
+  and its lease stay as they are. One listener serves
   every bridge in the process and stops one handoff window after the last of them releases it.
   OmO keeps the address of the instance it set up last, whose directory may have no open bridge,
   so don't key the lease by directory. Older versions keep per-directory listeners under
@@ -84,9 +87,10 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   until OmO starts or continues a background task in it again; a `background_output` read
   carries no prompt and does not count. A notice that releases a held child is admitted with
   `resume: false`, so the child's report wakes the parent, or reaches its running turn, right
-  behind it in one step. OpenCode 2.5.1 has no hook before a step promotes the inbox, so a
-  running turn that starts a step in the millisecond or so between the two admissions still
-  takes the notice one step ahead.
+  behind it. OpenCode 2.6.4 offers `experimental.step` before the step promotes inbox input,
+  but omsago does not register it. Messages added by that hook bypass the inbox and do not wake
+  the session. The bridge admits the notice and report separately: a running turn that promotes
+  the inbox between those admissions can take the notice one step before the report.
   When `IdleHolds.prompted` released nothing because the hold ended first, the prompt route
   wakes the parent by the notice's admission id unless a turn already took it in.
 - Link a background child to its OmO task before OmO claims it idle. Task metadata and a
@@ -121,7 +125,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   session whose seed read failed, that is its last idle, not `time.updated`.
 - In [prompts.ts](./prompts.ts), return an empty 204 for async prompts after admission
   handling. Synchronous prompts wait and return a projected assistant message tied to the
-  admitted user message, not a native admission record.
+  admitted user message, not a native admission record. A refused prompt stays a 400 or 404
+  response with its error body here; only the client OmO is handed rejects it (see the
+  [source guide](../AGENTS.md)).
 - A prompt's `tools` map replaces earlier session rules for the mapped native actions with
   resource `*`. Keep other actions and resources in order; don't replace the whole list.
   Check the caller's signal between the native read and write. Per-turn tool filtering stays
@@ -132,6 +138,13 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   variant override. Keep its other overrides for the same turn. A prompt body's top-level
   `reasoningEffort`, which OmO's fallback retry sends, is stored as `options.reasoningEffort`
   unless the body sets that option itself.
+- A legacy user message shows the `system` and `tools` its prompt stored, as sent, through
+  `userInfo` in [message-entries.ts](./message-entries.ts), so single reads, pages, event diffs and
+  the latest-user lookup of request hooks agree. Never infer them from the session's permissions
+  as they stand now, and show no provider setting or other metadata. A field the prompt omitted
+  is absent, an explicit `false` stays, and a stored value that doesn't parse shows nothing.
+  Reading never applies overrides; only the turn's own request does. The variant is named
+  apart in `messageEntry`, since a request resolves its own.
 - Use the same projection in [messages.ts](./messages.ts) for reads, sync replies, and event
   diffs. Keep message and part IDs stable across snapshots. Name a tool part and its arguments
   through `legacyName` and `legacyArguments`, since OmO matches history against legacy names.

@@ -60,6 +60,8 @@ import type { ClientSessionState } from "./state.js";
 import { SubagentWatch } from "./subagent-watch.js";
 import { SubagentProjection, subagentSnapshot, type SubagentSnapshot } from "./subagents.js";
 import { forSession } from "./toast-session.js";
+import { TodoLedger } from "./todo-ledger.js";
+import { copiedRecord } from "./todo-source.js";
 import { checkpointTodos, currentTodoUpdate, todoCheckpointKey } from "./todos.js";
 
 /** The part of OpenCode's `/goal` RPC the bridge reads. */
@@ -203,6 +205,12 @@ export function clientEvents(
     session.location.directory === context.location.directory;
   /** Sessions of other locations, whose events need no snapshot unless a move brings them here. */
   const foreign = new Set<string>();
+  /**
+   * Sessions OmO has been told were created, by a live event or a resync, whichever came first, so
+   * the other stays quiet. A seeded session is not in it: its own creation event still counts.
+   */
+  const introduced = new Set<string>();
+  const todoLedger = new TodoLedger();
   let running: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
   let starts: QueuedStarts | undefined;
@@ -224,6 +232,8 @@ export function clientEvents(
     settled.delete(sessionID);
     resynced.delete(sessionID);
     foreign.delete(sessionID);
+    introduced.delete(sessionID);
+    todoLedger.delete(sessionID);
     retries.clear(sessionID);
     waits.delete(sessionID);
     holds.delete(sessionID);
@@ -246,6 +256,8 @@ export function clientEvents(
     settled.clear();
     resynced.clear();
     foreign.clear();
+    introduced.clear();
+    todoLedger.clear();
     starts = undefined;
     refreshSubagents();
   };
@@ -316,6 +328,15 @@ export function clientEvents(
         type: LegacyEventType.SessionStatus,
         properties: { sessionID, status: typeof value === "string" ? { type: value } : value },
       });
+      /** Tells OmO a session exists, once, whether a live event or a resync finds it first. */
+      const introduce = async (session: SessionInfo): Promise<void> => {
+        if (introduced.has(session.id)) return;
+        introduced.add(session.id);
+        await emit(session.id, {
+          type: LegacyEventType.SessionCreated,
+          properties: { info: legacySession(session, context.app.version) },
+        });
+      };
       /**
        * Diffs a full snapshot against what OmO was told and records it, with the parts live fragments
        * extend. A baseline holds durable content only, so a read in mid-stream, which shows no
@@ -342,7 +363,10 @@ export function clientEvents(
               structuredClone(open),
             );
           const old = previous?.get(info.id);
-          const news = announce && (settledUpTo === undefined || info.time.created > settledUpTo);
+          // A fork opens with the records it copied from its source: history, not this session's work.
+          const copy = previous === undefined && copiedRecord(session, info.id);
+          const news =
+            announce && !copy && (settledUpTo === undefined || info.time.created > settledUpTo);
           const entry = { info: fingerprint(info), parts: new Map<string, Fingerprint>() };
           if (!baseline.has(info.id)) baseline.set(info.id, entry);
           if (news && entry.info !== old?.info)
@@ -357,6 +381,14 @@ export function clientEvents(
               });
           }
         }
+        // The records the seed or an earlier settle covered are the list OmO already knows.
+        if (previous === undefined && (!announce || settledUpTo !== undefined))
+          todoLedger.seed(
+            session,
+            settledUpTo === undefined
+              ? records
+              : records.filter((record) => record.time.created <= settledUpTo),
+          );
         messages.set(session.id, baseline);
         seededUpTo.delete(session.id);
         if (stream.size > 0) streams.set(session.id, stream);
@@ -469,7 +501,7 @@ export function clientEvents(
         }
         const snapshots = new Map<
           string,
-          { session: SessionInfo; records: SessionMessageInfo[]; diffed: boolean }
+          { session: SessionInfo; records: SessionMessageInfo[]; diffed: boolean; newFork: boolean }
         >();
         const groups = Map.groupBy(events, (event) => event.data.sessionID);
         await Promise.all(
@@ -498,8 +530,9 @@ export function clientEvents(
                 readSignal,
                 context.session.context({ sessionID }, readOptions),
               );
+              const newFork = session.fork !== undefined && !sessions.has(sessionID);
               sessions.set(sessionID, subagentSnapshot(session, records));
-              snapshots.set(sessionID, { session, records, diffed: false });
+              snapshots.set(sessionID, { session, records, diffed: false, newFork });
             } catch (error) {
               if (stopped(error)) throw error;
               console.error("Client bridge skipped events it could not snapshot", {
@@ -541,6 +574,12 @@ export function clientEvents(
         for (const event of events) {
           const { sessionID } = event.data;
           try {
+            const snapshot = snapshots.get(sessionID);
+            // If the fork event's read failed, a newer live change can beat its retry.
+            if (snapshot?.newFork === true && !introduced.has(sessionID)) {
+              await flush();
+              await introduce(snapshot.session);
+            }
             if (isFragment(event)) {
               // A fragment extends what its batch's snapshot shows, so that diff goes out first.
               await diff(sessionID);
@@ -553,7 +592,6 @@ export function clientEvents(
               continue;
             }
             if (settles.has(event.type)) streams.delete(sessionID);
-            const snapshot = snapshots.get(sessionID);
             if (snapshot === undefined) continue;
             const { session, records } = snapshot;
             const announced = resynced.get(sessionID);
@@ -584,10 +622,9 @@ export function clientEvents(
             };
             switch (event.type) {
               case SessionEventType.Created:
-                await now(sessionID, {
-                  type: LegacyEventType.SessionCreated,
-                  properties: { info: legacySession(session, context.app.version) },
-                });
+              case SessionEventType.Forked:
+                await flush();
+                await introduce(session);
                 break;
               case SessionEventType.Renamed:
               case SessionEventType.Moved:
@@ -651,14 +688,14 @@ export function clientEvents(
               }
               case SessionEventType.ToolSuccess: {
                 if (pending.length > 0) await flush();
-                const todos = await raceAbort(
+                const update = await raceAbort(
                   signal,
-                  currentTodoUpdate(context.session, { ...event.data, records }, options),
+                  currentTodoUpdate(context.session, { ...event.data, session, records }, options),
                 );
-                if (todos !== undefined)
+                if (update !== undefined && todoLedger.claim(sessionID, update))
                   await emit(sessionID, {
                     type: LegacyEventType.TodoUpdated,
-                    properties: { sessionID, todos },
+                    properties: { sessionID, todos: update.todos },
                   });
                 break;
               }
@@ -704,6 +741,12 @@ export function clientEvents(
               sessionID,
               error,
             });
+            // A todo list lost here reaches OmO only through a catch-up that reads the session again.
+            if (event.type === SessionEventType.ToolSuccess) {
+              todoLedger.markStale(sessionID);
+              if (!catchUpRetries.has(sessionID))
+                scheduleCatchUp(sessionID, reconnectDelay.initialMs);
+            }
           }
         }
         await flush();
@@ -724,6 +767,7 @@ export function clientEvents(
           !isBusy(session) &&
           !waitingChild &&
           !missedIdle(session) &&
+          !todoLedger.stale(session.id) &&
           JSON.stringify(known) === JSON.stringify(session)
         )
           return undefined;
@@ -752,8 +796,7 @@ export function clientEvents(
           retries.set(session.id, currentRetry(session, records));
         sessions.set(session.id, subagentSnapshot(session, records));
         const info = legacySession(session, context.app.version);
-        if (known === undefined)
-          await emit(session.id, { type: LegacyEventType.SessionCreated, properties: { info } });
+        if (known === undefined) await introduce(session);
         else if (JSON.stringify(legacySession(known, context.app.version)) !== JSON.stringify(info))
           await emit(session.id, { type: LegacyEventType.SessionUpdated, properties: { info } });
         if (busy && (retryChanged || known === undefined || !isBusy(known))) {
@@ -769,6 +812,16 @@ export function clientEvents(
         }
         await emitMessages(session, records);
         readSignal.throwIfAborted();
+        // A write missed behind a gap reaches OmO before the idle it would have changed.
+        const update = await raceAbort(
+          snapshotSignal(readSignal),
+          todoLedger.changed(context.storage, session, records),
+        );
+        if (update !== undefined && todoLedger.claim(session.id, update))
+          await emit(session.id, {
+            type: LegacyEventType.TodoUpdated,
+            properties: { sessionID: session.id, todos: update.todos },
+          });
         holds.observed(session.id, busy, idle);
         if (!finished) return;
         settled.set(session.id, idle);

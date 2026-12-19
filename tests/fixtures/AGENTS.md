@@ -10,11 +10,27 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   The [client-plugin guide](client-plugin/AGENTS.md) owns individual probes and their matching JSON changes.
 - [Discovery tests](../discovery.test.ts) run the [discovery scenario](discovery-scenario.ts);
   [discovery-plugin](discovery-plugin/) wraps the server entry for command and skill discovery.
+  [discovery-commands.ts](discovery-commands.ts) runs OmO's own commands through the bridge: `git`
+  keeps its literal `@{upstream}`, a project command reaches the model as one expansion per turn,
+  also when run twice in a row, and a project `review` leaves the host's own `review` with its
+  description and text. The plugin's `discovery-requests` command writes the user texts of every
+  model request to `discovery-requests.json`. The [reload scenario](discovery-reload-scenario.ts)
+  runs [discovery-command-reload.ts](discovery-command-reload.ts): the plugin registers `shared`
+  before OmO while the workspace's `native-owners.json` lists it, so the bridged `shared` yields
+  while it is listed, takes the name after a reload that drops it, and yields again after one that
+  restores it, and a `bridged-only` control runs through OmO in every phase.
 - [Domain tests](../domains.test.ts) run the [domain scenario](domain-scenario.ts) for native
   registration and legacy hooks with [domain-plugin](domain-plugin/), the host default.
   The [mentions scenario](domain-mentions-scenario.ts) uses
   [domain-mention-plugin](domain-mention-plugin/) to check file and agent mentions through SDK
-  prompts and commands.
+  prompts and commands. [mention-command-cases.ts](mention-command-cases.ts) merges in two case
+  modules. [mention-command-flow.ts](mention-command-flow.ts) holds the dispatch cases: refused
+  commands with a count of how often the hook ran for each, inline controls, and an emulation of
+  OmO's tagged part with its once-per-identity dedupe, which here never expires.
+  [mention-command-goal.ts](mention-command-goal.ts) holds the goal-marker cases and the plugin's
+  own consumption of the marker in `chat.message`. The plugin adds a second model and the check
+  commands the flow module defines. The provider's texts are one set across cases, so a case that
+  keeps its marker must not produce the hook text of one that consumes it.
 - [OmO integration](../omsg.test.ts) runs the [omsago scenario](omsago-scenario.ts), with
   [delegation](omsago-delegation.ts), [lifecycle](omsago-lifecycle.ts) and
   [locations](omsago-locations.ts) helpers. The last adds a second location to the host and checks
@@ -26,9 +42,33 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   children, as the twin `call_omo_agent` probe needs, or, with a source after the count such as
   `1 shell`, that many reports from that source. The waiting-parent probe uses it to end once its
   own shell reported, after OmO's notice and the child's report arrived in one step.
+  [omsago-tmux.ts](omsago-tmux.ts) puts a `tmux` of the scenario's own first on `PATH`, with
+  `TMUX` and `TMUX_PANE` set, so OmO sees itself inside a tmux that logs each call and no real
+  server is involved. With OmO's panes off, as by default, the log stays empty and no `tmux`
+  notice exists. The scenario then turns `tmux.enabled` on in the workspace's OmO config and
+  reloads: a synchronous and a background task still run in children of their own and report,
+  tmux hears only OmO's `-V` check through them and through every later reload, and one `tmux`
+  notice, with no address in it, stays until a reload with the panes off withdraws it. The host
+  stops with no notice left, so the canaries' notice gate needs no entry for it.
+  The duplicate startup case in [omsago-lifecycle.ts](omsago-lifecycle.ts) uses the RPC checks in
+  [omsago-duplicate.ts](omsago-duplicate.ts). It runs two hosts before the main one starts,
+  so before the fake `tmux` is on `PATH`. The first has two distinct OmO entries in a legacy
+  `plugin` array of the workspace's `.opencode/opencode.json`, which only OmO reads here because
+  the host's project config is off. OmO's factory then returns no hooks: `inspect` says `no-hooks`,
+  `status` lists no unrouted hook, `omo.no-hooks` is retained once with no hook-set drift notice,
+  and the user's own agent stays while none of OmO's appears. Removing the entries and reloading
+  runs setup again and changes nothing, since OmO scans a directory once per process. The second
+  host starts on the same workspace and starts OmO, and so do one entry and one entry named twice
+  in two more locations of it. The first host reports under `duplicateHostName` of
+  [omsago-receipts.ts](omsago-receipts.ts), and only it may hold `omo.no-hooks`.
   The [queue scenario](omsago-queue-scenario.ts) pairs the same server wrapper with
   [queue-provider-plugin](queue-provider-plugin/) to check that a queued task wakes its idle
-  parent and updates native Todo before it finishes.
+  parent and updates native Todo before it finishes. Once the task is queued, the scenario opens
+  a second location on the host. Its parent holds the same pending Todo and queues nothing, so
+  the release adds no second wait. Only the queued parent may be told of the start, once, and
+  take its one turn; the parent that held the slot and the other location's parent get no start
+  and never name the task or its child. The plugin's `checks.ts` runs the backdated 30-minute
+  wait and the admission checks for retries, stop and abort.
   The [reload scenario](omsago-reload-scenario.ts) holds OmO children in two directories on one
   host and checks that each reports exactly once to its own parent through a host-wide reload.
 - [Runtime skills](../skill-mcp.test.ts) run the [skill MCP scenario](skill-mcp-scenario.ts)
@@ -57,7 +97,18 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   `sisyphus_agent.tdd`, which the test takes as on when OmO leaves it unset, as OmO's task prompts
   do. It also returns the notices the installed OmO builds and its idle time, so a candidate whose
   notice headers change fails, and the hooks its factory returns when set up with a client that
-  answers nothing, which a test compares with `omoReturnedHooks` in both directions.
+  answers nothing, which a test compares with `omoReturnedHooks` in both directions. It also runs
+  the installed `dispatchInternalPrompt` over a stand-in bridge that answers and counts each prompt,
+  through the ordinary SDK and through `omoClient`: OmO must read a refusal as failed through the
+  second and everything as dispatched through the first, and each send reaches the bridge once. It
+  also returns the model-core frames OmO builds for `patch`, `edit`, `write` and `grep`, and for
+  `apply_patch`, `read` and `grep`, which tests filter with `restrictOmoToolPrompt`.
+- [OmO's host lookup](../omo-lookup.test.ts) runs the [lookup scenario](omo-lookup-scenario.ts)
+  with [omo-lookup-plugin](omo-lookup-plugin/), which calls the installed OmO's own
+  `getOpenCodeVersion` inside the CLI process. The scenario starts two hosts with another
+  `opencode` first on `PATH`; the first also has an inherited `OPENCODE_BIN_PATH` naming a third.
+  OmO must report the CLI under test for both, and the scenario's own `PATH` and
+  `OPENCODE_BIN_PATH` must come out as they went in.
 
 ## Build a scenario
 
@@ -78,8 +129,10 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
    records the step while the script waits.
 3. Use `host.request` for JSON routes or `host.locationFetch` for the SDK. The host checks the
    installed platform CLI against its package version, binds to `127.0.0.1` on an ephemeral port,
-   and adds a generated Basic auth credential and `location[directory]` to each request. Startup waits
-   for the configured local plugin paths to be active in `/api/plugin`. After location reload,
+   and adds a generated Basic auth credential and `location[directory]` to each request. Its child
+   alone gets `OPENCODE_BIN_PATH` naming that executable, so OmO's lookup of its host's version
+   reads the CLI under test, never an `opencode` on `PATH` or an inherited path. Startup waits for
+   the configured local plugin paths to be active in `/api/plugin`. After location reload,
    call `host.waitForPlugins` with the paths expected in the new config. `host.at(directory)`
    scopes requests on the same host; include `location` in a session-create body for that directory.
 4. Emit one JSON result on stdout and put diagnostics on stderr. The caller checks
@@ -179,14 +232,17 @@ read, never an empty list. [compat-notices.ts](compat-notices.ts) writes and par
 (`compatNoticesSnapshots`). The receipts on stdout and the scenarios' own assertions don't change.
 
 [omsg.test.ts](../omsg.test.ts) checks that every host of the pinned OmO's scenarios reported and
-holds no `contract\n` drift notice. The three canary runners read the lines before they assert a
+holds no `contract\n` drift notice, and that only the omsago scenario's duplicate host holds
+`omo.no-hooks`. The three canary runners read the lines before they assert a
 receipt, through `requireExplainedNotices`, and exit with status 21 when a scenario retained a
 notice that neither its design nor the run explains. `qualification` explains itself on an unlisted
 run, which `compatUnlisted` reads from the manifest of the checkout the run executes from, so a
 promoted run that raises it fails. A runner lists the notices a scenario provokes on purpose: the
 packaged scenario keeps `qualification` because it lists only `0.0.0-fixture` as qualified OmO, and
 the mentions scenario keeps the `legacy request` drift because it sends malformed message bodies and
-asserts their 400s. A host that could not report fails a run only when its scenario succeeded, so a
+asserts their 400s. The OmO canary keeps `omo.no-hooks` for the omsago scenario's duplicate host
+alone, by the name that host reports under, so the same notice on any other host still fails the
+run. A host that could not report fails a run only when its scenario succeeded, so a
 scenario that died early reports its own failure. The identity assertions run through
 `compatIdentity`, which exits with status 20.
 
@@ -210,6 +266,10 @@ in an independent temporary directory with `--ignore-scripts`, temporary HOME an
 `OMSAGO_HOST_PREFIX=<absolute-prefix> bun run tests/fixtures/host-compat.ts <exact-version>`.
 Only the host prefix is forwarded into the isolated scenario environment. The runner checks a
 missing child install cannot fall back to an ancestor and reports each validated child executable.
+It also checks that the OmO its sources resolve is the exact `oh-my-opencode` the manifest pins.
+The qualified list cannot say which of several listed versions ran, so a different one fails the
+`identity` stage and never `notices`. The packed scenario compares the OmO it reports with the
+installed plugin's own `oh-my-opencode` dependency, whatever the list it ran with says.
 
 The packed server/API/TUI, mention and client bridge fixtures run on every leg. Only the hosts
 the running checkout's manifest lists, including a promoted candidate, are qualified for private

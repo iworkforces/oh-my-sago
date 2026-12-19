@@ -113,8 +113,9 @@ const plugin: Plugin.Definition = Plugin.define({
       }
     };
     // The client hands payloads over unchecked, and a handler that throws ends the subscription,
-    // so one bad toast must not keep the next from showing.
-    const deliver = (data: unknown): void => {
+    // so one bad toast must not keep the next from showing. A fetched notice is skipped when it
+    // was withdrawn after its fetch began, for the answer predates that withdrawal.
+    const deliver = (data: unknown, withdrawn?: ReadonlySet<string>): void => {
       try {
         const notice = sessionToast.parse(data);
         const { noticeID, sessionID } = notice;
@@ -123,7 +124,8 @@ const plugin: Plugin.Definition = Plugin.define({
           show(notice);
           return;
         }
-        if (shown.has(noticeID) || queued.has(noticeID)) return;
+        if (withdrawn?.has(noticeID) === true || shown.has(noticeID) || queued.has(noticeID))
+          return;
         queued.set(noticeID, notice);
         if (advancing === undefined) showNextNotice();
       } catch (error) {
@@ -184,6 +186,8 @@ const plugin: Plugin.Definition = Plugin.define({
     // What a server that wasn't ready, or a dropped connection, left unanswered. One timer asks
     // again until the server answers; a notices answer asks for the status as well.
     const owed = { notices: false, status: false };
+    // The notices fetches in flight, each with the IDs withdrawn since it began.
+    const fetches = new Set<Set<string>>();
     const askAgain = (): void => {
       if (!owed.notices && !owed.status) {
         clearTimeout(retry);
@@ -287,6 +291,7 @@ const plugin: Plugin.Definition = Plugin.define({
         if (withdrawal.success) {
           shown.delete(withdrawal.data.noticeID);
           queued.delete(withdrawal.data.noticeID);
+          for (const withdrawn of fetches) withdrawn.add(withdrawal.data.noticeID);
         }
         void refreshStatus();
       }),
@@ -348,11 +353,13 @@ const plugin: Plugin.Definition = Plugin.define({
     // The server keeps the notices raised before this TUI subscribed. Fetching only once subscribed
     // means a notice raised in between arrives live, and its fetched copy is dropped.
     const fetchNotices = async (): Promise<void> => {
+      const withdrawn = new Set<string>();
+      fetches.add(withdrawn);
       try {
         const { notices } = await rpc.notices({}, { signal: fetching.signal });
         if (fetching.signal.aborted) return;
         owed.notices = false;
-        for (const notice of notices) deliver(notice);
+        for (const notice of notices) deliver(notice, withdrawn);
         void refreshStatus();
       } catch (error) {
         // Unmounting drops the answer.
@@ -362,6 +369,8 @@ const plugin: Plugin.Definition = Plugin.define({
         askAgain();
         if (owed.notices || type === RpcErrorKind.MethodNotFound) return;
         console.warn("omsago: Could not fetch the compatibility notices", { error });
+      } finally {
+        fetches.delete(withdrawn);
       }
     };
     void fetchNotices();

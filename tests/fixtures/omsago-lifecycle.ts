@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
-import { OmoAgentName, PartKind, ToolStateStatus } from "../../src/enums.js";
-import type { CliHost } from "./cli-host.js";
+import { AgentMode, OmoAgentName, PartKind, ToolStateStatus } from "../../src/enums.js";
+import { type CliHost, cliHost } from "./cli-host.js";
+import { own, expectNoHooks, expectStarted, startupOf } from "./omsago-duplicate.js";
+import { duplicateHostName } from "./omsago-receipts.js";
+import { highModel } from "./scripted-provider.js";
+import { type FakeTmux, expectNoPanes } from "./omsago-tmux.js";
 
 const agents = z.object({ data: z.array(z.object({ id: z.string() })) });
 const session = z.object({ data: z.object({ id: z.string() }) });
@@ -69,6 +73,7 @@ export async function verifyLifecycle(
   host: CliHost,
   directory: string,
   plugins: readonly string[],
+  tmux: FakeTmux,
 ): Promise<Readonly<Record<"lifecycle", "passed">>> {
   const active = async () => {
     const events = await lifecycleReceipts(directory);
@@ -152,5 +157,86 @@ export async function verifyLifecycle(
     1,
     JSON.stringify(parts),
   );
+  // Every reload closed an OmO that held its panes back, and none left a pane manager to attach later.
+  await expectNoPanes(tmux);
   return { lifecycle: "passed" } as const;
+}
+
+// OmO scans the legacy `plugin` array of a workspace's `.opencode/opencode.json`, which the host
+// ignores. Two distinct entries naming OmO make it start nothing; one string twice is one entry.
+const legacyEntries = {
+  duplicate: ["oh-my-opencode", "oh-my-openagent"],
+  single: ["oh-my-opencode"],
+  repeated: ["oh-my-opencode", "oh-my-opencode"],
+  removed: [],
+} as const;
+const settings = {
+  agent: {
+    [own]: {
+      mode: AgentMode.Primary,
+      description: "The user's own agent",
+      model: `${highModel.providerID}/${highModel.id}`,
+    },
+  },
+};
+
+const legacyPlugins = (workspace: string, plugin: readonly string[]) =>
+  Bun.write(join(workspace, ".opencode", "opencode.json"), JSON.stringify({ plugin }));
+
+async function placeLegacy(
+  directory: string,
+  name: string,
+  plugin: readonly string[],
+): Promise<string> {
+  const workspace = join(dirname(directory), name);
+  const omo = join(".omo", "omo.json");
+  await Bun.write(join(workspace, omo), Bun.file(join(directory, omo)));
+  await legacyPlugins(workspace, plugin);
+  return workspace;
+}
+
+// Removing the entries and reloading the location changes nothing: OmO scans a directory once per
+// process, so its setup reads the first scan again.
+async function startWithDuplicates(workspace: string, sources: readonly string[]): Promise<void> {
+  await using host = await cliHost(workspace, sources, settings, { notices: duplicateHostName });
+  const first = await startupOf(host, host);
+  expectNoHooks(first);
+  const setups = async () =>
+    (await lifecycleReceipts(workspace)).filter(({ event }) => event === "setup").length;
+  const before = await setups();
+  await legacyPlugins(workspace, legacyEntries.removed);
+  await host.request("/api/location/reload", {});
+  await host.waitForPlugins(sources);
+  assert.equal(await setups(), before + 1, "the reload did not run setup again");
+  assert.deepEqual(await startupOf(host, host), first);
+}
+
+// A new process scans the corrected config. Beside it, one entry and one entry named twice are each
+// a single OmO entry, which the duplicate guard does not count.
+async function restartCorrected(
+  directory: string,
+  workspace: string,
+  sources: readonly string[],
+): Promise<void> {
+  await using host = await cliHost(workspace, sources, settings, { notices: "omsago-corrected" });
+  expectStarted(await startupOf(host, host));
+  for (const name of ["single", "repeated"] as const) {
+    const location = host.at(await placeLegacy(directory, `legacy-${name}`, legacyEntries[name]));
+    await location.waitForPlugins(sources);
+    expectStarted(await startupOf(host, location));
+  }
+}
+
+/**
+ * Starts a host whose legacy config names OmO twice, then a second host once the entries are gone.
+ * Only a new process starts OmO again. Each host reports its notices under its own name.
+ */
+export async function verifyDuplicateStartup(
+  directory: string,
+  sources: readonly string[],
+): Promise<Readonly<Record<"duplicateStartup", "passed">>> {
+  const workspace = await placeLegacy(directory, "legacy-duplicate", legacyEntries.duplicate);
+  await startWithDuplicates(workspace, sources);
+  await restartCorrected(directory, workspace, sources);
+  return { duplicateStartup: "passed" } as const;
 }

@@ -416,7 +416,10 @@ type Listener = { readonly url: URL; readonly stop: () => Promise<void> };
 /**
  * OmO lists sessions through its own global-fetch client on `serverUrl` and uses the plugin client
  * only when that one reports NotFoundError, so it gets a loopback listener that answers every
- * request that way. Its /global/health probes read the 404 as no server running.
+ * request that way. Its /global/health probes read the 404 as no server running, unless OmO's tmux
+ * integration is on: OmO then takes a `serverUrl` it was given for the server of its own process
+ * and skips the probe, so its panes would attach to this listener, which serves nothing. `loadOmo`
+ * keeps those panes off, and the listener's lifetime stays `leaseLoopback`'s.
  */
 function notFoundListener(): Listener | undefined {
   let server: ReturnType<typeof Bun.serve>;

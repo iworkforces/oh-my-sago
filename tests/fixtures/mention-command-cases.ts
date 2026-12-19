@@ -19,6 +19,13 @@ import {
   range,
   token,
 } from "./mention-cases.js";
+import {
+  countHookRun,
+  flowCommandCases,
+  flowCommandConfig,
+  flowHook,
+} from "./mention-command-flow.js";
+import { goalCommandCases, goalCommandConfig, goalHook } from "./mention-command-goal.js";
 
 export const commandConfig = {
   "bridge-mention": { template: "Review: $ARGUMENTS" },
@@ -30,6 +37,8 @@ export const commandConfig = {
   "bridge-reject-subtask": { template: "$ARGUMENTS", subtask: true },
   "bridge-reject-shell": { template: "!`echo fixture`" },
   "bridge-reject-file": { template: "@{fixture.txt}" },
+  ...flowCommandConfig,
+  ...goalCommandConfig,
 } as const;
 
 const mentionSkill = "mention-fixture-skill";
@@ -47,11 +56,14 @@ export const commandBefore: NonNullable<Hooks["command.execute.before"]> = async
   input,
   output,
 ) => {
+  countHookRun(input);
   const [text] = output.parts;
   assert.ok(output.parts.length === 1 && text?.type === "text");
   if (input.command === "bridge-mention") text.text += " [command hook]";
   if (input.command === "bridge-mention-edit") text.text = text.text.replace(/ tail$/, " edit");
   if (input.command === "bridge-mention-truncate") text.text = text.text.replace(/ tail$/, "");
+  flowHook(input, output);
+  goalHook(input, output);
 };
 
 export const commandTextCases = {
@@ -208,5 +220,7 @@ export function commandCases(directory: string): readonly {
         skills: [offset === undefined ? { id: mentionSkill } : skill(offset + beforeSkill.length)],
       };
     }),
+    ...flowCommandCases(),
+    ...goalCommandCases(directory),
   ];
 }

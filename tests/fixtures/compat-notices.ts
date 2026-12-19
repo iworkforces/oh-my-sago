@@ -90,7 +90,7 @@ const runtimePrefix = "opencode v";
 const packageIdentity = z.object({ name: z.string(), version: z.string() });
 
 /** The OmO version the checkout's sources resolve, found as src/qualification.ts finds it. */
-function installedOmoVersion(): string | undefined {
+export function installedOmoVersion(): string | undefined {
   const source = fileURLToPath(new URL("../../src/", import.meta.url));
   let directory = dirname(Bun.resolveSync(omoPackage, source));
   for (;;) {
@@ -126,6 +126,8 @@ export interface CompatNoticesPolicy {
   readonly unlisted: boolean;
   /** Notice IDs the scenario provokes by design. */
   readonly designed?: readonly string[];
+  /** Notice IDs the scenario provokes on one host only, keyed by the name that host reports under. */
+  readonly designedOn?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface CompatNoticesVerdict {
@@ -179,8 +181,9 @@ export function compatNoticesVerdict(
     }
     const ids = report.notices.map(({ noticeID }) => JSON.stringify(noticeID));
     hosts.push(`host ${report.host}: [${ids.join(", ")}]`);
+    const allowed = new Set([...explained, ...(policy.designedOn?.[report.scenario] ?? [])]);
     for (const { noticeID } of report.notices)
-      if (!explained.has(noticeID))
+      if (!allowed.has(noticeID))
         unexplained.push(`host ${report.host}: unexplained notice ${JSON.stringify(noticeID)}`);
   }
   return { unexplained, unread, summary: `${hostCount} CLI host(s) started; ${hosts.join("; ")}` };

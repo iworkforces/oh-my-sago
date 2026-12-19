@@ -13,6 +13,7 @@ import { promptBody } from "../../../src/client/requests.js";
 import { IdleHolds, isBusy } from "../../../src/client/sessions.js";
 import { ClientSessionState, clientMetadata } from "../../../src/client/state.js";
 import { forSession } from "../../../src/client/toast-session.js";
+import { omoClient } from "../../../src/omo-client.js";
 import { markerMetadata } from "../../../src/session/markers.js";
 import {
   CompactionStatus,
@@ -46,6 +47,106 @@ export function stopContinuation(directory: string, sessionID: string): void {
   );
 }
 
+/**
+ * A prompt the bridge refuses resolves with its error through the ordinary SDK and rejects through
+ * the client OmO is handed, carrying that response's status and body. An admission and a completed
+ * prompt succeed through both. Each success stores one turn and no refusal stores any.
+ */
+export async function verifyDispatch(
+  context: Plugin.Context,
+  bridge: ReturnType<typeof createClientBridge>,
+): Promise<void> {
+  const location = { directory: context.location.directory };
+  const ordinary = bridge.input.client;
+  type Client = typeof ordinary;
+  const omo = omoClient(ordinary);
+  const { id } = await context.session.create({ location, title: "client dispatch" });
+  const path = { id };
+  const text = (value: string) => [{ type: ContentKind.Text, text: value }];
+  const selection = async () => {
+    const { agent, model, permissions } = await context.session.get({ sessionID: id });
+    return { agent, model, permissions };
+  };
+  const original = await selection();
+  const otherAgent = (await context.agent.list({ location })).data.find(
+    (agent) => agent.id !== original.agent,
+  )?.id;
+  assert.ok(otherAgent !== undefined, "the fixture host offers a second agent");
+  const malformed = { parts: text("dispatch malformed"), fallbackModel: "fixture" };
+  const unknownModel = {
+    agent: otherAgent,
+    model: { providerID: "omsago-test", modelID: "missing" },
+    tools: { read: false },
+    parts: text("dispatch unknown model"),
+  };
+  const refusals = [
+    {
+      send: (client: Client) => client.session.promptAsync({ path, body: malformed }),
+      status: 400,
+      message: promptBody.safeParse(malformed).error?.message,
+    },
+    {
+      send: (client: Client) => client.session.promptAsync({ path, body: unknownModel }),
+      status: 404,
+      message: "Unknown model omsago-test/missing",
+    },
+    {
+      send: (client: Client) => client.session.prompt({ path, body: unknownModel }),
+      status: 404,
+      message: "Unknown model omsago-test/missing",
+    },
+  ];
+  for (const { send, status, message } of refusals) {
+    // The ordinary SDK answers a refusal with its error, which the rejection carries whole.
+    const resolved = await send(ordinary);
+    assert.equal(resolved.response.status, status, JSON.stringify(resolved.error));
+    const rejected = await send(omo).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    assert.ok(rejected instanceof Error, "the OmO-facing client rejects a refused prompt");
+    assert.equal(rejected.message, message);
+    assert.deepEqual(rejected.cause, { body: resolved.error, status });
+  }
+  assert.deepEqual(await selection(), original, "a refusal leaves the session's selection");
+
+  for (const [name, client] of [
+    ["ordinary", ordinary],
+    ["omo", omo],
+  ] as const) {
+    const admitted = await client.session.promptAsync({
+      path,
+      body: { parts: text(`dispatch admitted ${name}`) },
+    });
+    assert.equal(admitted.response.status, 204, JSON.stringify(admitted.error));
+    assert.equal(admitted.error, undefined);
+    await context.session.wait({ sessionID: id });
+    const reply = await client.session.prompt({
+      path,
+      body: { parts: text(`dispatch completed ${name}`) },
+    });
+    assert.ok(reply.data, JSON.stringify(reply.error));
+    const history = await ordinary.session.messages({ path });
+    assert.deepEqual(
+      reply.data,
+      history.data?.findLast((message) => message.info.role === MessageRole.Assistant),
+      `the ${name} reply differs from the last assistant message`,
+    );
+  }
+  const accepted = [
+    "dispatch admitted ordinary",
+    "dispatch completed ordinary",
+    "dispatch admitted omo",
+    "dispatch completed omo",
+  ];
+  const stored = (await context.session.context({ sessionID: id })).flatMap((record) =>
+    record.type === RecordType.User
+      ? [accepted.find((marker) => record.text.includes(marker))]
+      : [],
+  );
+  assert.deepEqual(stored, accepted, "each admitted or completed prompt is stored once");
+}
+
 type Scenario =
   | "turns"
   | "errors"
@@ -59,6 +160,7 @@ type Scenario =
   | "variants"
   | "queuedOverrides"
   | "overridesAfterFailure"
+  | "storedOverrides"
   | "rejectedSwitch"
   | "backgroundWait"
   | "idleHold"
@@ -766,6 +868,95 @@ export async function verifyTurns(
     { prompt: "recovered", variant: undefined, systems: ["override-recovered"] },
     { prompt: "interrupted", variant: "high", systems: ["override-interrupted"] },
     { prompt: "resumed", variant: undefined, systems: [] },
+  ]);
+
+  // A prompt's `system` and `tools` come back on its user message, apart from the neighboring
+  // prompt's and from the session's permissions as they stand now. A bridge opened afterwards reads
+  // the messages the first announced, and the prompt that follows carries none of them.
+  const storing = await create();
+  const storingRequests = model.overrides.length;
+  type Messages = NonNullable<Awaited<ReturnType<typeof client.session.messages>>["data"]>;
+  // The host adds a user message of its own when a prompt changes the session's permissions.
+  const usersOf = (messages: Messages) =>
+    messages.flatMap(({ info, parts }) =>
+      info.role === MessageRole.User &&
+      parts.some((part) => part.type === PartKind.Text && part.text.includes("CLIENT_OVERRIDE"))
+        ? [info]
+        : [],
+    );
+  const announced = (events: EventLog, id: string) =>
+    events
+      .since(0, storing.id)
+      .flatMap((event) =>
+        event.type === LegacyEventType.MessageUpdated && event.properties.info.id === id
+          ? [event.properties.info]
+          : [],
+      )
+      .at(-1);
+  const askStoring = async (bridged: typeof bridge, events: EventLog, body: PromptBody) => {
+    const mark = events.mark();
+    const asked = await bridged.input.client.session.prompt({ path: { id: storing.id }, body });
+    assert.ok(asked.data, JSON.stringify(asked.error));
+    await events.until(idleOf(storing.id), "idle after a stored prompt", mark);
+    const messages = await bridged.input.client.session.messages({ path: { id: storing.id } });
+    assert.ok(messages.data, JSON.stringify(messages.error));
+    return usersOf(messages.data);
+  };
+  const writing = createClientBridge(context, { emit: () => Promise.resolve() });
+  const writingLog = new EventLog();
+  await writing.start(writingLog.sink);
+  let stored: ReturnType<typeof usersOf>;
+  try {
+    await askStoring(writing, writingLog, {
+      system: "override-review",
+      tools: { write: false, bash: true },
+      parts: text("CLIENT_OVERRIDE review"),
+    });
+    stored = await askStoring(writing, writingLog, {
+      tools: { write: true },
+      parts: text("CLIENT_OVERRIDE implement"),
+    });
+    const [review, implement] = stored;
+    assert.equal(stored.length, 2);
+    assert.deepEqual(
+      [review?.system, review?.tools, implement?.tools],
+      ["override-review", { write: false, bash: true }, { write: true }],
+    );
+    assert.ok(implement !== undefined && !("system" in implement), "an omitted system is absent");
+    // The permission the second prompt wrote allows what the first turn disabled.
+    const edits = (await context.session.get({ sessionID: storing.id })).permissions?.filter(
+      ({ action, resource }) => action === NativeAction.Edit && resource === "*",
+    );
+    assert.deepEqual(
+      edits?.map(({ effect }) => effect),
+      [PermissionEffect.Allow],
+    );
+    for (const message of stored) assert.deepEqual(announced(writingLog, message.id), message);
+  } finally {
+    await writing.close();
+  }
+  const reading = createClientBridge(context, { emit: () => Promise.resolve() });
+  const readingLog = new EventLog();
+  await reading.start(readingLog.sink);
+  try {
+    const reread = await reading.input.client.session.messages({ path: { id: storing.id } });
+    assert.ok(reread.data, JSON.stringify(reread.error));
+    assert.deepEqual(usersOf(reread.data), stored);
+    const later = await askStoring(reading, readingLog, { parts: text("CLIENT_OVERRIDE next") });
+    const next = later[2];
+    assert.ok(
+      next !== undefined && !("system" in next) && !("tools" in next),
+      "nothing carries over",
+    );
+    assert.deepEqual(later.slice(0, 2), stored);
+    assert.deepEqual(announced(readingLog, next.id), next);
+  } finally {
+    await reading.close();
+  }
+  assert.deepEqual(overridden(storingRequests), [
+    { prompt: "review", variant: undefined, systems: ["override-review"] },
+    { prompt: "implement", variant: undefined, systems: [] },
+    { prompt: "next", variant: undefined, systems: [] },
   ]);
 
   // A rejected agent or model leaves the session's selection, permissions and records unchanged.
@@ -2354,6 +2545,7 @@ export async function verifyTurns(
     variants: "passed",
     queuedOverrides: "passed",
     overridesAfterFailure: "passed",
+    storedOverrides: "passed",
     rejectedSwitch: "passed",
     backgroundWait: "passed",
     idleHold: "passed",

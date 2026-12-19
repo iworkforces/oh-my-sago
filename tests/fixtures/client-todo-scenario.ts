@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/client";
 import { z } from "zod";
+import { copiedRecord } from "../../src/client/todo-source.js";
 import { RecordType } from "../../src/enums.js";
 import { todoStages } from "./client-plugin/model.js";
 import { type CliHost, cliHost } from "./cli-host.js";
@@ -41,7 +42,13 @@ const restored = await (async () => {
   );
   await native.experimental.session.wait({ sessionID: todoSession }, options);
 
+  // Observe only the fork. Stop before compaction, which must still run without a checkpoint.
+  await command(host, "fixture-client-fork", "");
   const fork = await native.session.fork({ sessionID: todoSession }, options);
+  await command(host, "fixture-client-fork", fork.id);
+  // Until it is prompted, every record a fork holds was copied, and the bridge must tell it so.
+  const copies = await native.session.context({ sessionID: fork.id }, options);
+  assert.ok(copies.length > 0 && copies.every((record) => copiedRecord(fork, record.id)));
   await read(`${fork.id} empty`);
   await native.session.prompt(
     { sessionID: fork.id, text: todoStages.bothFinished.prompt, resume: true },

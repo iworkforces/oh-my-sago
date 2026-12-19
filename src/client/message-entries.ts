@@ -80,26 +80,34 @@ export type ProjectedMessage = UserProjection | ProjectedAssistant;
 export type LegacyAssistant = { readonly info: AssistantMessage; readonly parts: Part[] };
 export type LegacyMessage = SessionMessagesResponse[number];
 
-export function userInfo(session: SessionInfo, entry: UserProjection): UserMessage {
+/** History reports the stored variant separately; a request hook resolves its own. */
+function projectUser(session: SessionInfo, entry: UserProjection) {
   const { record, agent, model } = entry;
-  return {
+  const overrides =
+    record.type === RecordType.User ? storedOverrides(session.id, record.metadata) : undefined;
+  const info: UserMessage = {
     id: record.id,
     sessionID: session.id,
     time: { created: record.time.created },
     role: MessageRole.User,
     agent,
     model: { providerID: model?.providerID ?? "", modelID: model?.id ?? "" },
+    ...(overrides?.system === undefined ? {} : { system: overrides.system }),
+    ...(overrides?.tools === undefined ? {} : { tools: overrides.tools }),
   };
+  return { info, variant: overrides?.variant ?? model?.variant };
+}
+
+export function userInfo(session: SessionInfo, entry: UserProjection): UserMessage {
+  return projectUser(session, entry).info;
 }
 
 export function messageEntry(session: SessionInfo, entry: ProjectedMessage): LegacyMessage {
   if (entry.kind !== RecordType.User) return assistantEntry(session, entry);
   const { record } = entry;
   // OmO reads the top-level variant when resuming a task, even though the legacy SDK omits it.
-  const override =
-    record.type === RecordType.User ? storedOverrides(session.id, record.metadata) : undefined;
-  const variant = override?.variant ?? entry.model?.variant;
-  const info = { ...userInfo(session, entry), ...(variant === undefined ? {} : { variant }) };
+  const { info: user, variant } = projectUser(session, entry);
+  const info = { ...user, ...(variant === undefined ? {} : { variant }) };
   const partBase = { id: `${record.id}:text`, sessionID: session.id, messageID: record.id };
   const parts: Part[] = [];
   if (record.type === RecordType.User) {
