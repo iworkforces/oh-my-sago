@@ -42,6 +42,14 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   children, as the twin `call_omo_agent` probe needs, or, with a source after the count such as
   `1 shell`, that many reports from that source. The waiting-parent probe uses it to end once its
   own shell reported, after OmO's notice and the child's report arrived in one step.
+  [omsago-tmux.ts](omsago-tmux.ts) puts a `tmux` of the scenario's own first on `PATH`, with
+  `TMUX` and `TMUX_PANE` set, so OmO sees itself inside a tmux that logs each call and no real
+  server is involved. With OmO's panes off, as by default, the log stays empty and no `tmux`
+  notice exists. The scenario then turns `tmux.enabled` on in the workspace's OmO config and
+  reloads: a synchronous and a background task still run in children of their own and report,
+  tmux hears only OmO's `-V` check through them and through every later reload, and one `tmux`
+  notice, with no address in it, stays until a reload with the panes off withdraws it. The host
+  stops with no notice left, so the canaries' notice gate needs no entry for it.
   The [queue scenario](omsago-queue-scenario.ts) pairs the same server wrapper with
   [queue-provider-plugin](queue-provider-plugin/) to check that a queued task wakes its idle
   parent and updates native Todo before it finishes.

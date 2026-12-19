@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { OmoAgentName, PartKind, ToolStateStatus } from "../../src/enums.js";
 import type { CliHost } from "./cli-host.js";
+import { type FakeTmux, expectNoPanes } from "./omsago-tmux.js";
 
 const agents = z.object({ data: z.array(z.object({ id: z.string() })) });
 const session = z.object({ data: z.object({ id: z.string() }) });
@@ -69,6 +70,7 @@ export async function verifyLifecycle(
   host: CliHost,
   directory: string,
   plugins: readonly string[],
+  tmux: FakeTmux,
 ): Promise<Readonly<Record<"lifecycle", "passed">>> {
   const active = async () => {
     const events = await lifecycleReceipts(directory);
@@ -152,5 +154,7 @@ export async function verifyLifecycle(
     1,
     JSON.stringify(parts),
   );
+  // Every reload closed an OmO that held its panes back, and none left a pane manager to attach later.
+  await expectNoPanes(tmux);
   return { lifecycle: "passed" } as const;
 }
