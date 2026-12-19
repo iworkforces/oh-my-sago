@@ -70,7 +70,7 @@ export function restrictOmoToolPrompt(text: string, offered: ReadonlySet<string>
               ? line
               : "",
       )
-      .replace(/^## File operations\n+(?=## |<\/omo-model-core>)/gm, "");
+      .replace(/^## File operations\n+(?=## |<)/gm, "");
     if (unread) driftedContract("tool inventory group", { anchor: inventoryHeading });
     else if (!consumed && listedInventory.test(frame))
       driftedContract("tool inventory", { anchor: inventoryHeading });

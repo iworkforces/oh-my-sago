@@ -45,24 +45,32 @@ if (typeof dispatchPrompt !== "function")
   throw new Error("OmO's bundle has no dispatchInternalPrompt");
 const omoPlugin: unknown = Reflect.get(Object(omo), "omoPlugin");
 if (typeof omoPlugin !== "function") throw new Error("OmO's bundle has no omoPlugin");
-const toolSnippets = {
+const nativeFrame = (toolSnippets: Readonly<Record<string, string>>) =>
+  z
+    .string()
+    .parse(
+      Reflect.apply(nativePrompt, undefined, [
+        "openai/gpt-5.4",
+        "Fixture agent role.",
+        Object.keys(toolSnippets),
+        undefined,
+        false,
+        toolSnippets,
+      ]),
+    );
+const toolPrompt = nativeFrame({
   patch: "Apply a patch.",
   edit: "Edit a file.",
   write: "Write a file.",
   grep: "Search content.",
-};
-const toolPrompt = z
-  .string()
-  .parse(
-    Reflect.apply(nativePrompt, undefined, [
-      "openai/gpt-5.4",
-      "Fixture agent role.",
-      Object.keys(toolSnippets),
-      undefined,
-      false,
-      toolSnippets,
-    ]),
-  );
+});
+// OmO routes edits to `apply_patch` when it has the tool, and adds its inspection, search and
+// re-read advice for `read`, `grep` and a patch.
+const patchPrompt = nativeFrame({
+  apply_patch: "Apply a patch.",
+  read: "Read a file.",
+  grep: "Search content.",
+});
 const validated = z.object({
   config: z.object({
     disabled_hooks: z.array(z.string()).optional(),
@@ -222,6 +230,7 @@ console.log(
     notices,
     minIdleMs,
     toolPrompt,
+    patchPrompt,
     dispatches,
     hooks: Object.keys(hooks),
   }),

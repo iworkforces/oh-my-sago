@@ -76,7 +76,9 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   answers nothing, which a test compares with `omoReturnedHooks` in both directions. It also runs
   the installed `dispatchInternalPrompt` over a stand-in bridge that answers and counts each prompt,
   through the ordinary SDK and through `omoClient`: OmO must read a refusal as failed through the
-  second and everything as dispatched through the first, and each send reaches the bridge once.
+  second and everything as dispatched through the first, and each send reaches the bridge once. It
+  also returns the model-core frames OmO builds for `patch`, `edit`, `write` and `grep`, and for
+  `apply_patch`, `read` and `grep`, which tests filter with `restrictOmoToolPrompt`.
 
 ## Build a scenario
 

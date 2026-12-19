@@ -17,7 +17,9 @@
   it. A group heading that still stands in the section after the groups the patterns did consume,
   before the section's next heading, reports drift once as its own contract and also stays. OmO's
   `(none)`, text outside the frame, such as a title request, and headings in other sections of
-  the frame, such as its rules and tests, are not drift.
+  the frame, such as its rules and tests, are not drift. Its file-operations paragraphs follow the
+  offered edit, `read` and `grep` tools, and the heading goes with the last one, before whatever
+  heading or tag comes next.
 - Stage transformed system text locally. The message hook and history repair must finish
   before committing request messages and system; don't expose a half-transformed request
   when either transform fails.
