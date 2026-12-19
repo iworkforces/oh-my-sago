@@ -68,6 +68,11 @@ change the compaction prompt or add context. There is no equivalent for OmO's
 after compaction. This known exclusion doesn't appear under **Unrouted hooks**, which lists
 unexpected hooks. An empty list and qualified versions don't imply full feature parity.
 
+**tmux.** The bridge handles SDK requests in process. Its fallback listener returns 404, so
+`opencode attach` can't use it. With OmO 5.1.152, omsago skips automatic pane creation and
+replacement. Background tasks still report back to the parent session. If you enable tmux,
+omsago shows one warning. Set `tmux.enabled` to `false` in OmO's config to silence it.
+
 ---
 
 Made with love from Saigon!
