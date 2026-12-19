@@ -9,19 +9,29 @@ import {
   unchangedMention,
   withMention,
 } from "../prompt-mentions.js";
+import { encodePromptText, promptTextMetadata } from "../prompt-text.js";
 import type { ExpandedCommand } from "./command-expansion.js";
+import { metadata } from "./value.js";
 
 type NativePrompt = Pick<
   Parameters<Plugin.Context["session"]["prompt"]>[0],
-  "text" | "files" | "agents" | "skills"
+  "text" | "files" | "agents" | "skills" | "metadata"
 >;
 
+/**
+ * The prompt a command's text parts make. Parts that carry annotations, such as OmO's synthetic
+ * goal marker, keep their boundaries in the prompt's text metadata for the next hook to read.
+ */
 export function promptInput(
   prompt: CommandInvocation["prompt"],
   expanded: ExpandedCommand,
   parts: readonly TextPart[],
 ): NativePrompt {
   const { text } = joinedPromptText(parts);
+  const annotated = parts.some(
+    (part) =>
+      part.metadata !== undefined || part.time !== undefined || part.synthetic !== undefined,
+  );
   const { argumentSpan } = expanded;
   const projected =
     argumentSpan === undefined
@@ -47,6 +57,9 @@ export function promptInput(
   };
   return {
     text,
+    ...(annotated
+      ? { metadata: { [promptTextMetadata]: metadata(encodePromptText(parts, text)) } }
+      : {}),
     ...(prompt.files === undefined
       ? {}
       : {

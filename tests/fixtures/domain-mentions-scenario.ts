@@ -5,6 +5,7 @@ import { cliHost } from "./cli-host.js";
 import { testFiles } from "./mention-cases.js";
 import { commandCases, commandTextCases, commandTextConfig } from "./mention-command-cases.js";
 import { inlineControls, omoBlock, rejectedCommands } from "./mention-command-flow.js";
+import { consumedTexts, goalRejectedCommands } from "./mention-command-goal.js";
 import { testModel } from "./scripted-provider.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
@@ -104,6 +105,7 @@ for (const [name, reason, hookRuns] of [
   ["bridge-reject-shell", /shell or file expansion/, 0],
   ["bridge-reject-file", /shell or file expansion/, 0],
   ...rejectedCommands,
+  ...goalRejectedCommands,
 ] as const) {
   const id = await session();
   const before = await selected(id);
@@ -124,6 +126,9 @@ for (const [name, agent] of inlineControls) {
     name: "fixture-hook-check",
     text: `${name}:1`,
   });
+}
+for (const text of consumedTexts(directory)) {
+  await host.request(`/api/session/${hookChecks}/command`, { name: "fixture-unsent-check", text });
 }
 
 console.log(JSON.stringify({ runtime: host.runtime, sdk: "passed", commands: "passed" }));

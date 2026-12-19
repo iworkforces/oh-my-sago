@@ -84,13 +84,22 @@ export function countHookRun(input: CommandInput): void {
 }
 
 /** Commands the fixture plugin adds: `name:count` asserts the command hook ran `count` times for `name`. */
-export function flowCommands(context: Plugin.Context): CommandDefinition[] {
+export function flowCommands(
+  context: Plugin.Context,
+  received: ReadonlySet<string>,
+): CommandDefinition[] {
   return [
     {
       name: "fixture-hook-check",
       async execute({ prompt }) {
         const [name = "", count = ""] = prompt.text.split(":");
         assert.equal(hookRuns.get(name) ?? 0, Number(count), `${name}: command hook runs`);
+      },
+    },
+    {
+      name: "fixture-unsent-check",
+      async execute({ prompt }) {
+        assert.ok(!received.has(prompt.text), `the model was sent ${JSON.stringify(prompt.text)}`);
       },
     },
     {

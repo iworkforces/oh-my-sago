@@ -27,6 +27,7 @@ import {
   mentionSkillInfo,
 } from "../mention-command-cases.js";
 import { alternateModel, flowCommands } from "../mention-command-flow.js";
+import { consumeGoalMarker } from "../mention-command-goal.js";
 import {
   rejectMalformedAnnotations,
   verifyNoticeAnnotationAdmission,
@@ -101,6 +102,7 @@ export default Plugin.define({
       "command.execute.before": commandBefore,
       async "chat.message"(input, output) {
         observations.hook.set(input.sessionID, structuredClone(output.parts));
+        consumeGoalMarker(output.parts);
         const provenance = editProvenanceParts(output.parts, directory);
         if (provenance !== undefined) {
           output.parts = provenance;
@@ -259,7 +261,7 @@ export default Plugin.define({
               await observations.verify(sessionID, scenario.expected);
             },
           });
-          for (const command of flowCommands(context)) editor.add(command);
+          for (const command of flowCommands(context, providerTexts)) editor.add(command);
         })
       ).dispose,
     );
