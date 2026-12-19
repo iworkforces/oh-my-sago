@@ -352,6 +352,7 @@ export type LegacyAction = (typeof LegacyAction)[keyof typeof LegacyAction];
 export const SessionEventType: {
   readonly PermissionAsked: "permission.asked";
   readonly Created: "session.created";
+  readonly Forked: "session.forked";
   readonly Deleted: "session.deleted";
   readonly Renamed: "session.renamed";
   readonly Moved: "session.moved";
@@ -387,6 +388,7 @@ export const SessionEventType: {
 } = {
   PermissionAsked: "permission.asked",
   Created: "session.created",
+  Forked: "session.forked",
   Deleted: "session.deleted",
   Renamed: "session.renamed",
   Moved: "session.moved",

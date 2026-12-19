@@ -3,6 +3,7 @@ import { expect, spyOn, test } from "bun:test";
 import type {
   OpenCodeEvent,
   PermissionAsked,
+  SessionForked,
   SessionInfo,
   SessionMessageAssistant,
   SessionMessageInfo,
@@ -1237,4 +1238,158 @@ test("native permission waits notify only their owned location, once, without hi
       notifications,
     );
   });
+});
+
+const copied = (n: number): string => `msg_${"a".repeat(26)}_${n}`;
+const forkBoundary = { type: "through", messageID: "boundary" } as const;
+
+function forked(sessionID: string): SessionForked {
+  return {
+    ...base(),
+    type: SessionEventType.Forked,
+    durable: { ...durable(sessionID), version: 2 },
+    data: { sessionID, parentID: "source", boundary: forkBoundary },
+  };
+}
+
+/** A fork's native record: its source is `fork`, never a delegating `parentID`. */
+function forkOf(id: string, directory?: string): SessionInfo {
+  return { ...eventSession(id, directory), fork: { sessionID: "source", boundary: forkBoundary } };
+}
+
+/** What the host shows for a fork: the records copied from its source, then its own. */
+const forkRecords = (...own: SessionMessageInfo[]): SessionMessageInfo[] => [
+  user(copied(1), 1),
+  assistant("copied", copied(2)),
+  ...own,
+];
+
+const messageOf =
+  (id: string) =>
+  (event: LegacyEvent): boolean =>
+    event.type === LegacyEventType.MessageUpdated && event.properties.info.id === id;
+
+/** Creations and message traffic in order; a `parentID` would show a fork taken for a task. */
+function announced(events: readonly LegacyEvent[]): string[] {
+  return events.flatMap((event) => {
+    if (event.type === LegacyEventType.SessionCreated)
+      return [`created ${event.properties.info.id} ${event.properties.info.parentID}`];
+    if (event.type === LegacyEventType.MessageUpdated)
+      return [`message ${event.properties.info.id}`];
+    return event.type === LegacyEventType.MessagePartUpdated
+      ? [`part ${event.properties.part.messageID}`]
+      : [];
+  });
+}
+
+test("a live fork is announced once, ahead of its own messages and without its copied history", async () => {
+  const source = new EventSource();
+  const marker = eventSession("marker");
+  source.sessions.push(eventSession("source"), marker);
+  source.read = async (id) => (id === "fork" ? forkRecords(user("own", 3)) : []);
+  await source.run(async (events) => {
+    source.sessions.push(forkOf("fork"));
+    await source.send(forked("fork"));
+    await source.log.until(partOf("own:text"), "the fork's own message");
+    expect(announced(source.log.since(0))).toEqual([
+      "created fork undefined",
+      "message own",
+      "part own",
+    ]);
+    // Nothing changed behind the next gap, so its resync adds nothing.
+    const mark = source.log.mark();
+    source.sessions[1] = { ...marker, title: "after gap" };
+    source.end();
+    await source.log.until(updatedOf("marker"), "the resync", mark);
+    expect(announced(source.log.since(mark))).toEqual([]);
+    expect(events.subagents("source")).toEqual([]);
+  });
+});
+
+test("a fork missed during a disconnect is announced once by the resync, and its queued event adds nothing", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("source"), eventSession("marker"));
+  source.read = async (id) => (id === "fork" ? forkRecords(user("own", 3)) : []);
+  await source.run(async () => {
+    source.sessions.push(forkOf("fork"));
+    source.end();
+    await source.log.until(messageOf("own"), "the resync");
+    // An event published after the resync's reads reaches the consumer behind them.
+    const mark = source.log.mark();
+    await source.send(forked("fork"));
+    await source.send(renamed("marker"));
+    await source.log.until(updatedOf("marker"), "the barrier", mark);
+    expect(announced(source.log.since(0))).toEqual([
+      "created fork undefined",
+      "message own",
+      "part own",
+    ]);
+  });
+});
+
+test("a fork in another location is neither announced nor read", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("source"), eventSession("marker"));
+  await source.run(async () => {
+    source.sessions.push(forkOf("away", "/foreign"));
+    await source.send(forked("away"));
+    await source.send(renamed("marker"));
+    await source.log.until(updatedOf("marker"), "the barrier");
+    expect(announced(source.log.since(0))).toEqual([]);
+    expect(source.gets).toContain("away");
+    expect(source.contexts).not.toContain("away");
+  });
+});
+
+test("a fork whose snapshot fails is announced once by the catch-up retry", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("source"), eventSession("marker"));
+  source.read = async (id) => (id === "fork" ? forkRecords(user("own", 3)) : []);
+  let failures = 1;
+  const lookup = source.lookup;
+  source.lookup = async (id) => {
+    if (id === "fork" && failures-- > 0) throw new Error("fixture lookup failure");
+    return await lookup(id);
+  };
+  using errors = spyOn(console, "error").mockImplementation(() => {});
+  await source.run(async () => {
+    source.sessions.push(forkOf("fork"));
+    await source.send(forked("fork"));
+    await source.log.until(messageOf("own"), "the catch-up retry");
+    await source.send(renamed("marker"));
+    await source.log.until(updatedOf("marker"), "the barrier");
+    expect(announced(source.log.since(0))).toEqual([
+      "created fork undefined",
+      "message own",
+      "part own",
+    ]);
+  });
+  expect(firstArguments(errors)).toContain("Client bridge skipped events it could not snapshot");
+});
+
+test("a later live change cannot overtake creation after a failed fork read", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("marker"));
+  let failed = false;
+  source.read = async (id) => {
+    if (id !== "fork") return [];
+    if (failed) return forkRecords(user("own", 3));
+    failed = true;
+    throw new Error("fork not yet readable");
+  };
+  using errors = spyOn(console, "error").mockImplementation(() => {});
+  await source.run(async () => {
+    source.sessions.push(forkOf("fork"));
+    await source.send(forked("fork"));
+    await source.send(renamed("marker"));
+    await source.log.until(updatedOf("marker"), "first batch");
+    await source.send(renamed("fork"));
+    await source.log.until(partOf("own:text"), "a change before the retry");
+    expect(announced(source.log.since(0))).toEqual([
+      "created fork undefined",
+      "message own",
+      "part own",
+    ]);
+  });
+  expect(firstArguments(errors)).toContain("Client bridge skipped events it could not snapshot");
 });
