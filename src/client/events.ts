@@ -60,6 +60,7 @@ import type { ClientSessionState } from "./state.js";
 import { SubagentWatch } from "./subagent-watch.js";
 import { SubagentProjection, subagentSnapshot, type SubagentSnapshot } from "./subagents.js";
 import { forSession } from "./toast-session.js";
+import { TodoLedger } from "./todo-ledger.js";
 import { copiedRecord } from "./todo-source.js";
 import { checkpointTodos, currentTodoUpdate, todoCheckpointKey } from "./todos.js";
 
@@ -209,6 +210,7 @@ export function clientEvents(
    * the other stays quiet. A seeded session is not in it: its own creation event still counts.
    */
   const introduced = new Set<string>();
+  const todoLedger = new TodoLedger();
   let running: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
   let starts: QueuedStarts | undefined;
@@ -231,6 +233,7 @@ export function clientEvents(
     resynced.delete(sessionID);
     foreign.delete(sessionID);
     introduced.delete(sessionID);
+    todoLedger.delete(sessionID);
     retries.clear(sessionID);
     waits.delete(sessionID);
     holds.delete(sessionID);
@@ -254,6 +257,7 @@ export function clientEvents(
     resynced.clear();
     foreign.clear();
     introduced.clear();
+    todoLedger.clear();
     starts = undefined;
     refreshSubagents();
   };
@@ -377,6 +381,14 @@ export function clientEvents(
               });
           }
         }
+        // The records the seed or an earlier settle covered are the list OmO already knows.
+        if (previous === undefined && (!announce || settledUpTo !== undefined))
+          todoLedger.seed(
+            session,
+            settledUpTo === undefined
+              ? records
+              : records.filter((record) => record.time.created <= settledUpTo),
+          );
         messages.set(session.id, baseline);
         seededUpTo.delete(session.id);
         if (stream.size > 0) streams.set(session.id, stream);
@@ -680,7 +692,7 @@ export function clientEvents(
                   signal,
                   currentTodoUpdate(context.session, { ...event.data, session, records }, options),
                 );
-                if (update !== undefined)
+                if (update !== undefined && todoLedger.claim(sessionID, update))
                   await emit(sessionID, {
                     type: LegacyEventType.TodoUpdated,
                     properties: { sessionID, todos: update.todos },
@@ -729,6 +741,12 @@ export function clientEvents(
               sessionID,
               error,
             });
+            // A todo list lost here reaches OmO only through a catch-up that reads the session again.
+            if (event.type === SessionEventType.ToolSuccess) {
+              todoLedger.markStale(sessionID);
+              if (!catchUpRetries.has(sessionID))
+                scheduleCatchUp(sessionID, reconnectDelay.initialMs);
+            }
           }
         }
         await flush();
@@ -749,6 +767,7 @@ export function clientEvents(
           !isBusy(session) &&
           !waitingChild &&
           !missedIdle(session) &&
+          !todoLedger.stale(session.id) &&
           JSON.stringify(known) === JSON.stringify(session)
         )
           return undefined;
@@ -793,6 +812,16 @@ export function clientEvents(
         }
         await emitMessages(session, records);
         readSignal.throwIfAborted();
+        // A write missed behind a gap reaches OmO before the idle it would have changed.
+        const update = await raceAbort(
+          snapshotSignal(readSignal),
+          todoLedger.changed(context.storage, session, records),
+        );
+        if (update !== undefined && todoLedger.claim(session.id, update))
+          await emit(session.id, {
+            type: LegacyEventType.TodoUpdated,
+            properties: { sessionID: session.id, todos: update.todos },
+          });
         holds.observed(session.id, busy, idle);
         if (!finished) return;
         settled.set(session.id, idle);

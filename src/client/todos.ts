@@ -152,6 +152,16 @@ export async function checkpointTodos(
   );
 }
 
+/** The list `session.todo` answers for a source, or undefined when its checkpoint is missing. */
+export async function sourceTodos(
+  storage: Plugin.Context["storage"],
+  sessionID: string,
+  source: TodoSource,
+): Promise<Todo[] | undefined> {
+  const todos = await sourceList(source, () => readCheckpoints(storage, sessionID));
+  return todos === undefined ? undefined : legacyTodos(todos);
+}
+
 /** The native records could not establish a list. This is not a successful empty lookup. */
 export class TodoLookupUnavailable extends BridgeError {
   constructor(sessionID: string, cause?: unknown) {

@@ -46,6 +46,7 @@ export class EventSource {
     return found;
   };
   remove: (key: string) => Promise<void> = async () => {};
+  stored: (key: string) => Promise<unknown> = async () => undefined;
   #stream: ReadableStreamDefaultController<Delivery> | undefined;
 
   /** Resolves when the consumer has enqueued the event and pulled again, or filtered it out. */
@@ -114,6 +115,7 @@ export class EventSource {
       location: { directory: "/project" },
       app: { version: "fixture" },
       storage: {
+        get: async (key: string) => await this.stored(key),
         remove: async (key: string) => {
           await this.remove(key);
         },

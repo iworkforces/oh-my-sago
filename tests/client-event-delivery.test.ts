@@ -21,7 +21,8 @@ import type {
 } from "@opencode/client";
 import { EventQueue, type NativeEvent } from "../src/client/event-queue.js";
 import type { LegacyEvent } from "../src/client/events.js";
-import { LegacyEventType, NativeTool, SessionEventType } from "../src/enums.js";
+import { todoCheckpointKey } from "../src/client/todos.js";
+import { LegacyEventType, NativeTool, SessionEventType, TodoPriority } from "../src/enums.js";
 import { markerMetadata } from "../src/session/markers.js";
 import { EventSource, eventSession } from "./fixtures/client-plugin/event-source.js";
 import { idleOf } from "./fixtures/client-plugin/events.js";
@@ -1264,6 +1265,11 @@ const forkRecords = (...own: SessionMessageInfo[]): SessionMessageInfo[] => [
   ...own,
 ];
 
+const createdOf =
+  (sessionID: string) =>
+  (event: LegacyEvent): boolean =>
+    event.type === LegacyEventType.SessionCreated && event.properties.info.id === sessionID;
+
 const messageOf =
   (id: string) =>
   (event: LegacyEvent): boolean =>
@@ -1368,6 +1374,7 @@ test("a fork whose snapshot fails is announced once by the catch-up retry", asyn
 });
 
 type Item = { readonly content: string; readonly status: "pending" | "completed" };
+const finished: Item[] = [{ content: "a", status: "completed" }];
 const unfinished: Item[] = [
   { content: "a", status: "completed" },
   { content: "b", status: "pending" },
@@ -1396,6 +1403,14 @@ function todoWrite(id: string, todos: Item[], created = 2): SessionMessageAssist
   };
 }
 
+const legacyTodos = (todos: readonly Item[]) =>
+  todos.map((todo) => ({ ...todo, priority: TodoPriority.Medium }));
+
+const todoUpdate =
+  (sessionID: string) =>
+  (event: LegacyEvent): boolean =>
+    event.type === LegacyEventType.TodoUpdated && event.properties.sessionID === sessionID;
+
 function todosOf(events: readonly LegacyEvent[], sessionID: string) {
   return events.flatMap((event) =>
     event.type === LegacyEventType.TodoUpdated && event.properties.sessionID === sessionID
@@ -1403,6 +1418,294 @@ function todosOf(events: readonly LegacyEvent[], sessionID: string) {
       : [],
   );
 }
+
+test("a todo write missed during a disconnect reaches OmO before the recovered idle, and a quiet reconnect adds nothing", async () => {
+  const source = new EventSource();
+  const session = eventSession("todo");
+  const marker = eventSession("marker");
+  source.sessions.push(session, marker);
+  let records: SessionMessageInfo[] = [todoWrite("first", finished)];
+  source.read = async (id) => (id === "todo" ? records : []);
+  await source.run(async () => {
+    await source.send(toolSuccess("todo", "first"));
+    await source.log.until(todoUpdate("todo"), "the live write");
+    // The next turn's write, and its idle, happen while the feed is down.
+    records = [...records, todoWrite("second", unfinished, 4)];
+    source.sessions[0] = { ...session, time: { created: 0, updated: 9, idle: 9 } };
+    source.end();
+    await source.log.until(idleOf("todo"), "the recovered idle");
+    const events = source.log.since(0);
+    expect(todosOf(events, "todo")).toEqual([legacyTodos(finished), legacyTodos(unfinished)]);
+    expect(
+      events.filter((e) => todoUpdate("todo")(e) || idleOf("todo")(e)).map(({ type }) => type),
+    ).toEqual([
+      LegacyEventType.TodoUpdated,
+      LegacyEventType.TodoUpdated,
+      LegacyEventType.SessionIdle,
+    ]);
+
+    const before = reads(source, "todo");
+    const mark = source.log.mark();
+    source.sessions[1] = { ...marker, title: "after gap" };
+    source.end();
+    await source.log.until(updatedOf("marker"), "the second resync", mark);
+    expect(reads(source, "todo")).toEqual(before);
+    expect(
+      source.log.since(mark).filter((e) => todoUpdate("todo")(e) || idleOf("todo")(e)),
+    ).toEqual([]);
+  });
+});
+
+test("a revert that hides the write clears the list, and one the records cannot place clears nothing", async () => {
+  const source = new EventSource();
+  const session = eventSession("todo");
+  source.sessions.push(session);
+  source.read = async () => [user("ask", 1), todoWrite("w", unfinished)];
+  await source.run(async () => {
+    await source.send(toolSuccess("todo", "w"));
+    await source.log.until(todoUpdate("todo"), "the live write");
+    // The staged revert names a record the history no longer holds.
+    source.sessions[0] = {
+      ...session,
+      revert: { messageID: "missing" },
+      time: { created: 0, updated: 9, idle: 9 },
+    };
+    source.end();
+    await source.log.until(idleOf("todo"), "the idle behind an unplaceable revert");
+    expect(todosOf(source.log.since(0), "todo")).toEqual([legacyTodos(unfinished)]);
+
+    const mark = source.log.mark();
+    source.sessions[0] = {
+      ...session,
+      revert: { messageID: "ask" },
+      time: { created: 0, updated: 11, idle: 11 },
+    };
+    source.end();
+    await source.log.until(idleOf("todo"), "the idle behind a revert before the write", mark);
+    const events = source.log.since(mark);
+    expect(todosOf(events, "todo")).toEqual([[]]);
+    expect(
+      events.filter((e) => todoUpdate("todo")(e) || idleOf("todo")(e)).map(({ type }) => type),
+    ).toEqual([LegacyEventType.TodoUpdated, LegacyEventType.SessionIdle]);
+  });
+});
+
+test.each([
+  ["with the idle it missed", 9],
+  ["with no idle missed", 4],
+] as const)(
+  "a failed todo lookup clears nothing, holds the idle and recovers %s",
+  async (_name, idle) => {
+    const source = new EventSource();
+    const session: SessionInfo = {
+      ...eventSession("todo"),
+      time: { created: 0, updated: 1, idle: 4 },
+    };
+    const marker = eventSession("marker");
+    source.sessions.push(session, marker);
+    // The write sits behind a completed compaction, so the list comes from the stored checkpoint.
+    const compacted: SessionMessageInfo = {
+      id: "boundary",
+      type: "compaction",
+      status: "completed",
+      reason: "manual",
+      summary: "summary",
+      time: { created: 5 },
+    };
+    source.read = async (id) => (id === "todo" ? [compacted] : []);
+    let failures = 1;
+    source.stored = async (key) => {
+      if (failures-- > 0) throw new Error("fixture storage failure");
+      return key === todoCheckpointKey("todo")
+        ? [{ boundaryID: "boundary", todos: unfinished }]
+        : undefined;
+    };
+    using errors = spyOn(console, "error").mockImplementation(() => {});
+    await source.run(async () => {
+      source.sessions[0] = { ...session, time: { created: 0, updated: 9, idle } };
+      source.sessions[1] = { ...marker, title: "after gap" };
+      source.end();
+      await source.log.until(updatedOf("marker"), "the resync");
+      await source.log.until(todoUpdate("todo"), "the recovered list");
+      if (idle === 9) await source.log.until(idleOf("todo"), "the held idle");
+      const mark = source.log.mark();
+      await source.send(renamed("marker"));
+      await source.log.until(updatedOf("marker"), "the barrier", mark);
+      const events = source.log.since(0);
+      expect(todosOf(events, "todo")).toEqual([legacyTodos(unfinished)]);
+      expect(events.some(idleOf("todo"))).toBe(idle === 9);
+      if (idle === 9)
+        expect(events.findIndex(todoUpdate("todo"))).toBeLessThan(events.findIndex(idleOf("todo")));
+    });
+    expect(firstArguments(errors)).toContain("Client bridge could not resync a session");
+  },
+);
+
+test("a write the resync already delivered is not sent again when its event arrives behind the snapshot", async () => {
+  const source = new EventSource();
+  const session = eventSession("todo");
+  source.sessions.push(session, eventSession("marker"));
+  source.read = async (id) => (id === "todo" ? [todoWrite("w", unfinished)] : []);
+  await source.run(async () => {
+    source.sessions[0] = { ...session, time: { created: 0, updated: 9, idle: 9 } };
+    source.end();
+    await source.log.until(idleOf("todo"), "the resync");
+    const mark = source.log.mark();
+    await source.send(toolSuccess("todo", "w"));
+    await source.send(renamed("marker"));
+    await source.log.until(updatedOf("marker"), "the barrier", mark);
+    expect(todosOf(source.log.since(0), "todo")).toEqual([legacyTodos(unfinished)]);
+  });
+});
+
+test("history the seed saw counts as delivered: only a later write reaches OmO", async () => {
+  const source = new EventSource();
+  const busy: SessionInfo = { ...eventSession("busy"), time: { created: 0, updated: 4, busy: 3 } };
+  const quiet: SessionInfo = {
+    ...eventSession("quiet"),
+    time: { created: 0, updated: 5, idle: 5 },
+  };
+  const history = {
+    busy: [user("asked", 3), todoWrite("busy-old", finished, 4)],
+    quiet: [user("first", 1), todoWrite("quiet-old", finished, 2)],
+  };
+  source.sessions.push(busy, quiet);
+  source.read = async (id) => (id === "busy" || id === "quiet" ? history[id] : []);
+  await source.run(async () => {
+    expect(source.log.since(0)).toEqual([]);
+    source.sessions[0] = { ...busy, title: "after gap" };
+    source.sessions[1] = {
+      ...quiet,
+      title: "after gap",
+      time: { created: 0, updated: 9, idle: 9 },
+    };
+    source.end();
+    await source.log.until(idleOf("quiet"), "the first resync");
+    expect(todosOf(source.log.since(0), "busy")).toEqual([]);
+    expect(todosOf(source.log.since(0), "quiet")).toEqual([]);
+
+    history.quiet = [...history.quiet, todoWrite("quiet-new", unfinished, 10)];
+    const mark = source.log.mark();
+    source.sessions[1] = {
+      ...quiet,
+      title: "after gap",
+      time: { created: 0, updated: 12, idle: 12 },
+    };
+    source.end();
+    await source.log.until(idleOf("quiet"), "the second resync", mark);
+    expect(todosOf(source.log.since(mark), "quiet")).toEqual([legacyTodos(unfinished)]);
+    expect(todosOf(source.log.since(0), "busy")).toEqual([]);
+  });
+});
+
+test("a fork's copied todo writes are not its list, and its own write is", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("source"), eventSession("marker"));
+  let records: SessionMessageInfo[] = [user(copied(1), 1), todoWrite(copied(2), finished)];
+  source.read = async (id) => (id === "fork" ? records : []);
+  await source.run(async () => {
+    source.sessions.push(forkOf("fork"));
+    source.end();
+    await source.log.until(createdOf("fork"), "the resync");
+    await source.send(renamed("marker"));
+    await source.log.until(updatedOf("marker"), "the barrier");
+    expect(todosOf(source.log.since(0), "fork")).toEqual([]);
+
+    records = [...records, todoWrite("own", unfinished, 6)];
+    await source.send(toolSuccess("fork", "own"));
+    await source.log.until(todoUpdate("fork"), "the fork's own write");
+    expect(todosOf(source.log.since(0), "fork")).toEqual([legacyTodos(unfinished)]);
+  });
+});
+
+test("a deleted session's delivered todo state goes with it", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("todo"));
+  source.read = async () => [todoWrite("w", unfinished)];
+  await source.run(async () => {
+    await source.send(toolSuccess("todo", "w"));
+    await source.log.until(todoUpdate("todo"), "the first delivery");
+    await source.send({
+      ...base(),
+      type: SessionEventType.Deleted,
+      durable: { ...durable("todo"), version: 2 },
+      data: { sessionID: "todo" },
+    });
+    await source.log.until(
+      (event) => event.type === LegacyEventType.SessionDeleted,
+      "the deletion",
+    );
+    // The same ID comes back with the same write, which OmO has not seen for this session.
+    const mark = source.log.mark();
+    await source.send(toolSuccess("todo", "w"));
+    await source.log.until(todoUpdate("todo"), "the delivery after the deletion", mark);
+  });
+});
+
+test("a list that moves behind a compaction checkpoint is not sent again, and a changed one is", async () => {
+  const source = new EventSource();
+  const session = eventSession("todo");
+  source.sessions.push(session, eventSession("marker"));
+  const compacted = (id: string, created: number): SessionMessageInfo => ({
+    id,
+    type: "compaction",
+    status: "completed",
+    reason: "manual",
+    summary: "summary",
+    time: { created },
+  });
+  let records: SessionMessageInfo[] = [todoWrite("first", unfinished)];
+  let checkpoint: unknown;
+  let checkpointReads = 0;
+  source.read = async (id) => (id === "todo" ? records : []);
+  source.stored = async () => {
+    checkpointReads++;
+    return checkpoint;
+  };
+  await source.run(async () => {
+    await source.send(toolSuccess("todo", "first"));
+    await source.log.until(todoUpdate("todo"), "the live write");
+    // Every gap changes the session, so its resync reads the records; the barrier follows it.
+    const gap = async (info: SessionInfo): Promise<LegacyEvent[]> => {
+      const mark = source.log.mark();
+      source.sessions[0] = info;
+      source.end();
+      await source.log.until(updatedOf("todo"), "the resync", mark);
+      await source.send(renamed("marker"));
+      await source.log.until(updatedOf("marker"), "the barrier", mark);
+      return source.log.since(mark);
+    };
+    records = [compacted("first-boundary", 5)];
+    checkpoint = [{ boundaryID: "first-boundary", todos: unfinished }];
+    const same = await gap({ ...session, title: "compacted", time: { created: 0, updated: 9 } });
+    expect(todosOf(same, "todo")).toEqual([]);
+    expect(checkpointReads).toBe(1);
+
+    const longer = [...unfinished, { content: "c", status: "pending" } as const];
+    records = [compacted("second-boundary", 8)];
+    checkpoint = [{ boundaryID: "second-boundary", todos: longer }];
+    const changed = await gap({ ...session, title: "again", time: { created: 0, updated: 12 } });
+    expect(todosOf(changed, "todo")).toEqual([legacyTodos(longer)]);
+  });
+});
+
+test("a live todo write whose lookup fails reaches OmO through the catch-up it schedules", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("todo"));
+  let contexts = 0;
+  source.read = async (id) => {
+    // The batch's snapshot is the first read; the write's own fresh read is the one that fails.
+    if (id === "todo" && ++contexts === 2) throw new Error("fixture read failure");
+    return id === "todo" ? [todoWrite("w", unfinished)] : [];
+  };
+  using errors = spyOn(console, "error").mockImplementation(() => {});
+  await source.run(async () => {
+    await source.send(toolSuccess("todo", "w"));
+    await source.log.until(todoUpdate("todo"), "the recovered write");
+    expect(todosOf(source.log.since(0), "todo")).toEqual([legacyTodos(unfinished)]);
+  });
+  expect(firstArguments(errors)).toContain("Client bridge skipped an event it could not deliver");
+});
 
 test("a later live change cannot overtake creation after a failed fork read", async () => {
   const source = new EventSource();
