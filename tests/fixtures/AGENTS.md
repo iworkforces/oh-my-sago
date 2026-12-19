@@ -23,7 +23,14 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   registration and legacy hooks with [domain-plugin](domain-plugin/), the host default.
   The [mentions scenario](domain-mentions-scenario.ts) uses
   [domain-mention-plugin](domain-mention-plugin/) to check file and agent mentions through SDK
-  prompts and commands.
+  prompts and commands. [mention-command-cases.ts](mention-command-cases.ts) merges in two case
+  modules. [mention-command-flow.ts](mention-command-flow.ts) holds the dispatch cases: refused
+  commands with a count of how often the hook ran for each, inline controls, and an emulation of
+  OmO's tagged part with its once-per-identity dedupe, which here never expires.
+  [mention-command-goal.ts](mention-command-goal.ts) holds the goal-marker cases and the plugin's
+  own consumption of the marker in `chat.message`. The plugin adds a second model and the check
+  commands the flow module defines. The provider's texts are one set across cases, so a case that
+  keeps its marker must not produce the hook text of one that consumes it.
 - [OmO integration](../omsg.test.ts) runs the [omsago scenario](omsago-scenario.ts), with
   [delegation](omsago-delegation.ts), [lifecycle](omsago-lifecycle.ts) and
   [locations](omsago-locations.ts) helpers. The last adds a second location to the host and checks
