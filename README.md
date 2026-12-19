@@ -68,6 +68,15 @@ change the compaction prompt or add context. There is no equivalent for OmO's
 after compaction. This known exclusion doesn't appear under **Unrouted hooks**, which lists
 unexpected hooks. An empty list and qualified versions don't imply full feature parity.
 
+**Missing agents.** If **Setup** says **Started without OmO hooks**, check for legacy `plugin` arrays,
+including in `.opencode/opencode.json`. OmO 5.1.152 scans these separately from OpenCode v2's
+`plugins`. Two distinct matching entries (for example, `oh-my-opencode` and `oh-my-openagent`)
+make OmO return no hooks even though the adapter is active. Remove the old OmO entries and keep
+omsago in `plugins`. OmO caches the scan by directory, so reloading the same directory can retain
+the error. Start a fresh host process (`opencode service restart` for the background service),
+then reopen **Inspect omsago compatibility** in the affected workspace. Check that **Setup** says
+**Started** and the OmO agents are available.
+
 **tmux.** The bridge handles SDK requests in process. Its fallback listener returns 404, so
 `opencode attach` can't use it. With OmO 5.1.152, omsago skips automatic pane creation and
 replacement. Background tasks still report back to the parent session. If you enable tmux,
