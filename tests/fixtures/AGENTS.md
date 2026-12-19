@@ -63,7 +63,12 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   [omsago-receipts.ts](omsago-receipts.ts), and only it may hold `omo.no-hooks`.
   The [queue scenario](omsago-queue-scenario.ts) pairs the same server wrapper with
   [queue-provider-plugin](queue-provider-plugin/) to check that a queued task wakes its idle
-  parent and updates native Todo before it finishes.
+  parent and updates native Todo before it finishes. Once the task is queued, the scenario opens
+  a second location on the host. Its parent holds the same pending Todo and queues nothing, so
+  the release adds no second wait. Only the queued parent may be told of the start, once, and
+  take its one turn; the parent that held the slot and the other location's parent get no start
+  and never name the task or its child. The plugin's `checks.ts` runs the backdated 30-minute
+  wait and the admission checks for retries, stop and abort.
   The [reload scenario](omsago-reload-scenario.ts) holds OmO children in two directories on one
   host and checks that each reports exactly once to its own parent through a host-wide reload.
 - [Runtime skills](../skill-mcp.test.ts) run the [skill MCP scenario](skill-mcp-scenario.ts)

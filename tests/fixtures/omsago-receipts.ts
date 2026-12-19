@@ -7,7 +7,7 @@ export const duplicateHostName = "omsago-duplicate";
 
 // The JSON line each OmO scenario child prints on stdout. Producers check their literal against
 // the inferred type; consumers parse the child's stdout with the schema.
-export const queueReceipt = z.strictObject({ queuedStart: passed });
+export const queueReceipt = z.strictObject({ queuedStart: passed, locationIsolation: passed });
 export const reloadReceipt = z.strictObject({ locationReload: passed });
 export const planningReceipt = z.strictObject({
   planning: passed,

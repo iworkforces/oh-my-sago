@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { Plugin } from "@opencode/plugin";
 import {
   ContentKind,
@@ -13,6 +14,8 @@ import { verifyAdmissionRecovery, verifyLongQueueSurvivesPolls } from "./checks.
 export const queueFixture = {
   reserve: "Reserve the OmO queue slot",
   launch: "Queue the deferred OmO child",
+  control: "Hold the pending entry in the other location",
+  controlLocation: "second",
   deferred: "Inspect the deferred entry",
   unrelated: "Work on the independent entry",
   blockerChild: "OMSAGO_QUEUE_BLOCKER",
@@ -70,6 +73,13 @@ export default Plugin.define({
           run_in_background: true,
           load_skills: [],
         });
+      // The other location's parent holds the same pending row and queues nothing. It writes the row
+      // once and answers, so only a start meant for another parent could give it another turn.
+      if (basename(context.location.directory) === queueFixture.controlLocation)
+        return !allText.includes(queueFixture.control) ||
+          results.some((result) => result.toolCallId === `queue-todo-${TodoStatus.Pending}`)
+          ? answer("The control parent keeps its Todo pending")
+          : todoWrite(TodoStatus.Pending);
       if (allText.includes(queueFixture.reserve)) {
         return task
           ? answer("Blocking task launched")
@@ -129,6 +139,15 @@ export default Plugin.define({
             async execute() {
               await deferredEntered.promise;
               await verifyAdmissionRecovery(context, queueFixture.deferred);
+            },
+          });
+          editor.add({
+            name: "fixture-wait",
+            async execute(event) {
+              await context.session.wait(
+                { sessionID: event.sessionID },
+                { signal: AbortSignal.timeout(10_000) },
+              );
             },
           });
         })

@@ -62,10 +62,13 @@ test("the real OmO factory runs its agent and skill tool on the pinned OpenCode 
   expectNoHooksOnlyOnDuplicateHost(result.stderr);
 }, 110_000);
 
-test("a queued OmO task wakes its idle parent to update native Todo before it finishes", async () => {
+test("a queued OmO task wakes only its own idle parent to update native Todo before it finishes, with a second location open", async () => {
   const result = await runScenario("./omsago-queue-scenario.ts");
   expect(result.exitCode, result.stderr).toBe(0);
-  expect(queueReceipt.parse(JSON.parse(result.stdout))).toEqual({ queuedStart: "passed" });
+  expect(queueReceipt.parse(JSON.parse(result.stdout))).toEqual({
+    queuedStart: "passed",
+    locationIsolation: "passed",
+  });
   expectNoDriftPerHost(result.stderr);
 }, 110_000);
 
