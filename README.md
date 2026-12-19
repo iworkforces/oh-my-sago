@@ -3,14 +3,14 @@
 [![GitHub release](https://img.shields.io/github/v/release/iworkforces/oh-my-sago?label=GitHub%20release)](https://github.com/iworkforces/oh-my-sago/releases/latest)
 [![npm version](https://img.shields.io/npm/v/omsago?label=npm)](https://www.npmjs.com/package/omsago)
 
-`oh-my-sago` (`omsago`) is an [OpenCode](https://github.com/anomalyco/opencode) server plugin that runs the installed
-[oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) runtime through a compatibility bridge. It reuses `OmO's` agents,
-prompts, tools, hooks, and managers.
+`oh-my-sago` (`omsago`) is an [OpenCode](https://github.com/anomalyco/opencode) plugin that runs
+`oh-my-opencode`, also known as [Oh My OpenAgent](https://github.com/code-yeongyu/oh-my-openagent)
+(OmO). It reuses OmO's agents, prompts, tools, hooks, and managers.
 
 ## Installation
 
-Add the npm package to `plugins` in your [OpenCode](https://github.com/anomalyco/opencode) `opencode.json` or
-`opencode.jsonc`:
+Choose **one** entry for `plugins` in `opencode.json` or `opencode.jsonc`. To track the latest
+release:
 
 ```json
 {
@@ -19,20 +19,28 @@ Add the npm package to `plugins` in your [OpenCode](https://github.com/anomalyco
 }
 ```
 
-[OpenCode](https://github.com/anomalyco/opencode) installs the package from npm; no global install is needed. If npm v12+ reports that it blocked
-the `omsago` postinstall script, you can leave it blocked: it only created an empty
-`~/.omsago/omsago.json` file that the plugin does not read.
+To pin a specific release instead:
 
-If you installed omsago globally with npm, run `omsago --version` to check that installed version.
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["omsago@1.1.182"]
+}
+```
 
-Use a specific version such as
-`omsago` to pin it. Do not load `oh-my-openagent`
-alongside `omsago`; it starts OmO itself. [OpenCode](https://github.com/anomalyco/opencode) watches for config changes.
-To force a reload, run `/reload` in the TUI or `opencode reload` from a shell.
+OpenCode installs the package from npm. No global install is needed, and omsago has no install
+hooks. Don't add `oh-my-opencode` or `oh-my-openagent` alongside omsago: it starts OmO itself.
+OpenCode reloads configuration automatically. To force a reload, run `/reload` in the TUI or
+`opencode reload` from a shell.
 
-OmO retains ownership of its own configuration and migrations. In its shared
-`.omo/omo.json` or `.omo/omo.jsonc`, [OpenCode](https://github.com/anomalyco/opencode) engine settings belong under the
-literal `[opencode]` key. For example:
+Open **Inspect omsago compatibility** in the TUI command palette to see the running server's
+omsago, OpenCode and OmO versions. If you installed omsago globally, `omsago --version` reports
+the version of that executable, which can differ from the plugin OpenCode loaded.
+
+## OmO configuration
+
+OmO manages its own configuration and migrations. In `.omo/omo.json` or `.omo/omo.jsonc`, put
+OpenCode engine settings under the literal `[opencode]` key. For example:
 
 ```json
 {
