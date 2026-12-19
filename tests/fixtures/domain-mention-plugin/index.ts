@@ -26,6 +26,7 @@ import {
   commandTextConfig,
   mentionSkillInfo,
 } from "../mention-command-cases.js";
+import { alternateModel, flowCommands } from "../mention-command-flow.js";
 import {
   rejectMalformedAnnotations,
   verifyNoticeAnnotationAdmission,
@@ -37,7 +38,7 @@ import {
   provenanceCases,
   staleText,
 } from "../mention-provenance-cases.js";
-import { answer, scriptedProvider, testModel } from "../scripted-provider.js";
+import { addScriptedModel, answer, scriptedProvider, testModel } from "../scripted-provider.js";
 import {
   nativeSourceReview,
   nativeEditReview,
@@ -75,6 +76,7 @@ export default Plugin.define({
     const bridges = scope.use(new AsyncDisposableStack());
     const providerCleanup = await provider.setup(context);
     if (providerCleanup) scope.defer(providerCleanup);
+    scope.defer(await addScriptedModel(context, alternateModel));
     const toasts = await context.rpc.register(
       toastRpc,
       toastHandlers(() => ({
@@ -257,6 +259,7 @@ export default Plugin.define({
               await observations.verify(sessionID, scenario.expected);
             },
           });
+          for (const command of flowCommands()) editor.add(command);
         })
       ).dispose,
     );

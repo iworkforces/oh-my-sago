@@ -4,6 +4,7 @@ import { z } from "zod";
 import { cliHost } from "./cli-host.js";
 import { testFiles } from "./mention-cases.js";
 import { commandCases, commandTextCases, commandTextConfig } from "./mention-command-cases.js";
+import { inlineControls, rejectedCommands } from "./mention-command-flow.js";
 import { testModel } from "./scripted-provider.js";
 
 const directory = z.string().min(1).parse(process.argv[2]);
@@ -76,14 +77,38 @@ for (const scenario of commandCases(directory)) {
     assert.deepEqual((await user(id)).skills, scenario.skills, scenario.name);
 }
 
-for (const [name, reason] of [
-  ["bridge-reject-subtask", /subtask/],
-  ["bridge-reject-shell", /shell or file expansion/],
-  ["bridge-reject-file", /shell or file expansion/],
+// A refused command changes nothing: no turn, the same agent and model, and no hook run first.
+const selection = z.object({
+  data: z.object({ agent: z.string().optional(), model: z.json().optional() }),
+});
+const selected = async (id: string) =>
+  selection.parse(await host.request(`/api/session/${id}`)).data;
+const hookChecks = await session();
+for (const [name, reason, hookRuns] of [
+  ["bridge-reject-subtask", /subtask/, 0],
+  ["bridge-reject-shell", /shell or file expansion/, 0],
+  ["bridge-reject-file", /shell or file expansion/, 0],
+  ...rejectedCommands,
 ] as const) {
   const id = await session();
+  const before = await selected(id);
   await assert.rejects(host.request(`/api/session/${id}/command`, { name, text: "input" }), reason);
   assert.deepEqual(records.parse(await host.request(`/api/session/${id}/context`)).data, []);
+  assert.deepEqual(await selected(id), before, `${name} changed the session`);
+  await host.request(`/api/session/${hookChecks}/command`, {
+    name: "fixture-hook-check",
+    text: `${name}:${hookRuns}`,
+  });
+}
+for (const [name, agent] of inlineControls) {
+  const id = await session();
+  await host.request(`/api/session/${id}/command`, { name, text: "input" });
+  assert.equal((await user(id)).text, "Inline: input", name);
+  assert.equal((await selected(id)).agent, agent, name);
+  await host.request(`/api/session/${hookChecks}/command`, {
+    name: "fixture-hook-check",
+    text: `${name}:1`,
+  });
 }
 
 console.log(JSON.stringify({ runtime: host.runtime, sdk: "passed", commands: "passed" }));

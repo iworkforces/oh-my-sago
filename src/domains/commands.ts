@@ -6,7 +6,7 @@ import type { LegacyObserver } from "./tools.js";
 import { CompatibilityError, errorMessage } from "./value.js";
 import { expandCommand } from "./command-expansion.js";
 import { promptInput } from "./prompt.js";
-import { PartKind } from "../enums.js";
+import { AgentMode, PartKind } from "../enums.js";
 import { LegacyHook } from "../hooks.js";
 import { applySwitch, resolveSwitch } from "../session/model.js";
 import { forSession } from "../client/toast-session.js";
@@ -22,6 +22,14 @@ function commandModel(name: string, model: string | undefined): Model.Ref | Erro
   } catch (error) {
     return new CompatibilityError(`command ${name}: model ${model} (${errorMessage(error)})`);
   }
+}
+
+/** OpenCode runs a command as a child when its agent is a subagent, unless it sets `subtask`. */
+async function runsAsSubagent(context: Plugin.Context, agent: string): Promise<boolean> {
+  const { data } = await context.agent.list({
+    location: { directory: context.location.directory },
+  });
+  return data.find((entry) => entry.id === agent)?.mode === AgentMode.Subagent;
 }
 
 export async function registerCommands(
@@ -40,6 +48,7 @@ export async function registerCommands(
     for (const [name, definition] of Object.entries(config.command ?? {})) {
       if (visible.has(name)) continue;
       const model = commandModel(name, definition.model);
+      const agent = definition.agent === "" ? undefined : definition.agent;
       editor.add({
         name,
         ...(definition.description === undefined ? {} : { description: definition.description }),
@@ -48,10 +57,13 @@ export async function registerCommands(
           if (/!`|@\{/.test(definition.template.replaceAll(upstream, "")))
             throw new CompatibilityError(`command ${name}: shell or file expansion`);
           if (model instanceof Error) throw model;
-          const switching = await resolveSwitch(context, event.sessionID, {
-            agent: definition.agent === "" ? undefined : definition.agent,
-            model,
-          });
+          if (
+            agent !== undefined &&
+            definition.subtask === undefined &&
+            (await runsAsSubagent(context, agent))
+          )
+            throw new CompatibilityError(`command ${name}: subtask`);
+          const switching = await resolveSwitch(context, event.sessionID, { agent, model });
           const argumentsText = event.prompt.text;
           const expanded = expandCommand(definition.template, argumentsText);
           const id = crypto.randomUUID();
