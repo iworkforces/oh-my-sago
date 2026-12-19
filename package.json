@@ -1,6 +1,6 @@
 {
   "name": "omsago",
-  "version": "1.1.185",
+  "version": "1.1.186",
   "description": "It codes like a SWEE would, another lobster way 🦞",
   "keywords": [
     "coding-agent",
@@ -101,7 +101,7 @@
       "2.6.4"
     ],
     "oh-my-opencode": [
-      "5.1.152"
+      "5.1.154"
     ]
   },
   "trustedDependencies": [
