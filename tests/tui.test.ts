@@ -580,6 +580,70 @@ test("TUI shows a notice once when it arrives both live and in the fetched snaps
   expect(host.toasts).toEqual([shown(duplicate), shown(drift)]);
 });
 
+type LoadedHost = Awaited<ReturnType<typeof load>>;
+
+test.each([
+  ["the initial fetch", (host: LoadedHost) => host.notices.next()],
+  [
+    "a retry",
+    async (host: LoadedHost) => {
+      host.notices.next().reject({ type: "rpc.unavailable" });
+      await settle();
+      vi.advanceTimersByTime(1_000);
+      return host.notices.next();
+    },
+  ],
+] as const)(
+  "a notice withdrawn while %s was in flight stays off the screen and its reissue shows once",
+  async (_, held) => {
+    using timers = new DisposableStack();
+    noticeTimers(timers);
+    await using host = await load();
+    const fetch = await held(host);
+
+    host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
+    fetch.resolve({ notices: [duplicate, drift] });
+    await settle();
+    expect(host.toasts).toEqual([shown(drift)]);
+
+    // The reissue waits behind the notice on screen, then takes its turn.
+    host.rpc.emit("toast", { data: duplicate });
+    vi.advanceTimersByTime(noticeMs);
+    expect(host.toasts).toEqual([shown(drift), shown(duplicate)]);
+    vi.advanceTimersByTime(2 * noticeMs);
+    expect(host.toasts).toEqual([shown(drift), shown(duplicate)]);
+  },
+);
+
+test("a withdrawal holds back only the fetch in flight, so the retry's answer shows the notice", async () => {
+  using timers = new DisposableStack();
+  noticeTimers(timers);
+  await using host = await load();
+  const fetch = host.notices.next();
+
+  host.rpc.emit("withdrawn", { data: { noticeID: duplicate.noticeID } });
+  fetch.reject({ type: "rpc.unavailable" });
+  await settle();
+  vi.advanceTimersByTime(1_000);
+  host.notices.next().resolve({ notices: [duplicate] });
+  await settle();
+
+  expect(host.toasts).toEqual([shown(duplicate)]);
+});
+
+test("a malformed withdrawal holds back no notice from the fetch in flight", async () => {
+  await using host = await load();
+  const fetch = host.notices.next();
+
+  host.rpc.emit("withdrawn", { data: { noticeID: 42 } });
+  host.rpc.emit("withdrawn", { data: null });
+  fetch.resolve({ notices: [duplicate] });
+  await settle();
+
+  expect(host.toasts).toEqual([shown(duplicate)]);
+  expect(host.rpc.listenerCount("withdrawn")).toBe(1);
+});
+
 test("TUI reload shows only undisplayed notices, while another TUI shows its own copy", async () => {
   using timers = new DisposableStack();
   noticeTimers(timers);

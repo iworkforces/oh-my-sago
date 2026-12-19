@@ -79,8 +79,9 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   with a `noticeID` and each `withdrawn`; abort the previous request so the latest wins. Never
   poll it. `rpc.unavailable` and transport errors on either fetch share one retry timer, which
   stops at the first answer. `rpc.method_not_found` (an older server) and a malformed answer set
-  none, and an older server keeps today's toasts and no indicator. A `withdrawn` forgets that
-  notice's shown ID so a re-raised notice toasts again.
+  none, and an older server keeps today's toasts and no indicator. A `withdrawn` removes that ID
+  from the queue and shown set. Ignore it in requests already in flight, but allow a later live
+  notice or a new request to show it again.
 - [compatibility-status.ts](./compatibility-status.ts) reads `protocol` and `version` loosely
   first and adds a TUI-only `mismatch` notice when the version differs from `omsagoVersion()` or the
   protocol from `statusProtocol` (a `status` answer) or `inspectionProtocol` (an `inspect` answer).
