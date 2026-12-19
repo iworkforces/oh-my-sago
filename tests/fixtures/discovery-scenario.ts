@@ -13,6 +13,7 @@ import {
 } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
 import {
+  checkSingleExpansion,
   checkUpstreamLiteral,
   type CommandReading,
   markdown,
@@ -179,6 +180,7 @@ await markdown(
 );
 await symlink(large, join(homedir(), ".opencode", "skills", "large"));
 await markdown(join(directory, "commands", "project-wins.md"), "project argument=$ARGUMENTS");
+await markdown(join(directory, ".claude", "commands", "legacy-only.md"), "LEGACY_ONLY $ARGUMENTS");
 await markdown(
   join(directory, ".claude", "commands", "review.md"),
   "---\ndescription: Bridged review\n---\nBRIDGE_REVIEW $ARGUMENTS",
@@ -290,6 +292,7 @@ for (const [name, content] of [
   assert.ok(JSON.stringify(result.state.content).includes(content), JSON.stringify(result));
 }
 await checkUpstreamLiteral(host, directory);
+await checkSingleExpansion(host, directory);
 assert.deepEqual(
   await readCommand(host, directory, { name: "review", text: "ARG1" }),
   nativeReview,
@@ -309,6 +312,7 @@ console.log(
     largeTree: "passed",
     unreadable: unprivileged ? "passed" : "skipped",
     upstreamLiteral: "passed",
+    singleExpansion: "passed",
     nativeCommands: "passed",
   }),
 );

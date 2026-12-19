@@ -10,6 +10,15 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   The [client-plugin guide](client-plugin/AGENTS.md) owns individual probes and their matching JSON changes.
 - [Discovery tests](../discovery.test.ts) run the [discovery scenario](discovery-scenario.ts);
   [discovery-plugin](discovery-plugin/) wraps the server entry for command and skill discovery.
+  [discovery-commands.ts](discovery-commands.ts) runs OmO's own commands through the bridge: `git`
+  keeps its literal `@{upstream}`, a project command reaches the model as one expansion per turn,
+  also when run twice in a row, and a project `review` leaves the host's own `review` with its
+  description and text. The plugin's `discovery-requests` command writes the user texts of every
+  model request to `discovery-requests.json`. The [reload scenario](discovery-reload-scenario.ts)
+  runs [discovery-command-reload.ts](discovery-command-reload.ts): the plugin registers `shared`
+  before OmO while the workspace's `native-owners.json` lists it, so the bridged `shared` yields
+  while it is listed, takes the name after a reload that drops it, and yields again after one that
+  restores it, and a `bridged-only` control runs through OmO in every phase.
 - [Domain tests](../domains.test.ts) run the [domain scenario](domain-scenario.ts) for native
   registration and legacy hooks with [domain-plugin](domain-plugin/), the host default.
   The [mentions scenario](domain-mentions-scenario.ts) uses

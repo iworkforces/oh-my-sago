@@ -84,6 +84,22 @@ export async function readCommand(
   return { description: command.description, texts };
 }
 
+/** The user texts of every request the scripted provider has answered, as the model received them. */
+async function providerRequests(
+  host: CliLocation,
+  directory: string,
+  session: string,
+): Promise<string[][]> {
+  await host.request(`/api/session/${session}/command`, { name: "discovery-requests", text: "" });
+  return z
+    .array(z.array(z.string()))
+    .parse(await Bun.file(join(directory, "discovery-requests.json")).json());
+}
+
+function occurrences(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
 /** OmO's `git` command tells the model to read the tracking branch with a literal `@{upstream}`. */
 export async function checkUpstreamLiteral(host: CliLocation, directory: string): Promise<void> {
   const { texts } = await runCommand(host, directory, { name: "git", text: "check upstream" });
@@ -91,4 +107,24 @@ export async function checkUpstreamLiteral(host: CliLocation, directory: string)
     texts[0]?.includes("git rev-parse --abbrev-ref @{upstream}") === true,
     `the git command's user text lacks the upstream literal: ${texts[0]?.slice(0, 300)}`,
   );
+}
+
+/** A command OmO expands must reach the model once per turn, also when it is run twice in a row. */
+export async function checkSingleExpansion(host: CliLocation, directory: string): Promise<void> {
+  const { id, texts } = await runCommand(host, directory, {
+    name: "legacy-only",
+    text: "ARG1",
+    times: 2,
+  });
+  assert.equal(texts.length, 2, JSON.stringify(texts));
+  for (const text of texts) {
+    assert.equal(occurrences(text, "<auto-slash-command>"), 1, text);
+    assert.equal(occurrences(text, "LEGACY_ONLY ARG1"), 1, text);
+    assert.ok(!text.includes("$ARGUMENTS"), text);
+  }
+  assert.equal(texts[1], texts[0], "each run expands to the same prompt");
+  const model = (await providerRequests(host, directory, id)).filter((request) =>
+    request.some((text) => text.includes("LEGACY_ONLY")),
+  );
+  assert.deepEqual(model.at(-1), texts, "the model receives the stored prompts");
 }
