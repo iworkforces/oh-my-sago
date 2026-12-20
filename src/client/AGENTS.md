@@ -92,7 +92,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   the session. The bridge admits the notice and report separately: a running turn that promotes
   the inbox between those admissions can take the notice one step before the report.
   When `IdleHolds.prompted` released nothing because the hold ended first, the prompt route
-  wakes the parent by the notice's admission id unless a turn already took it in.
+  wakes an idle parent with `interrupt({ resume: true })` unless a turn already took the notice
+  in. OpenCode 2.6.5 rings a session's doorbell only for a prompt it admits, so a second prompt
+  with the notice's admission id wakes nothing.
 - Link a background child to its OmO task before OmO claims it idle. Task metadata and a
   `call_omo_agent` result that names a session link through `IdleHolds.link`, which keeps the
   link until the bridge adopts that session and hands it on with the child; a `Session ID: pending`
