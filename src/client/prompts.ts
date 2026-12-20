@@ -106,9 +106,8 @@ export function promptRoutes(
     }
     const fresh = notices.filter((notice) => !had.has(notice));
     if (fresh.length === 0) {
-      // OpenCode takes a prompt whose id it already holds as that prompt, and only wakes the session.
       if (waiting !== undefined && prompt.resume === true)
-        await context.session.prompt({ ...prompt, id: waiting }, options);
+        await wakeUnreleased(sessionID, waiting, options);
       return waiting;
     }
     let admitted = prompt;
@@ -132,15 +131,22 @@ export function promptRoutes(
    * Wakes the session for a prompt admitted without a wake, as the report of a child it releases
    * wakes the session instead, when it released none: the child's hold ended first. That report
    * may have woken the session already, and a turn that took the prompt in needs no other wake.
+   * OpenCode 2.6.5 rings a session's doorbell only for a prompt it admits, so asking again with the
+   * id it holds wakes nothing; an interrupt that resumes rings it for the inbox instead. A running
+   * session takes the held prompt in at its next step, and the interrupt would abort that turn.
    */
   const wakeUnreleased = async (
-    prompt: NativePrompt & { readonly id: string },
+    sessionID: string,
+    id: string,
     options: { signal: AbortSignal },
   ): Promise<void> => {
-    const records = await context.session.context({ sessionID: prompt.sessionID }, options);
+    const [records, session] = await Promise.all([
+      context.session.context({ sessionID }, options),
+      context.session.get({ sessionID }, options),
+    ]);
     options.signal.throwIfAborted();
-    if (!records.some((record) => record.id === prompt.id))
-      await context.session.prompt({ ...prompt, resume: true }, options);
+    if (!isBusy(session) && !records.some((record) => record.id === id))
+      await context.session.interrupt({ sessionID, resume: true }, options);
   };
   return async (
     request: Request,
@@ -306,7 +312,7 @@ export function promptRoutes(
         options,
       );
       if (!holds.prompted(sessionID, text) && wake && !prompt.resume && id !== undefined)
-        await wakeUnreleased({ ...prompt, id }, options);
+        await wakeUnreleased(sessionID, id, options);
       return new Response(null, { status: 204 });
     }
     const admission = await context.session.prompt(
@@ -314,7 +320,7 @@ export function promptRoutes(
       options,
     );
     if (!holds.prompted(sessionID, text) && wake && !prompt.resume)
-      await wakeUnreleased({ ...prompt, id: admission.id }, options);
+      await wakeUnreleased(sessionID, admission.id, options);
     if (operation === SessionOperation.PromptAsync) return new Response(null, { status: 204 });
     await context.session.wait({ sessionID }, options);
     const session = await context.session.get({ sessionID }, options);
