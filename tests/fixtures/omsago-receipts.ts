@@ -10,6 +10,7 @@ export const duplicateHostName = "omsago-duplicate";
 export const queueReceipt = z.strictObject({ queuedStart: passed, locationIsolation: passed });
 export const reloadReceipt = z.strictObject({ locationReload: passed });
 export const planningReceipt = z.strictObject({
+  children: passed,
   planning: passed,
   prometheusPatch: passed,
   tdd: passed,

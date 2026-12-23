@@ -79,10 +79,11 @@ test("a host-wide reload keeps OmO background child reports scoped to their own 
   expectNoDriftPerHost(result.stderr);
 }, 110_000);
 
-test("Sisyphus plans through Metis, a plan file and Momus; it and Junior get the tdd policy; Prometheus patches only plans", async () => {
+test("Sisyphus plans through Metis, a plan file and Momus and starts no child OmO does not support; it and Junior get the tdd policy; Prometheus patches only plans", async () => {
   const result = await runScenario("./omsago-planning-scenario.ts");
   expect(result.exitCode, result.stderr).toBe(0);
   expect(planningReceipt.parse(JSON.parse(result.stdout))).toEqual({
+    children: "passed",
     planning: "passed",
     prometheusPatch: "passed",
     tdd: "passed",
