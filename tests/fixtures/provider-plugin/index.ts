@@ -25,6 +25,7 @@ import { Plugin } from "@opencode/plugin";
 import { agentModelPrompt } from "../identities.js";
 import { tuningPrompt } from "../omsago-tuning.js";
 import { waitForFile } from "../wait-for-file.js";
+import { childStartScript } from "./children.js";
 import { delegationScript, settleWith } from "./delegation.js";
 import { planningAgentHeader, planningScript } from "./planning.js";
 import { tddScript } from "./tdd.js";
@@ -49,6 +50,8 @@ const script: Script = async (request) => {
   if (planning !== undefined) return planning;
   const tdd = tddScript(request);
   if (tdd !== undefined) return tdd;
+  const childStart = childStartScript(request);
+  if (childStart !== undefined) return childStart;
   if (prompted(request, "omsago_GUARD")) {
     if (request.prompt.some((message) => message.role === MessageRole.Tool))
       return answer("guard checked");

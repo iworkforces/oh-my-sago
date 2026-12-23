@@ -258,6 +258,7 @@ export type AgentMode = (typeof AgentMode)[keyof typeof AgentMode];
 
 export const NativeAgentName = {
   Build: "build",
+  General: "general",
   Plan: "plan",
 } as const;
 
@@ -534,6 +535,7 @@ export const NativeTool = {
   Shell: "shell",
   TodoWrite: "todowrite",
   Execute: "execute",
+  Subagent: "subagent",
 } as const;
 export type NativeTool = (typeof NativeTool)[keyof typeof NativeTool];
 

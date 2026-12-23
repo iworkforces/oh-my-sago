@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/client";
 import { z } from "zod";
+import type { JsonRecord } from "../../src/domains/value.js";
 import {
   AgentMode,
+  LegacyTool,
   NativeAgentName,
   NativeTool,
   OmoAgentName,
@@ -18,6 +20,11 @@ import {
 } from "../../src/enums.js";
 import { cliHost } from "./cli-host.js";
 import type { PlanningReceipt } from "./omsago-receipts.js";
+import {
+  childStartFixture,
+  childStartPrompt,
+  childStartReport,
+} from "./provider-plugin/children.js";
 import {
   planningFixture as f,
   planningModes as modes,
@@ -46,6 +53,7 @@ const writeConfig = (disabledAgents: readonly string[] = [], tdd?: boolean) =>
           [OmoAgentName.Metis]: { model, displayName: f.metis },
           [OmoAgentName.Momus]: { model, displayName: f.momus },
           [OmoAgentName.SisyphusJunior]: { model },
+          [OmoAgentName.Explore]: { model },
           [NativeAgentName.Plan]: { model: plannerModel },
         },
         categories: { quick: { model } },
@@ -65,6 +73,8 @@ await using host = await cliHost(
   {
     agent: { [NativeAgentName.Build]: { permission: { task: PermissionEffect.Allow } } },
     agents: { reviewer: { mode: AgentMode.Subagent, model: `${plannerModel}#high` } },
+    // Code Mode's `agent()` exists only behind this flag.
+    experimental: { codemode_agents: true },
   },
   { notices: "omsago-planning" },
 );
@@ -324,6 +334,111 @@ assert.deepEqual(await tddTurn(NativeAgentName.Build), {
   children: [],
 });
 
+// Sisyphus starts a child only as OmO does: a category, which runs Sisyphus-Junior, or an agent
+// OmO's `task` names. OpenCode's General is refused on each path that can start it, also as Code
+// Mode's default role, and Sisyphus-Junior is refused without a category.
+async function startChild(id: string, tool: string, input: JsonRecord) {
+  const ran = await turn(id, childStartPrompt(tool, input));
+  return {
+    children: ran.children.map(({ agent }) => agent),
+    detail: JSON.stringify(ran),
+    ids: ran.children.map((child) => child.id),
+    report: childStartReport.parse(JSON.parse(ran.texts.at(-1) ?? "null")),
+    result: JSON.stringify(
+      assistantParts(ran.messages).find((part) => part.type === PartKind.Tool && part.name === tool)
+        ?.state,
+    ),
+  };
+}
+const { child: childPrompt, answer: childAnswer } = childStartFixture;
+const codeModeAgent = (options: JsonRecord): JsonRecord => ({
+  code: `return await agent(${JSON.stringify(childPrompt)}, ${JSON.stringify(options)})`,
+});
+const codeModeWorker: JsonRecord = {
+  code: `const w = await agent.start(); return await w.ask(${JSON.stringify(childPrompt)})`,
+};
+const nativeCall = (agent: string, sessionID?: string): JsonRecord => ({
+  agent,
+  description: "Child start check",
+  prompt: childPrompt,
+  ...(sessionID === undefined ? {} : { sessionID }),
+});
+const taskCall = (target: JsonRecord): JsonRecord => ({
+  ...target,
+  description: "Child start check",
+  prompt: childPrompt,
+  run_in_background: false,
+  load_skills: [],
+});
+const { General } = NativeAgentName;
+const { junior } = tddFixture;
+for (const [tool, input] of [
+  [NativeTool.Execute, codeModeAgent({})],
+  [NativeTool.Execute, codeModeWorker],
+  [NativeTool.Execute, codeModeAgent({ agent: junior })],
+  [NativeTool.Subagent, nativeCall(General)],
+  [NativeTool.Subagent, nativeCall(junior)],
+  [LegacyTool.Task, taskCall({ subagent_type: "General" })],
+  // OmO strips the prefix that sorts its agent list twice, but once in its own Junior refusal, and
+  // it drops a `task_id` that is no session ID.
+  [LegacyTool.Task, taskCall({ subagent_type: "1|1|general" })],
+  [LegacyTool.Task, taskCall({ subagent_type: `1|1|${junior}` })],
+  [LegacyTool.Task, taskCall({ subagent_type: General, task_id: "bg_unknown" })],
+] as const) {
+  const refused = await startChild(await create(), tool, input);
+  assert.deepEqual(refused.children, [], refused.detail);
+  assert.match(refused.result, /category/, refused.detail);
+  assert.deepEqual(refused.report, { agent: sago, general: false }, refused.detail);
+}
+// OmO's own agents still start from Code Mode, and a category still runs Sisyphus-Junior.
+const explored = await startChild(
+  await create(),
+  NativeTool.Execute,
+  codeModeAgent({ agent: OmoAgentName.Explore }),
+);
+assert.deepEqual(explored.children, [OmoAgentName.Explore], explored.detail);
+assert.ok(explored.result.includes(childAnswer), explored.detail);
+const delegating = await create();
+const categorized = await startChild(
+  delegating,
+  LegacyTool.Task,
+  taskCall({ category: "quick", subagent_type: General }),
+);
+assert.deepEqual(categorized.children, [junior], categorized.detail);
+// A follow-up reaches that child under its own agent, and never turns it into General.
+const [followed] = categorized.ids;
+assert.ok(followed !== undefined, categorized.detail);
+const prompts = async () =>
+  (await history(followed)).filter((message) => message.type === RecordType.User).length;
+const relabelled = await startChild(delegating, NativeTool.Subagent, nativeCall(General, followed));
+assert.match(relabelled.result, /category/, relabelled.detail);
+assert.equal(await prompts(), 1, relabelled.detail);
+const continued = await startChild(delegating, NativeTool.Subagent, nativeCall(junior, followed));
+assert.deepEqual(continued.children, [], continued.detail);
+await host.request("/api/session/" + delegating + "/command", {
+  name: "fixture-wait-reports",
+  text: "1",
+});
+assert.equal(await prompts(), 2, continued.detail);
+assert.equal((await sessionInfo(followed)).agent, junior, continued.detail);
+// OmO continues a child by its `task_id` under that child's agent, whatever `subagent_type` says.
+// The call reaches OmO, whose gate may still hold the child from the prompt it sent there before.
+const resumed = await startChild(
+  delegating,
+  LegacyTool.Task,
+  taskCall({ task_id: followed, subagent_type: General }),
+);
+assert.deepEqual(resumed.children, [], resumed.detail);
+assert.match(resumed.result, /"status":"completed"/, resumed.detail);
+assert.equal((await sessionInfo(followed)).agent, junior, resumed.detail);
+// Build keeps OpenCode's own delegation.
+const native = await startChild(
+  await create(NativeAgentName.Build),
+  NativeTool.Execute,
+  codeModeAgent({}),
+);
+assert.deepEqual(native.children, [General], native.detail);
+assert.deepEqual(native.report, { agent: NativeAgentName.Build, general: true }, native.detail);
 await writeConfig([OmoAgentName.Momus], false);
 await host.request("/api/location/reload", {});
 await host.waitForPlugins(sources);
@@ -370,6 +485,7 @@ assert.equal(
 
 console.log(
   JSON.stringify({
+    children: "passed",
     planning: "passed",
     prometheusPatch: "passed",
     tdd: "passed",

@@ -8,6 +8,7 @@ import { LegacyHook, NativePermissionHook, NativeShellHook } from "../hooks.js";
 import { type AgentTuning, registerAgents } from "./agents.js";
 import { registerCodeMode } from "./code-mode.js";
 import { registerCommands } from "./commands.js";
+import { registerDelegation } from "./delegation.js";
 import { registerMcp } from "./mcp.js";
 import { legacyAction } from "./permissions.js";
 import { type LegacyObserver, prepareTools, registerTools } from "./tools.js";
@@ -104,6 +105,7 @@ export async function registerDomains(
       })
     ).dispose,
   );
+  scope.defer(await registerDelegation(context, config.agent));
   const owned = scope.move();
   return { dispose: () => owned.disposeAsync(), tuning: agents.tuning };
 }

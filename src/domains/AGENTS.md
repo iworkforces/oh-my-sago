@@ -80,6 +80,20 @@ to native OpenCode v2 registrations.
   and only while `readOmoConfig` reports `tdd` on, which follows OmO: the last `sisyphus_agent`
   section OmO keeps decides, and no section means on. No other agent gets it. The planning scenario
   checks that the exported `tddPolicy` reaches the request, never its wording.
+- [delegation.ts](delegation.ts) keeps OmO's Sisyphus to the children OmO supports: a category,
+  which runs Sisyphus-Junior, or an agent OmO names. OpenCode's `general` is refused on each path
+  that starts a child or changes its agent. The before-hook judges `subagent` and OmO's `task` by
+  their input, where a follow-up to a child shows. The permission hook judges the paths that only
+  ask for the `subagent` action: Code Mode's `agent()` and `agent.start()`, which run `general`
+  unless told otherwise, and automations. It is registered after the `permission.ask` adapter so
+  its refusal stands. Both refuse Sisyphus-Junior without a category, but let `subagent` continue
+  a child under it. A `task` with a category, which may itself be named `general`, or with a child
+  session's `task_id` passes whatever its `subagent_type`; OmO takes any other `task_id` as a new
+  start. `taskAgent` reads a `subagent_type` as OmO's `matchesRequestedAgent` does, and OmO's own
+  refusal of a direct Junior misses a `displayName`. A Sisyphus request also loses
+  `general` from the `subagent` tool's list and gets one more system part that corrects
+  OpenCode's Code Mode guide. Other agents keep OpenCode's delegation. The planning scenario
+  checks which children start, never the wording.
 
 ## Tools and values
 
