@@ -96,6 +96,7 @@ export async function resolveSwitch(
       ? undefined
       : (await context.agent.list({ location }, options)).data.find((entry) => entry.id === agent);
   if (agent !== undefined && definition === undefined)
+    // OmO retries a background task under `general` when an error reads "Agent not found".
     throw new BridgeError(404, `Unknown agent ${agent}`);
   if (model === undefined) return agent === undefined ? {} : { agent };
   const [session, models] = await Promise.all([
