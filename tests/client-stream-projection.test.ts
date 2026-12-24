@@ -1,9 +1,12 @@
+import { setImmediate } from "node:timers/promises";
 import { expect, spyOn, test } from "bun:test";
 import type { SessionInfo, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
+import { z } from "zod";
 import { legacyMessages, legacyReply, streamedParts } from "../src/client/messages.js";
 import { promptRoutes, SessionPermissionWrites } from "../src/client/prompts.js";
-import { IdleHolds } from "../src/client/sessions.js";
+import { sessionRoutes } from "../src/client/session-routes.js";
+import { BackgroundWaits, IdleHolds, SessionRetries } from "../src/client/sessions.js";
 import { ClientSessionState } from "../src/client/state.js";
 import { SessionOperation } from "../src/enums.js";
 import { hostRecords } from "./fixtures/client-plugin/history-records.js";
@@ -279,4 +282,72 @@ test("content and tool states this build does not know are left out, and the res
   } finally {
     warnings.mockRestore();
   }
+});
+
+test("message lists asked for during a read share the next one, which starts after them", async () => {
+  const records: SessionMessageInfo[] = [];
+  const reading = () => ({
+    begun: Promise.withResolvers<void>(),
+    release: Promise.withResolvers<void>(),
+  });
+  const reads = [reading(), reading(), reading(), reading()] as const;
+  let count = 0;
+  const host = {
+    app: { version: "fixture" },
+    location: session.location,
+    session: {
+      get: async () => session,
+      context: async () => {
+        const snapshot = structuredClone(records);
+        const read = reads[count++];
+        read?.begun.resolve();
+        await read?.release.promise;
+        return snapshot;
+      },
+    },
+  };
+  await Reflect.apply(
+    async (context: Plugin.Context) => {
+      const route = sessionRoutes(context, {
+        state: new ClientSessionState(),
+        retries: new SessionRetries(),
+        waits: new BackgroundWaits(),
+        holds: new IdleHolds(),
+        pendingHandOffs: () => [],
+      });
+      const list = async (): Promise<string[]> => {
+        const path = ["session", session.id, "message"];
+        const response = await route(new Request(`http://omsago.invalid/${path.join("/")}`), path);
+        return z
+          .array(z.object({ info: z.object({ id: z.string() }) }))
+          .parse(await response.json())
+          .map(({ info }) => info.id);
+      };
+      const [one, two, three, four] = reads;
+      const first = list();
+      await one.begun.promise;
+      records.push({ id: "written", type: "user", time: { created: 2 }, text: "written" });
+      const later = [list(), list(), list()];
+      await setImmediate();
+      // Joining the read already under way would miss what was written after it began.
+      expect(count).toBe(1);
+      one.release.resolve();
+      expect(await first).toEqual([]);
+      two.release.resolve();
+      expect(await Promise.all(later)).toEqual([["written"], ["written"], ["written"]]);
+      expect(count).toBe(2);
+
+      // Nothing is kept once a read has ended, and a failed one fails only those who asked for it.
+      const failing = list();
+      await three.begun.promise;
+      const behind = list();
+      three.release.reject(new Error("fixture context failure"));
+      four.release.resolve();
+      await expect(failing).rejects.toThrow("fixture context failure");
+      expect(await behind).toEqual(["written"]);
+      expect(count).toBe(4);
+    },
+    undefined,
+    [host],
+  );
 });
