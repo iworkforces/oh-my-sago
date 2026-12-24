@@ -1,4 +1,5 @@
 import { Model as NativeModel, type Plugin } from "@opencode/plugin";
+import type { SessionMessageInfo } from "@opencode/client";
 import type { SessionContext } from "@opencode/plugin/promise/session";
 import type { Model, UserMessage } from "@opencode-ai/sdk";
 import type { Hooks, ProviderContext } from "@opencode-ai/plugin";
@@ -304,30 +305,51 @@ export async function seedAgentOptions(
   }
 }
 
+/** The legacy `chat.params` and `chat.headers` input. */
+export type RequestInput = Parameters<NonNullable<Hooks[typeof LegacyHook.ChatParams]>>[0];
+
+/** A session's records and the legacy message a request on them answers. */
+export interface RequestHistory {
+  readonly records: readonly SessionMessageInfo[];
+  /** The latest user record's message. The request names its own agent and model. */
+  readonly message: Omit<UserMessage, "agent" | "model">;
+}
+
+export async function requestHistory(
+  context: Plugin.Context,
+  sessionID: string,
+): Promise<RequestHistory> {
+  const [session, records] = await Promise.all([
+    context.session.get({ sessionID }),
+    context.session.context({ sessionID }),
+  ]);
+  const message = latestUserInfo(session, records) ?? {
+    id: `${sessionID}:request`,
+    sessionID,
+    role: MessageRole.User,
+    time: { created: session.time.created },
+  };
+  return { records, message };
+}
+
 /**
  * The legacy `chat.params` and `chat.headers` input for a request: its agent and the model it runs
  * on, which may be the agent's when the session selected none, with the latest user message's
- * identity.
+ * identity. It reads only what the caller doesn't already know.
  */
 export async function requestContext(
   context: Plugin.Context,
   request: Pick<SessionContext, "sessionID" | "model" | "agent">,
-  selection?: Awaited<ReturnType<typeof requestModel>>,
-): Promise<Parameters<NonNullable<Hooks[typeof LegacyHook.ChatParams]>>[0]> {
-  const [{ model, provider }, session, records] = await Promise.all([
-    selection ?? requestModel(context, request.model),
-    context.session.get({ sessionID: request.sessionID }),
-    context.session.context({ sessionID: request.sessionID }),
+  known: {
+    readonly selection?: Awaited<ReturnType<typeof requestModel>> | undefined;
+    readonly message?: RequestHistory["message"] | undefined;
+  } = {},
+): Promise<RequestInput> {
+  const [{ model, provider }, message] = await Promise.all([
+    known.selection ?? requestModel(context, request.model),
+    known.message ?? requestHistory(context, request.sessionID).then((history) => history.message),
   ]);
   const { agent } = request;
-  const message: UserMessage = latestUserInfo(session, records) ?? {
-    id: `${request.sessionID}:request`,
-    sessionID: request.sessionID,
-    role: MessageRole.User,
-    time: { created: session.time.created },
-    agent,
-    model: { providerID: model.providerID, modelID: model.id },
-  };
   const { variant } = request.model;
   return {
     sessionID: request.sessionID,

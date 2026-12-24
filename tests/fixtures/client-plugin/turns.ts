@@ -2522,8 +2522,17 @@ export async function verifyTurns(
         metadata: { [clientMetadata]: { variant: 1 } },
       },
     ] as const;
-    assert.equal(await overriding.variant(poisoned.id, async () => stale), undefined);
-    assert.deepEqual(overriding.take(poisoned.id), { overrides: undefined });
+    const message = {
+      id: "stale",
+      sessionID: poisoned.id,
+      role: MessageRole.User,
+      time: { created: 1 },
+    } as const;
+    assert.equal(
+      await overriding.variant(poisoned.id, async () => ({ records: stale, message })),
+      undefined,
+    );
+    assert.deepEqual(overriding.take(poisoned.id), { overrides: undefined, message });
   } finally {
     console.warn = warn;
   }

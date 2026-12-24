@@ -1,10 +1,10 @@
-import type { SessionMessageInfo } from "@opencode/client";
 import type { SessionContext } from "@opencode/plugin/promise/session";
 import type { z } from "zod";
 import { ignoredMetadata } from "../drift.js";
 import { type NativePermission, nativeAction } from "../domains/permissions.js";
 import { legacyName } from "../domains/value.js";
 import { ContentKind, MessageRole, RecordType } from "../enums.js";
+import type { RequestHistory, RequestInput } from "../session/model.js";
 import { type permission, promptBody } from "./requests.js";
 
 export const clientMetadata = "omsago.client";
@@ -58,8 +58,12 @@ export function storedOverrides(
   return undefined;
 }
 
-/** The prompt overrides one primary request resolved; `undefined` when its user record had none. */
-export type Turn = { readonly overrides: PromptOverrides | undefined };
+/** What one primary request read as its model was resolved. */
+export type Turn = {
+  /** The latest user record's prompt overrides; `undefined` when it had none. */
+  readonly overrides: PromptOverrides | undefined;
+  readonly message: RequestHistory["message"];
+};
 
 type Admission = { readonly id: string; readonly at: number };
 
@@ -72,11 +76,13 @@ export interface HandedAdmission extends Admission {
  * Hands each primary request the prompt overrides stored on the latest user record that existed
  * when its model was resolved. `experimental.model.resolve` records them and the same request's
  * `context` hook takes them, so no turn outlives the request that read it. Parent session hooks
- * apply them after their own legacy transformations. Also keeps the prompt each of OmO's notices
- * to a session came in, which OmO may send again, for `noticeMs`.
+ * apply them after their own legacy transformations. That hook hands the request's legacy input on
+ * to its `model.request` the same way. Also keeps the prompt each of OmO's notices to a session
+ * came in, which OmO may send again, for `noticeMs`.
  */
 export class ClientSessionState {
   readonly #resolved = new Map<string, Turn>();
+  readonly #inputs = new Map<string, RequestInput>();
   readonly #notices = new Map<string, Map<string, Admission>>();
   readonly #noticeMs: number;
 
@@ -90,6 +96,7 @@ export class ClientSessionState {
 
   delete(sessionID: string): void {
     this.#resolved.delete(sessionID);
+    this.#inputs.delete(sessionID);
     this.#notices.delete(sessionID);
   }
 
@@ -99,6 +106,7 @@ export class ClientSessionState {
    */
   clear(): void {
     this.#resolved.clear();
+    this.#inputs.clear();
     this.#notices.clear();
   }
 
@@ -152,19 +160,20 @@ export class ClientSessionState {
     )?.id;
   }
 
-  /** Reads the latest user record for a primary request and keeps its overrides for `take`. */
+  /** Reads the latest user record for a primary request and keeps its turn for `take`. */
   async variant(
     sessionID: string,
-    records: () => Promise<readonly SessionMessageInfo[]>,
+    read: () => Promise<RequestHistory>,
   ): Promise<string | undefined> {
-    // A request whose resolution fails must not leave an earlier request's turn behind.
+    // A request whose resolution fails must not leave an earlier request's turn or input behind.
     this.#resolved.delete(sessionID);
-    const history = await records();
-    const userIndex = history.findLastIndex((record) => record.type === RecordType.User);
-    const turn = { overrides: storedOverrides(sessionID, history[userIndex]?.metadata) };
+    this.#inputs.delete(sessionID);
+    const { records, message } = await read();
+    const userIndex = records.findLastIndex((record) => record.type === RecordType.User);
+    const turn = { overrides: storedOverrides(sessionID, records[userIndex]?.metadata), message };
     this.#resolved.set(sessionID, turn);
     // A later native model switch wins over the prompt's variant, not its other overrides.
-    const switchIndex = history.findLastIndex((record) => record.type === RecordType.ModelSwitched);
+    const switchIndex = records.findLastIndex((record) => record.type === RecordType.ModelSwitched);
     return switchIndex > userIndex ? undefined : turn.overrides?.variant;
   }
 
@@ -173,6 +182,18 @@ export class ClientSessionState {
     const turn = this.#resolved.get(sessionID);
     this.#resolved.delete(sessionID);
     return turn;
+  }
+
+  /** Keeps the legacy input of the session's current primary request for `takeInput`. */
+  keepInput(sessionID: string, input: RequestInput): void {
+    this.#inputs.set(sessionID, input);
+  }
+
+  /** Removes and returns that input; a request the host sends again finds none. */
+  takeInput(sessionID: string): RequestInput | undefined {
+    const input = this.#inputs.get(sessionID);
+    this.#inputs.delete(sessionID);
+    return input;
   }
 
   /**
