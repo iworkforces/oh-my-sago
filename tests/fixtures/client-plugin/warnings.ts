@@ -320,7 +320,7 @@ export async function verifyNoticeStore(context: Plugin.Context): Promise<{
 }
 
 /**
- * Missing a routed hook from OmO 5.1.152's factory baseline reports drift once. `shell.env` and
+ * Missing a routed hook from OmO 5.1.184's factory baseline reports drift once. `shell.env` and
  * `permission.ask` are routable but not expected; unsupported hooks are outside the baseline.
  * An empty result gets setup's no-hooks error, not drift.
  * Run this early, as the host loads this plugin a second time later in the scenario and

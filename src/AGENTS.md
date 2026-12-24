@@ -14,7 +14,7 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   version, which also carries omsago's own version from the same manifest read.
 - Report returned hooks outside `routedLegacyHooks` as unrouted, except the known exclusions in
   `unsupportedLegacyHooks` (`experimental.compaction.autocontinue`, not the compaction prompt
-  transform). `omoReturnedHooks` is the routed subset OmO 5.1.152's factory returns. The bridge
+  transform). `omoReturnedHooks` is the routed subset OmO 5.1.184's factory returns. The bridge
   can route `shell.env` and `permission.ask`, but neither is expected from this factory.
   [omo-files.test.ts](../tests/omo-files.test.ts) checks that baseline in both directions; update
   it and its version together when qualifying a changed factory. `driftedHookSet` reports a missing
