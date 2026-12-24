@@ -141,7 +141,10 @@ function descendantRows<T>(
 
 type WatchNode = { readonly parentID: string | undefined; readonly active: OrderedRow | undefined };
 
-/** Only the ordered consumer publishes nodes. A new watch cannot see a half-applied batch. */
+/**
+ * Only the ordered consumer publishes nodes: a settling session's as it settles, the rest once their
+ * batch has been applied.
+ */
 export class SubagentProjection {
   readonly #sources: SubagentSources;
   readonly #nodes = new Map<string, WatchNode>();

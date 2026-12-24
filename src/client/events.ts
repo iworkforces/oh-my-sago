@@ -605,6 +605,8 @@ export function clientEvents(
               holds.running(sessionID, event.type === SessionEventType.ExecutionStarted);
             const settle = async (error?: LegacyEvent): Promise<void> => {
               retries.clear(sessionID);
+              // The rows drop a finished child before OmO hears of it, as they do for a held one.
+              refreshSubagents([sessionID]);
               const early = holds.takeAnnounced(sessionID);
               const recovered = announced?.idle === event.created ? announced : undefined;
               if (error !== undefined && recovered?.error !== true) {
@@ -824,6 +826,7 @@ export function clientEvents(
           });
         holds.observed(session.id, busy, idle);
         if (!finished) return;
+        refreshSubagents([session.id]);
         settled.set(session.id, idle);
         const terminal = records.findLast(
           (record) => record.type === RecordType.Idle && record.time.created === idle,

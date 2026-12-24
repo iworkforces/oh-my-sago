@@ -90,7 +90,7 @@ export class SubagentWatch {
     }
   }
 
-  /** Publish only completed reconciliations, and when membership or a scope's ordered rows differ. */
+  /** Publishes what `SubagentProjection` has, and only when membership or a scope's ordered rows differ. */
   refresh(sessionIDs: Iterable<string> = this.#scopes.keys()): void {
     for (const sessionID of sessionIDs) {
       const scope = this.#scopes.get(sessionID);
