@@ -71,7 +71,7 @@
     "@tsconfig/node26": "26.0.2",
     "@types/bun": "1.5.0",
     "@types/node": "26.6.12",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "oxfmt": "0.84.0",
     "oxlint": "1.99.0",
     "oxlint-tsgolint": "7.1.2000",
@@ -81,7 +81,7 @@
   "peerDependencies": {
     "@opentui/core": "0.9.13 || 0.9.18 || 0.9.19",
     "@opentui/solid": "0.9.13 || 0.9.18 || 0.9.19",
-    "effect": "4.1.0 || 4.2.1",
+    "effect": "4.1.0 || 4.2.2",
     "solid-js": "1.9.17 || 1.9.21"
   },
   "peerDependenciesMeta": {
