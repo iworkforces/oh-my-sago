@@ -56,7 +56,7 @@
     "@opencode/ai": "2.6.7",
     "@opencode/plugin": "2.6.7",
     "jsonc-parser": "3.3.1",
-    "oh-my-opencode": "5.1.164",
+    "oh-my-opencode": "5.1.184",
     "zod": "4.6.7"
   },
   "devDependencies": {
