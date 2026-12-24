@@ -10,6 +10,7 @@ import {
   parseMessageCursor,
 } from "./messages.js";
 import { body, createBody, updateBody } from "./requests.js";
+import { sharedReads } from "./shared-reads.js";
 import {
   type BackgroundWait,
   type BackgroundWaits,
@@ -71,6 +72,17 @@ export function sessionRoutes(
       });
     }
   };
+  /**
+   * A session's full message list as JSON. OmO asks for one before and after every tool call, so
+   * calls that run side by side share reads.
+   */
+  const messageList = sharedReads(async (sessionID) => {
+    const [session, records] = await Promise.all([
+      context.session.get({ sessionID }),
+      context.session.context({ sessionID }),
+    ]);
+    return JSON.stringify(legacyMessages(session, records));
+  });
   const requestedDirectory = (request: Request): string | undefined =>
     new URL(request.url).searchParams.get(LegacyQuery.Directory) ?? undefined;
   const listed = (
@@ -215,20 +227,22 @@ export function sessionRoutes(
       return Response.json(interrupted);
     }
     if (operation === SessionOperation.Message && request.method === LegacyMethod.Get) {
+      const messageID = path[3];
+      const query = new URL(request.url).searchParams;
+      const limit = query.get(LegacyQuery.Limit);
+      const before = query.get(LegacyQuery.Before) ?? "";
+      if (messageID === undefined && limit === null) {
+        if (before !== "") throw new BridgeError(400, "Message cursor requires a limit");
+        return new Response(await messageList(sessionID), {
+          headers: { "content-type": "application/json" },
+        });
+      }
       const session = await context.session.get({ sessionID }, options);
       const records = () => context.session.context({ sessionID }, options);
-      const messageID = path[3];
       if (messageID !== undefined) {
         const message = legacyMessage(session, await records(), messageID);
         if (message === undefined) throw new BridgeError(404, `Message ${messageID} was not found`);
         return Response.json(message);
-      }
-      const query = new URL(request.url).searchParams;
-      const limit = query.get(LegacyQuery.Limit);
-      const before = query.get(LegacyQuery.Before) ?? "";
-      if (limit === null) {
-        if (before !== "") throw new BridgeError(400, "Message cursor requires a limit");
-        return Response.json(legacyMessages(session, await records()));
       }
       const count = Number(limit);
       if (!Number.isSafeInteger(count) || count < 0)
