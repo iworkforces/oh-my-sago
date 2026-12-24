@@ -267,7 +267,6 @@ export const OmoAgentName: {
   readonly Hephaestus: "hephaestus";
   readonly SisyphusJunior: "sisyphus-junior";
   readonly Explore: "explore";
-  readonly Librarian: "librarian";
   readonly Oracle: "oracle";
   readonly Metis: "metis";
   readonly Momus: "momus";
@@ -279,7 +278,6 @@ export const OmoAgentName: {
   Hephaestus: "hephaestus",
   SisyphusJunior: "sisyphus-junior",
   Explore: "explore",
-  Librarian: "librarian",
   Oracle: "oracle",
   Metis: "metis",
   Momus: "momus",

@@ -21,6 +21,7 @@ import { raceAbort } from "../../../src/client/signal.js";
 import { ClientSessionState } from "../../../src/client/state.js";
 import { forSession } from "../../../src/client/toast-session.js";
 import { NativeSessionHook } from "../../../src/hooks.js";
+import type { RequestHistory } from "../../../src/session/model.js";
 import {
   ContentKind,
   ErrorName,
@@ -44,13 +45,18 @@ const pendingRetry: RetryStatus = {
   next: 1,
 };
 
+const emptyHistory = (sessionID: string): RequestHistory => ({
+  records: [],
+  message: { id: "request", sessionID, role: MessageRole.User, time: { created: 0 } },
+});
+
 /** Gives a session an entry in both per-session stores a deletion must clear. */
 async function remember(
   state: ClientSessionState,
   retries: SessionRetries,
   sessionID: string,
 ): Promise<void> {
-  await state.variant(sessionID, () => Promise.resolve([]));
+  await state.variant(sessionID, () => Promise.resolve(emptyHistory(sessionID)));
   retries.set(sessionID, pendingRetry);
 }
 
@@ -1266,7 +1272,7 @@ export async function verifyLifecycle(
   assert.equal(listing.response.status, 500);
   await unlisted.close();
   const deleted = await createSession(bridge, "deleted through the bridge");
-  await bridge.sessionState.variant(deleted, () => Promise.resolve([]));
+  await bridge.sessionState.variant(deleted, () => Promise.resolve(emptyHistory(deleted)));
   assert.equal((await bridge.input.client.session.delete({ path: { id: deleted } })).data, true);
   assert.equal(bridge.sessionState.take(deleted), undefined);
 

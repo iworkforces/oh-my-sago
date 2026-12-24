@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { expect, spyOn, test } from "bun:test";
+import { expect, spyOn, test, vi } from "bun:test";
 import type {
   OpenCodeEvent,
   PermissionAsked,
@@ -599,6 +599,89 @@ test("a continuously ready stream cannot starve the first fragment deadline", as
     expect(relayed()).toBe(true);
   });
 });
+
+test("message events behind a costly snapshot share the next one, read once an idle ends their wait", async () => {
+  const source = new EventSource();
+  const session = eventSession("stream");
+  source.sessions.push(session);
+  source.read = async () => [assistant("done")];
+  // The bridge times its reads by this clock, which only the costly read below moves.
+  let clock = performance.now();
+  const now = spyOn(performance, "now").mockImplementation(() => clock);
+  try {
+    await source.run(async () => {
+      await source.send(textStarted("stream"));
+      await source.log.until(partOf("assistant:0"), "the first snapshot");
+      source.read = async () => {
+        clock += 60_000;
+        return [assistant("done")];
+      };
+      const costly = source.log.mark();
+      await source.send(renamed("stream"));
+      await source.log.until(updatedOf("stream"), "the costly snapshot", costly);
+      // Nothing costly came before this event, so it did not wait.
+      expect(source.contexts).toHaveLength(2);
+
+      source.read = async () => [assistant("changed")];
+      const paced = source.log.mark();
+      // Only the idle can end the wait, however long the sends below take.
+      vi.useFakeTimers();
+      await source.send(textEnded("stream", "changed"));
+      await source.send(toolCalled("stream"));
+      await source.send(toolSuccess("stream"));
+      await setImmediate();
+      expect(source.contexts).toHaveLength(2);
+      session.time.idle = 15;
+      await source.send(finish("stream"));
+      await source.log.until(idleOf("stream"), "the idle", paced);
+      expect(source.contexts).toHaveLength(3);
+      // OmO acts on the idle status, and takes a message update behind it for new activity.
+      expect(source.log.since(paced).map(({ type }) => type)).toEqual([
+        LegacyEventType.MessagePartUpdated,
+        LegacyEventType.SessionStatus,
+        LegacyEventType.SessionIdle,
+      ]);
+    });
+  } finally {
+    vi.useRealTimers();
+    now.mockRestore();
+  }
+});
+
+test.each(["live", "behind a gap"] as const)(
+  "a child that failed %s has left its parent's rows once OmO hears of it",
+  async (how) => {
+    const source = new EventSource();
+    const child = { ...eventSession("child"), parentID: "parent" };
+    child.time = { ...child.time, busy: 1 };
+    source.sessions.push(eventSession("parent"), child);
+    const error = { type: "api", message: "provider failed" };
+    await source.run(async (events) => {
+      const rows = async () =>
+        (await events.watchSubagents({ sessionID: "parent" }, AbortSignal.timeout(5_000))).rows;
+      expect(await rows()).toHaveLength(1);
+      child.time = { ...child.time, idle: 15 };
+      source.read = async () => [
+        { id: "terminal", type: "idle", outcome: "failed", time: { created: 15 }, error },
+      ];
+      let heard: ReturnType<typeof rows> | undefined;
+      const failure = source.log.until((event) => {
+        if (event.type !== LegacyEventType.SessionError) return false;
+        heard ??= rows();
+        return true;
+      }, "the child's error");
+      if (how === "live")
+        await source.send({
+          ...finish("child"),
+          type: SessionEventType.ExecutionFailed,
+          data: { sessionID: "child", error },
+        });
+      else source.end();
+      await failure;
+      expect(await heard).toEqual([]);
+    });
+  },
+);
 
 test.each(["move", "delete", "disconnect"] as const)(
   "a %s flushes the pending fragment prefix",

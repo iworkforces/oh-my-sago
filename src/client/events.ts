@@ -29,6 +29,7 @@ import { catchUpReads } from "./event-catch-up.js";
 import {
   EventQueue,
   isFragment,
+  messageOnly,
   refresh,
   retryTransitions,
   seed,
@@ -490,8 +491,9 @@ export function clientEvents(
 
       /**
        * Delivers a batch in stream order, fetching one snapshot per session. Message updates are
-       * diffed once per session, and settling events (`session.idle`, `session.compacted`) wait
-       * for that diff unless a later lifecycle event, from any session, forces them out first.
+       * diffed once per session, before the event that follows theirs, and settling events
+       * (`session.idle`, `session.compacted`) wait for that diff unless a later lifecycle event,
+       * from any session, forces them out first.
        */
       const deliver = async (events: readonly SessionChange[]): Promise<void> => {
         for (const event of events) {
@@ -504,6 +506,7 @@ export function clientEvents(
           { session: SessionInfo; records: SessionMessageInfo[]; diffed: boolean; newFork: boolean }
         >();
         const groups = Map.groupBy(events, (event) => event.data.sessionID);
+        const readFrom = performance.now();
         await Promise.all(
           Array.from(groups, async ([sessionID, group]) => {
             // The host never stores fragments, so a read would not even show what they carry.
@@ -549,6 +552,7 @@ export function clientEvents(
             }
           }),
         );
+        if (snapshots.size > 0) queue.paceBy(performance.now() - readFrom);
         const pending: { readonly sessionID: string; readonly event: LegacyEvent }[] = [];
         const diff = async (sessionID: string): Promise<void> => {
           const snapshot = snapshots.get(sessionID);
@@ -571,9 +575,19 @@ export function clientEvents(
           await flush();
           await emit(sessionID, legacy);
         };
+        /** Sessions whose message events went by without their diff. */
+        const owed = new Set<string>();
         for (const event of events) {
           const { sessionID } = event.data;
           try {
+            if (messageOnly.has(event.type)) owed.add(sessionID);
+            else if (owed.size > 0 && !isFragment(event)) {
+              // OmO takes a message update behind an idle for new activity, so what came first in
+              // the stream goes out first.
+              await flush();
+              for (const id of owed) await diff(id);
+              owed.clear();
+            }
             const snapshot = snapshots.get(sessionID);
             // If the fork event's read failed, a newer live change can beat its retry.
             if (snapshot?.newFork === true && !introduced.has(sessionID)) {
@@ -605,6 +619,8 @@ export function clientEvents(
               holds.running(sessionID, event.type === SessionEventType.ExecutionStarted);
             const settle = async (error?: LegacyEvent): Promise<void> => {
               retries.clear(sessionID);
+              // The rows drop a finished child before OmO hears of it, as they do for a held one.
+              refreshSubagents([sessionID]);
               const early = holds.takeAnnounced(sessionID);
               const recovered = announced?.idle === event.created ? announced : undefined;
               if (error !== undefined && recovered?.error !== true) {
@@ -824,6 +840,7 @@ export function clientEvents(
           });
         holds.observed(session.id, busy, idle);
         if (!finished) return;
+        refreshSubagents([session.id]);
         settled.set(session.id, idle);
         const terminal = records.findLast(
           (record) => record.type === RecordType.Idle && record.time.created === idle,

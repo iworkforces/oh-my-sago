@@ -123,6 +123,17 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   with its metadata replaced. A snapshot can be ahead of the stream; never fall back to the last
   open part. Keep that content out of the diff baselines, which hash durable parts only, and drop
   fragment tracking at a resync, a settle, a deletion, a move away, or a batch it can't read.
+- Every snapshot reads a session's whole history, so [event-queue.ts](./event-queue.ts) lets events
+  that only change messages wait for each other, for up to ten times what the last read took and at
+  most 250 ms. Any other event ends the wait and shares their snapshot, so an idle, a status or a
+  step start is never late and nothing overtakes it. `deliver` diffs the sessions whose message
+  events went by before it handles the next event of any other kind: OmO takes a message update
+  behind an idle status for new activity and drops the todo continuation it had begun. Only a prefix
+  of fragments alone goes out ahead of the event that ended its wait. Add an event to `messageOnly`
+  only if its case in `deliver` does nothing at once: `tool.success` also carries a todo list, which
+  may wait.
+- Refresh a session's subagent row before its error or idle goes out, live or from a catch-up, so a
+  reader that reacts to a child's end no longer finds the child running.
 - A session's first diff after the seed skips records settled before the seed ran. For a busy
   session whose seed read failed, that is its last idle, not `time.updated`.
 - In [prompts.ts](./prompts.ts), return an empty 204 for async prompts after admission
@@ -147,6 +158,11 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   is absent, an explicit `false` stays, and a stored value that doesn't parse shows nothing.
   Reading never applies overrides; only the turn's own request does. The variant is named
   apart in `messageEntry`, since a request resolves its own.
+- OmO lists a session's messages before and after every tool call. A list without a limit goes
+  through `sharedReads`: one read per session at a time, and callers that come while it runs share
+  the next, which starts after they asked. Never let a caller join a read already under way or keep
+  a result, since the host offers nothing to check one against: `time.updated` does not move when a
+  tool, a text or an inbox delivery is recorded.
 - Use the same projection in [messages.ts](./messages.ts) for reads, sync replies, and event
   diffs. Keep message and part IDs stable across snapshots. Name a tool part and its arguments
   through `legacyName` and `legacyArguments`, since OmO matches history against legacy names.

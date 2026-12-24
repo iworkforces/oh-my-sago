@@ -9,6 +9,12 @@ conversion between native messages and legacy hook input or output. Construct th
 invoke the transform directly. Assert what was edited or removed and what must survive, such as
 native media, reasoning, tool results, attachments, or metadata.
 
+## Session request hooks
+
+Use [session-requests.test.ts](session-requests.test.ts) for what one request's hooks share, such as
+how often they read the history and which message each legacy hook gets. It registers the real
+session hooks on a small fake host and calls them in the host's order.
+
 ## TUI setup and sidebar rendering
 
 Use [tui.test.ts](tui.test.ts) for TUI plugin behavior. The fake host covers registration,

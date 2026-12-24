@@ -55,21 +55,16 @@ await Bun.write(
           OmoAgentName.Momus,
           OmoAgentName.Prometheus,
           OmoAgentName.Atlas,
-          OmoAgentName.MultimodalLooker,
         ].map((name) => [
           name,
           { model: "omsago-test/scripted", ...(name === OmoAgentName.Sisyphus && sisyphusTuning) },
         ]),
       ),
       categories: Object.fromEntries(
-        [
-          "deep-high",
-          "ultrabrain",
-          "visual-engineering",
-          "unspecified-low",
-          "unspecified-high",
-          "writing",
-        ].map((name) => [name, { model: "omsago-test/scripted" }]),
+        ["visual-engineering", "unspecified-low", "unspecified-high"].map((name) => [
+          name,
+          { model: "omsago-test/scripted" },
+        ]),
       ),
     },
   }),

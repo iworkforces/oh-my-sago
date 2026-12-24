@@ -8,6 +8,12 @@
   `title` runs the request transforms only. `model.request` adapts `chat.headers` separately.
 - Only `context` consumes the pending primary turn. Keep `generate` and `compaction`
   from taking it, even though they share the same request path.
+- A primary request reads the history once, in `experimental.model.resolve`. The host promotes the
+  inbox before that hook and reads the history it sends right after it, so the latest user record
+  found there is the one the request answers. The turn carries its message to `chat.params`, and
+  `context` hands a copy of that input to the same request's `model.request` for `chat.headers`.
+  The input is taken once and dropped when the next request resolves; a request of another kind, or
+  one the host sends again without preparing it, reads for itself.
 - `context` also corrects OmO's pinned todowrite description on that request only. While OmO's
   `todo-description-override` hook is enabled, a passage the description no longer contains
   reports drift once.

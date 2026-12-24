@@ -13,6 +13,7 @@ import { LegacyHook, NativeSessionHook } from "../hooks.js";
 import {
   offersVariant,
   requestContext,
+  requestHistory,
   requestModel,
   seedAgentOptions,
   selectsVariant,
@@ -129,9 +130,9 @@ export async function registerSessions(
       await context.session.hook(NativeSessionHook.ModelResolve, async (event) => {
         if (event.kind !== SessionRequestKind.Primary) return;
         const { sessionID } = event;
-        const variant = await state.variant(sessionID, () =>
-          context.session.context({ sessionID }),
-        );
+        // The host resolves the model right before it reads the history it sends, so this one read
+        // also names the message the whole request answers.
+        const variant = await state.variant(sessionID, () => requestHistory(context, sessionID));
         const carried = event.model.variant;
         // A turn's variant override must not outlive it through the model the host carries over.
         if (
@@ -162,7 +163,9 @@ export async function registerSessions(
     const selection = await request(event, event.tools);
     const chatParamsKey = LegacyHook.ChatParams;
     if (hooks[chatParamsKey] !== undefined) {
-      const input = await requestContext(context, event, selection);
+      const input = await requestContext(context, event, { selection, message: turn?.message });
+      // The headers hook gets an input of its own, as the params hook may change this one.
+      if (turn !== undefined) state.keepInput(event.sessionID, structuredClone(input));
       const { temperature, topP, topK, maxTokens, ...rest } = event.options;
       const entries = Object.entries(rest);
       const output = {
@@ -248,7 +251,9 @@ export async function registerSessions(
         const headers = hooks[LegacyHook.ChatHeaders];
         if (headers === undefined) return;
         const output = { headers: { ...event.headers } };
-        const input = await requestContext(context, event);
+        const prepared =
+          event.kind === SessionRequestKind.Primary ? state.takeInput(event.sessionID) : undefined;
+        const input = prepared ?? (await requestContext(context, event));
         await forSession(event.sessionID, () => headers(input, output));
         event.headers = output.headers;
       })

@@ -102,7 +102,7 @@ export const routedLegacyHooks: ReadonlySet<string> = new Set([
 ] satisfies (keyof Hooks | "dispose")[]);
 
 /**
- * The routed hooks OmO 5.1.152 returns at setup. The bridge can route `shell.env` and
+ * The routed hooks OmO 5.1.184 returns at setup. The bridge can route `shell.env` and
  * `permission.ask`, but the factory doesn't return them, so their absence is no drift. A test in
  * `tests/omo-files.test.ts` pins this list to the installed OmO in both directions: an OmO that
  * stops returning one of these, or returns another routed hook, fails it until this list and the

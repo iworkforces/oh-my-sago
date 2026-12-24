@@ -149,16 +149,12 @@ export const delegationScript: Script = async (request) => {
     "omsago_UNSUPPORTED",
   ].includes(mode);
   const category =
-    mode === "omsago_CATEGORY"
-      ? "quick"
-      : mode === "omsago_DEFAULT_CATEGORY"
-        ? "deep-low"
-        : undefined;
+    mode === "omsago_CATEGORY" ? "quick" : mode === "omsago_DEFAULT_CATEGORY" ? "deep" : undefined;
   const agent =
     mode === "omsago_DEFAULT_AGENT"
       ? OmoAgentName.Oracle
       : mode === "omsago_UNSUPPORTED"
-        ? OmoAgentName.Librarian
+        ? OmoAgentName.MultimodalLooker
         : OmoAgentName.Explore;
   if (results.length === 0)
     return call("task", {

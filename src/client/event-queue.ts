@@ -95,11 +95,38 @@ function passive(item: Queued | undefined): item is Fragment {
   return typeof item === "object" && "type" in item && isFragment(item);
 }
 
-/** A passive-only prefix gets one deadline from its first arrival, never from its last. */
+/** Events that reach OmO only through the message diff of the snapshot their batch reads. */
+export const messageOnly: ReadonlySet<NativeEvent["type"]> = new Set([
+  SessionEventType.InboxDelivered,
+  SessionEventType.Synthetic,
+  SessionEventType.StepEnded,
+  SessionEventType.StepFailed,
+  SessionEventType.TextStarted,
+  SessionEventType.TextEnded,
+  SessionEventType.ReasoningStarted,
+  SessionEventType.ReasoningEnded,
+  SessionEventType.ToolCalled,
+  SessionEventType.ToolSuccess,
+  SessionEventType.ToolFailed,
+]);
+
+/**
+ * How long a message event waits for others to share its snapshot, as a multiple of what the last
+ * one took to read. A snapshot holds the whole history, so on a long session one per event would
+ * take most of the event loop.
+ */
+const pace = { factor: 10, maxMs: 250 } as const;
+
+/**
+ * Fragments, and message events while snapshots are costly, wait for each other. A prefix of only
+ * those gets one deadline from its first arrival, never from its last; any other event ends the
+ * wait, so nothing overtakes it and an idle is never late.
+ */
 export class EventQueue {
   readonly #items: Queued[] = [];
   readonly #passiveMs: number;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #pacedMs = 0;
   #deadline = 0;
   #prefix = 0;
   #wake: (() => void) | undefined;
@@ -109,9 +136,23 @@ export class EventQueue {
     this.#passiveMs = passiveMs;
   }
 
+  /** Sets how long message events wait, from how long the last batch's snapshots took to read. */
+  paceBy(readMs: number): void {
+    this.#pacedMs = Math.min(readMs * pace.factor, pace.maxMs);
+  }
+
+  /** How long an item may wait for others; `undefined` for one that must go out at once. */
+  #wait(item: Queued): number | undefined {
+    if (passive(item)) return this.#passiveMs;
+    const waits = typeof item === "object" && "type" in item && messageOnly.has(item.type);
+    return waits && this.#pacedMs > 0 ? this.#pacedMs : undefined;
+  }
+
   flush(): void {
     if (this.#timer !== undefined) {
-      this.#prefix = this.#items.length;
+      // Fragments alone need no snapshot, and one read for what follows could already show their
+      // part ended. A message event needs one, so it shares the snapshot of what ended its wait.
+      this.#prefix = this.#items.every(passive) ? this.#items.length : 0;
       clearTimeout(this.#timer);
       this.#timer = undefined;
     }
@@ -125,10 +166,10 @@ export class EventQueue {
 
   push(item: Queued): void {
     const last = this.#items.at(-1);
-    const fragment = passive(item);
+    const wait = this.#wait(item);
     // Passive fragments share a window across sessions, but lifecycle events must not overtake it.
     // A continuously ready iterator can keep yielding microtasks before a due timer gets a turn.
-    if (this.#timer !== undefined && (!fragment || performance.now() >= this.#deadline))
+    if (this.#timer !== undefined && (wait === undefined || performance.now() >= this.#deadline))
       this.flush();
     if (
       passive(item) &&
@@ -138,11 +179,11 @@ export class EventQueue {
     )
       this.#items[this.#items.length - 1] = merge(last, item);
     else this.#items.push(item);
-    if (last === undefined && fragment) {
-      this.#deadline = performance.now() + this.#passiveMs;
+    if (last === undefined && wait !== undefined) {
+      this.#deadline = performance.now() + wait;
       this.#timer = setTimeout(() => {
         this.flush();
-      }, this.#passiveMs);
+      }, wait);
     } else if (this.#timer === undefined || this.#items.length >= nativeQueueLimit) this.flush();
   }
 
