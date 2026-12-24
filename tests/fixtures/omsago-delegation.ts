@@ -81,7 +81,7 @@ export async function writeDelegationConfig(home: string): Promise<void> {
         },
         categories: {
           quick: { model, reasoningEffort: ReasoningEffort.High },
-          "deep-low": { model },
+          deep: { model },
         },
       },
     }),
