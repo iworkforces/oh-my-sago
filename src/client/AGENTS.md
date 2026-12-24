@@ -123,6 +123,8 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   with its metadata replaced. A snapshot can be ahead of the stream; never fall back to the last
   open part. Keep that content out of the diff baselines, which hash durable parts only, and drop
   fragment tracking at a resync, a settle, a deletion, a move away, or a batch it can't read.
+- Refresh a session's subagent row before its error or idle goes out, live or from a catch-up, so a
+  reader that reacts to a child's end no longer finds the child running.
 - A session's first diff after the seed skips records settled before the seed ran. For a busy
   session whose seed read failed, that is its last idle, not `time.updated`.
 - In [prompts.ts](./prompts.ts), return an empty 204 for async prompts after admission
