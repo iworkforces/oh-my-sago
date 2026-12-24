@@ -77,7 +77,7 @@ export async function writeDelegationConfig(home: string): Promise<void> {
           [OmoAgentName.Explore]: { model, reasoningEffort: ReasoningEffort.High },
           [OmoAgentName.Oracle]: { model },
           [OmoAgentName.SisyphusJunior]: { model },
-          [OmoAgentName.Librarian]: { model: `${highModel.providerID}/${highModel.id}` },
+          [OmoAgentName.MultimodalLooker]: { model: `${highModel.providerID}/${highModel.id}` },
         },
         categories: {
           quick: { model, reasoningEffort: ReasoningEffort.High },

@@ -158,7 +158,7 @@ export const delegationScript: Script = async (request) => {
     mode === "omsago_DEFAULT_AGENT"
       ? OmoAgentName.Oracle
       : mode === "omsago_UNSUPPORTED"
-        ? OmoAgentName.Librarian
+        ? OmoAgentName.MultimodalLooker
         : OmoAgentName.Explore;
   if (results.length === 0)
     return call("task", {

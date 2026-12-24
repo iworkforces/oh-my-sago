@@ -55,7 +55,6 @@ await Bun.write(
           OmoAgentName.Momus,
           OmoAgentName.Prometheus,
           OmoAgentName.Atlas,
-          OmoAgentName.MultimodalLooker,
         ].map((name) => [
           name,
           { model: "omsago-test/scripted", ...(name === OmoAgentName.Sisyphus && sisyphusTuning) },
