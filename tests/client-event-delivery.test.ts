@@ -600,6 +600,41 @@ test("a continuously ready stream cannot starve the first fragment deadline", as
   });
 });
 
+test.each(["live", "behind a gap"] as const)(
+  "a child that failed %s has left its parent's rows once OmO hears of it",
+  async (how) => {
+    const source = new EventSource();
+    const child = { ...eventSession("child"), parentID: "parent" };
+    child.time = { ...child.time, busy: 1 };
+    source.sessions.push(eventSession("parent"), child);
+    const error = { type: "api", message: "provider failed" };
+    await source.run(async (events) => {
+      const rows = async () =>
+        (await events.watchSubagents({ sessionID: "parent" }, AbortSignal.timeout(5_000))).rows;
+      expect(await rows()).toHaveLength(1);
+      child.time = { ...child.time, idle: 15 };
+      source.read = async () => [
+        { id: "terminal", type: "idle", outcome: "failed", time: { created: 15 }, error },
+      ];
+      let heard: ReturnType<typeof rows> | undefined;
+      const failure = source.log.until((event) => {
+        if (event.type !== LegacyEventType.SessionError) return false;
+        heard ??= rows();
+        return true;
+      }, "the child's error");
+      if (how === "live")
+        await source.send({
+          ...finish("child"),
+          type: SessionEventType.ExecutionFailed,
+          data: { sessionID: "child", error },
+        });
+      else source.end();
+      await failure;
+      expect(await heard).toEqual([]);
+    });
+  },
+);
+
 test.each(["move", "delete", "disconnect"] as const)(
   "a %s flushes the pending fragment prefix",
   async (barrier) => {
