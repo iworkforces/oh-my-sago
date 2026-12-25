@@ -37,7 +37,7 @@ const directory = z.string().min(1).parse(process.argv[2]);
 const sago = f.sisyphus;
 const model = "omsago-test/scripted";
 const plannerModel = `${effortModel.providerID}/${effortModel.id}`;
-const writeConfig = (disabledAgents: readonly string[] = [], tdd?: boolean) =>
+const writeConfig = (overrides: JsonRecord = {}) =>
   Bun.write(
     join(directory, ".omo", "omo.json"),
     JSON.stringify({
@@ -46,7 +46,6 @@ const writeConfig = (disabledAgents: readonly string[] = [], tdd?: boolean) =>
         model_fallback: false,
         disabled_mcps: ["websearch", "context7", "grep_app"],
         disabled_skills: ["security-research", "security-review"],
-        disabled_agents: disabledAgents,
         agents: {
           [OmoAgentName.Sisyphus]: { model, displayName: sago },
           [OmoAgentName.Prometheus]: { model: plannerModel, reasoning: ReasoningEffort.ExtraHigh },
@@ -57,7 +56,7 @@ const writeConfig = (disabledAgents: readonly string[] = [], tdd?: boolean) =>
           [NativeAgentName.Plan]: { model: plannerModel },
         },
         categories: { quick: { model } },
-        ...(tdd === undefined ? {} : { sisyphus_agent: { tdd } }),
+        ...overrides,
       },
     }),
   );
@@ -439,7 +438,7 @@ const native = await startChild(
 );
 assert.deepEqual(native.children, [General], native.detail);
 assert.deepEqual(native.report, { agent: NativeAgentName.Build, general: true }, native.detail);
-await writeConfig([OmoAgentName.Momus], false);
+await writeConfig({ disabled_agents: [OmoAgentName.Momus], sisyphus_agent: { tdd: false } });
 await host.request("/api/location/reload", {});
 await host.waitForPlugins(sources);
 assert.ok((await getAgents()).every(({ id }) => id !== f.momus && id !== OmoAgentName.Momus));
