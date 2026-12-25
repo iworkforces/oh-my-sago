@@ -71,6 +71,10 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   wait and the admission checks for retries, stop and abort.
   The [reload scenario](omsago-reload-scenario.ts) holds OmO children in two directories on one
   host and checks that each reports exactly once to its own parent through a host-wide reload.
+  The [planning scenario](omsago-planning-scenario.ts) also turns `default_mode.ultrawork` on and
+  has Sisyphus follow the reviewer gate it is given, once per model family: the call that gate
+  names must start Oracle. [review.ts](provider-plugin/review.ts) finds the gate by its
+  heading and reads only the `task` argument that decides the child, not the rest of its wording.
 - [Runtime skills](../skill-mcp.test.ts) run the [skill MCP scenario](skill-mcp-scenario.ts)
   against a fixture-owned MCP server. The configured skill and a base skill must reach it;
   an unlisted Markdown sibling must not, and a user rule must refuse another skill's server.
