@@ -28,6 +28,7 @@ import { waitForFile } from "../wait-for-file.js";
 import { childStartScript } from "./children.js";
 import { delegationScript, settleWith } from "./delegation.js";
 import { planningAgentHeader, planningScript } from "./planning.js";
+import { familyModelIDs, reviewScript } from "./review.js";
 import { tddScript } from "./tdd.js";
 
 export const reloadFixture = {
@@ -50,6 +51,8 @@ const script: Script = async (request) => {
   if (planning !== undefined) return planning;
   const tdd = tddScript(request);
   if (tdd !== undefined) return tdd;
+  const review = reviewScript(request);
+  if (review !== undefined) return review;
   const childStart = childStartScript(request);
   if (childStart !== undefined) return childStart;
   if (prompted(request, "omsago_GUARD")) {
@@ -177,6 +180,8 @@ export default Plugin.define({
     scope.defer(await addGptModel(context));
     scope.defer(await addScriptedModel(context, highModel.id));
     scope.defer(await addScriptedModel(context, effortModel.id, effortVariants));
+    for (const id of Object.values(familyModelIDs))
+      scope.defer(await addScriptedModel(context, id));
     scope.defer(
       (
         await context.session.hook(NativeSessionHook.ModelRequest, (event) => {

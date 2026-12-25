@@ -45,6 +45,43 @@ export const tmuxConfigHook = "omsagoTmuxConfig";
 const tmuxConfigBuilt = "const tmuxConfig = deps.createRuntimeTmuxConfig(pluginConfig);";
 const tmuxConfigPassed = `const tmuxConfig = (input.${tmuxConfigHook} ?? ((config) => config))(deps.createRuntimeTmuxConfig(pluginConfig));`;
 
+// OmO's ultrawork text tells Sisyphus to have larger work reviewed, and a user's
+// `default_mode.ultrawork` puts that text in every request. OmO words this reviewer gate once per
+// model family: the default one spells out a `task` call with a category, which runs
+// Sisyphus-Junior, and the others name nobody. Sisyphus's own prompt sends the review of finished
+// work to Oracle, so which of the two ran depended on the text the model followed. Each gate now
+// names Oracle, and keeps the category for a setup without it. Everything else of a gate, such as
+// what triggers it and what the reviewer is handed, stays as OmO words it. These lines are template
+// source, hence the escaped backticks.
+const oracleTask = String.raw`\`task(subagent_type="oracle", ...)\``;
+const oracleOnly = String.raw`Do not send the review to a \`category\`, which runs Sisyphus-Junior; only if the oracle agent is unavailable, use \`category="unspecified-high"\` instead of \`subagent_type\`.`;
+const reviewerGates = [
+  {
+    family: "default",
+    marker: "omsagoDefaultGateNamesOracle",
+    line: String.raw`1. Spawn a reviewer via \`task(category="unspecified-high", load_skills=[...], run_in_background=false, prompt="<goal + scenarios + evidence + diff + notepad path>")\` or choose a reviewer by \`subagent_type\` instead of \`category\`.`,
+    replacement: String.raw`1. Spawn Oracle as the reviewer via \`task(subagent_type="oracle", load_skills=[...], run_in_background=false, prompt="<goal + scenarios + evidence + diff + notepad path>")\`. ${oracleOnly}`,
+  },
+  {
+    family: "GPT",
+    marker: "omsagoGptGateNamesOracle",
+    line: String.raw`Spawn a high-rigor reviewer via \`task\` with goal + scenarios + evidence + diff.`,
+    replacement: `Spawn Oracle as the reviewer via ${oracleTask} with goal + scenarios + evidence + diff. ${oracleOnly}`,
+  },
+  {
+    family: "Gemini",
+    marker: "omsagoGeminiGateNamesOracle",
+    line: String.raw`Spawn a high-rigor reviewer via \`task\` with: goal, scenarios, evidence paths, full diff, notepad path.`,
+    replacement: `Spawn Oracle as the reviewer via ${oracleTask} with: goal, scenarios, evidence paths, full diff, notepad path. ${oracleOnly}`,
+  },
+  {
+    family: "GLM",
+    marker: "omsagoGlmGateNamesOracle",
+    line: "Use a high-rigor reviewer when the task touches 3+ files,",
+    replacement: `The reviewer is Oracle, via ${oracleTask}. ${oracleOnly} Use it when the task touches 3+ files,`,
+  },
+] as const;
+
 /** One line of OmO's runtime that omsago replaces in memory. */
 interface Change {
   /** The line as OmO writes it, which has to be there exactly once. */
@@ -85,15 +122,28 @@ const changes: readonly Change[] = [
       );
     },
   },
+  ...reviewerGates.map(({ family, marker, line, replacement }) => ({
+    line,
+    replacement,
+    marker,
+    missing: `its ${family} ultrawork text no longer has the expected line`,
+    drifted: (why: string) => {
+      warnOnce(
+        "drift",
+        "contract\nreviewer gate",
+        `omsago: OmO's reviewer gate does not match what this build expects (${why}). Sisyphus can send a review to a category, which runs Sisyphus-Junior, instead of Oracle.`,
+      );
+    },
+  })),
 ];
 
 /**
- * Imports OmO and returns its plugin factory with waiting tasks exempt from its poller's timeout and
- * its tmux config open to omsago. Bun hands the runtime's source to a loader that edits one line
- * each, so nothing outside the runtime file changes: not the TTL, the clock, the registry,
- * cancellation or the slot count. The loader is registered once per runtime path across every setup
- * and reload, since Bun's plugins and module cache are process-wide, and it holds no source
- * afterwards.
+ * Imports OmO and returns its plugin factory with waiting tasks exempt from its poller's timeout, its
+ * tmux config open to omsago and its reviewer gates naming Oracle. Bun hands the runtime's source to
+ * a loader that edits one line each, so nothing outside the runtime file changes: not the TTL, the
+ * clock, the registry, cancellation or the slot count. The loader is registered once per runtime path
+ * across every setup and reload, since Bun's plugins and module cache are process-wide, and it holds
+ * no source afterwards.
  */
 export async function loadOmo(): Promise<typeof omoPlugin> {
   const runtime = omoRuntime();

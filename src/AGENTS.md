@@ -37,7 +37,10 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
 - Load OmO through `loadOmo` in [omo-runtime.ts](./omo-runtime.ts), whose Bun loader edits lines
   of OmO's runtime in memory: one `changes` entry per line, each with the export that marks it
   applied and its own drift message. One keeps a task waiting for a concurrency slot from timing
-  out. The other passes the tmux config OmO builds for its pane manager through the
+  out. Four make the reviewer gate of OmO's ultrawork text, worded once per model family, name
+  Oracle: the default one asked for a category, which runs Sisyphus-Junior, and the others named
+  nobody. They change who reviews and leave the gate's triggers and rules as OmO words them.
+  Another passes the tmux config OmO builds for its pane manager through the
   `tmuxConfigHook` of the input setup hands OmO. OmO attaches each pane to `input.serverUrl`, the
   fallback listener that answers 404, and with tmux on it takes that URL for a server in its own
   process and skips the health check that would stop it. So setup notes whether the config turned
