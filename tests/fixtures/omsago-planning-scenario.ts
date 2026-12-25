@@ -30,6 +30,7 @@ import {
   planningModes as modes,
   prometheusPatchCase,
 } from "./provider-plugin/planning.js";
+import { reviewFixture, reviewModels } from "./provider-plugin/review.js";
 import { tddFixture, tddReport } from "./provider-plugin/tdd.js";
 import { effortModel, gptModel, testModel } from "./scripted-provider.js";
 
@@ -53,9 +54,10 @@ const writeConfig = (overrides: JsonRecord = {}) =>
           [OmoAgentName.Momus]: { model, displayName: f.momus },
           [OmoAgentName.SisyphusJunior]: { model },
           [OmoAgentName.Explore]: { model },
+          [OmoAgentName.Oracle]: { model },
           [NativeAgentName.Plan]: { model: plannerModel },
         },
-        categories: { quick: { model } },
+        categories: { quick: { model }, "unspecified-high": { model } },
         ...overrides,
       },
     }),
@@ -117,10 +119,8 @@ const childrenOf = async (id: string) =>
   sessionsResponse
     .parse(await host.request("/api/session"))
     .data.filter(({ parentID }) => parentID === id);
-const create = async (
-  agent: string = sago,
-  selected: typeof testModel | typeof gptModel = testModel,
-) => sessionResponse.parse(await host.request("/api/session", { agent, model: selected })).data.id;
+const create = async (agent: string = sago, selected: (typeof reviewModels)[number] = testModel) =>
+  sessionResponse.parse(await host.request("/api/session", { agent, model: selected })).data.id;
 const getAgents = async () =>
   z
     .object({
@@ -438,7 +438,11 @@ const native = await startChild(
 );
 assert.deepEqual(native.children, [General], native.detail);
 assert.deepEqual(native.report, { agent: NativeAgentName.Build, general: true }, native.detail);
-await writeConfig({ disabled_agents: [OmoAgentName.Momus], sisyphus_agent: { tdd: false } });
+await writeConfig({
+  disabled_agents: [OmoAgentName.Momus],
+  sisyphus_agent: { tdd: false },
+  default_mode: { ultrawork: true },
+});
 await host.request("/api/location/reload", {});
 await host.waitForPlugins(sources);
 assert.ok((await getAgents()).every(({ id }) => id !== f.momus && id !== OmoAgentName.Momus));
@@ -450,6 +454,17 @@ assert.equal(missing.children.length, 0, JSON.stringify(missing));
 assert.deepEqual(await stateFiles(), filesAfterReload);
 // `sisyphus_agent.tdd: false` takes the policy away from both.
 assert.deepEqual(await tddTurn(sago), tddTurns(false));
+
+// With ultrawork on by default, OmO adds a reviewer gate to each request, worded by model family.
+// Whichever Sisyphus reads, the review it asks for runs as Oracle and not as a category's child.
+for (const selected of reviewModels) {
+  const reviewed = await turn(await create(sago, selected), reviewFixture.parent);
+  assert.deepEqual(
+    reviewed.children.map(({ agent }) => agent),
+    [OmoAgentName.Oracle],
+    JSON.stringify({ model: selected.id, reviewed }),
+  );
+}
 
 // Prometheus writes plan Markdown only, also through the native `patch` a GPT model is offered.
 async function prometheusPatch(file: string) {
@@ -487,6 +502,7 @@ console.log(
     children: "passed",
     planning: "passed",
     prometheusPatch: "passed",
+    review: "passed",
     tdd: "passed",
   } satisfies PlanningReceipt),
 );

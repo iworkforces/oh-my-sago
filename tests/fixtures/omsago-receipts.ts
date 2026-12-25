@@ -13,6 +13,7 @@ export const planningReceipt = z.strictObject({
   children: passed,
   planning: passed,
   prometheusPatch: passed,
+  review: passed,
   tdd: passed,
 });
 export const mainReceipt = z.strictObject({
