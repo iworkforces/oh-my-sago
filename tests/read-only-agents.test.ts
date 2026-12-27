@@ -39,25 +39,37 @@ test.each<[string, Rules, boolean]>([
 const requests = ["context", "generate", "compaction"];
 const each = <Value>(value: Value): Value[] => requests.map(() => value);
 
+/** omsago's hooks for a session in `directory`, under its agent's rules and then its own. */
+async function scratchHooks(
+  agent: Rules,
+  session: Rules,
+  { directory = "/app", project = "/" } = {},
+) {
+  const hooks = new Map<string, (event: object) => Promise<void>>();
+  const hook = async (name: string, handler: (event: object) => Promise<void>) => {
+    hooks.set(name, handler);
+    return { dispose: async () => undefined };
+  };
+  const host = {
+    location: { directory, project: { directory: project } },
+    agent: { list: async () => ({ data: [{ id: "agent", permissions: agent }] }) },
+    session: { get: async () => ({ permissions: session }), hook },
+    permission: { hook },
+  };
+  await Reflect.apply(registerScratch, undefined, [host]);
+  return hooks;
+}
+
 /** What each request offers after the hook, under its agent's rules and then its session's. */
 async function offer(
   agent: Rules,
   session: Rules,
-  { directory = "/app", project = "/", execute = "Use `Bun.write` to write files." } = {},
+  {
+    execute = "Use `Bun.write` to write files.",
+    ...location
+  }: { readonly execute?: string; readonly directory?: string; readonly project?: string } = {},
 ) {
-  const hooks = new Map<string, (event: object) => Promise<void>>();
-  const host = {
-    location: { directory, project: { directory: project } },
-    agent: { list: async () => ({ data: [{ id: "agent", permissions: agent }] }) },
-    session: {
-      get: async () => ({ permissions: session }),
-      hook: async (name: string, handler: (event: object) => Promise<void>) => {
-        hooks.set(name, handler);
-        return { dispose: async () => undefined };
-      },
-    },
-  };
-  await Reflect.apply(registerScratch, undefined, [host]);
+  const hooks = await scratchHooks(agent, session, location);
   return Promise.all(
     requests.map(async (name) => {
       const tools = Object.fromEntries(editing.map((tool) => [tool, { description: execute }]));
