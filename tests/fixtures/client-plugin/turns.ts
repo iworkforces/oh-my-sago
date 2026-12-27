@@ -11,6 +11,7 @@ import { finishedTasks, taskTitles } from "../../../src/client/notices.js";
 import { stoppedSince } from "../../../src/client/omo-files.js";
 import { promptBody } from "../../../src/client/requests.js";
 import { IdleHolds, isBusy } from "../../../src/client/sessions.js";
+import { raceAbort } from "../../../src/client/signal.js";
 import { ClientSessionState, clientMetadata } from "../../../src/client/state.js";
 import { forSession } from "../../../src/client/toast-session.js";
 import { omoClient } from "../../../src/omo-client.js";
@@ -685,6 +686,22 @@ export async function verifyTurns(
   const interruptedOrder = settledOrder(log.since(interruption, cancelled.id));
   assert.ok(interruptedOrder.includes(LegacyEventType.SessionError));
 
+  // OmO's model fallback aborts a failing turn and sends its user message again under its own ID.
+  const interruptedUser = interrupted.data?.find(({ info }) => info.role === MessageRole.User);
+  assert.ok(interruptedUser);
+  const rerun = log.mark();
+  const running = model.blocked();
+  const resent = await client.session.promptAsync({
+    path: { id: cancelled.id },
+    body: {
+      messageID: interruptedUser.info.id,
+      parts: [{ type: ContentKind.Text, text: "CLIENT_CANCEL" }],
+    },
+  });
+  assert.equal(resent.response.status, 204);
+  await raceAbort(AbortSignal.timeout(10_000), running);
+  assert.equal((await client.session.abort({ path: { id: cancelled.id } })).data, true);
+  await log.until(idleOf(cancelled.id), "idle after a message ran again", rerun);
   const abandoned = await create();
   const caller = new AbortController();
   const blocked = model.blocked();
