@@ -37,6 +37,7 @@ const omoBundle = z.object({
       disabledHooks: z.array(z.string()),
       taskTtlMs: z.number().nullable(),
       tdd: z.boolean().nullable(),
+      agents: z.record(z.string(), z.record(z.string(), z.unknown())),
     }),
   ),
   notices: z.array(z.string()),
@@ -354,6 +355,7 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
   const broken = brokenConfigs(join(root, "broken"));
   const mixed = mixedConfigs(join(root, "mixed"));
   const tdd = tddConfigs(join(root, "tdd"));
+  const agents = agentConfigs(join(root, "agents"));
   const agentDir = join(root, "custom-agent");
   mkdirSync(agentDir);
   writeFileSync(join(agentDir, "settings.jsonc"), '{ "contextFiles": { "agentDirOnly": true } }');
@@ -389,6 +391,12 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
     ].map((directory) => ({ directory, env: { HOME: tdd.home } })),
     { directory: tdd.inner, env: { HOME: tdd.home, OMO_PROFILE: "work" } },
     { directory: tdd.home, env: { HOME: tdd.home, OMO_PROFILE: "prototype" } },
+    ...[agents.home, agents.outer, agents.inner].flatMap((directory) =>
+      [{}, { OMO_PROFILE: "work" }, { OMO_PROFILE: "play" }].map((env) => ({
+        directory,
+        env: { HOME: agents.home, ...env },
+      })),
+    ),
     { directory: nested.inner, env: { HOME: nested.home, OMO_CODING_AGENT_DIR: agentDir } },
     {
       directory: nested.inner,
@@ -417,6 +425,15 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
   // OmO's task prompts take TDD as on unless its config says otherwise.
   expect(ours.map((config) => config.tdd)).toEqual(theirs.map((config) => config.tdd ?? true));
   expect(theirs.map((config) => config.tdd)).toContain(false);
+  const editKeys = ["*", "edit", "write", "patch", "apply_patch"];
+  expect(ours.map((config) => [...config.editDenials].sort())).toEqual(
+    theirs.map(({ agents: read }) =>
+      Object.entries(read)
+        .filter(([, permission]) => editKeys.some((key) => permission[key] === "deny"))
+        .map(([name]) => name.toLowerCase())
+        .sort(),
+    ),
+  );
   expect(ours.slice(-3).map(({ taskTtlMs }) => taskTtlMs)).toEqual([
     3_000_000,
     3_000_000,
