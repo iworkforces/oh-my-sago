@@ -193,11 +193,11 @@ export function readOmoConfig(directory: string, env: NodeJS.ProcessEnv): OmoCon
     profile === undefined || strippedKeys.has(profile)
       ? undefined
       : configRecord(configRecord(config[omoConfigKey.Profiles])?.[profile]);
+  const profiles = configs.map(selected);
+  const block = (config: Readonly<Record<string, unknown>> | undefined) =>
+    configRecord(config?.[omoConfigKey.OpenCode]);
   // OmO reads every file's `[opencode]` block, then every file's block in the selected profile.
-  const views = [
-    ...configs.map((config) => configRecord(config[omoConfigKey.OpenCode])),
-    ...configs.map((config) => configRecord(selected(config)?.[omoConfigKey.OpenCode])),
-  ];
+  const views = [...configs.map(block), ...profiles.map(block)];
   const disabledHooks = new Set<string>();
   let taskTtlMs = omoTaskTtlMs;
   let tdd = true;
