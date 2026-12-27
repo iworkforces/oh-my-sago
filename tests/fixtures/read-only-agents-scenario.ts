@@ -18,12 +18,13 @@ import { testModel } from "./scripted-provider.js";
 const directory = z.string().min(1).parse(process.argv[2]);
 const { Sisyphus, Explore, Oracle, Metis, Momus } = OmoAgentName;
 const { Allow, Ask, Deny } = PermissionEffect;
+const [metis, renamed] = ["Metis - Plan Consultant", "Plan Checker"];
 await writeOmoConfig(directory, {
   [Sisyphus]: {},
   [Explore]: {},
   [Oracle]: { permission: { edit: Ask } },
   [Metis]: {},
-  [Momus]: {},
+  [Momus]: { displayName: renamed },
 });
 // macOS reaches its temp directory through a symlink, and OpenCode tells agents the real path.
 const linked = join(dirname(directory), "linked-tmp");
@@ -32,15 +33,19 @@ process.env["TMPDIR"] = linked;
 const plugins = ["./read-only-agents-plugin/", "./omsago-plugin/"].map((path) =>
   fileURLToPath(new URL(path, import.meta.url)),
 );
-// OpenCode places a user's rules after omsago's. Explore's allows everything, so only the denial
-// OmO's `task` puts on the session is left, and Momus's denies every edit.
+// OpenCode places a user's rules after omsago's. Where one allows everything, only the denial OmO's
+// `task` puts on the session is left. OmO registers Metis and Momus under the names given here and
+// hides them under their role names, so the rules of the two differ.
+const allowed = { permissions: [{ action: "*", resource: "*", effect: Allow }] };
 await using host = await cliHost(
   directory,
   plugins,
   {
     experimental: { full_codemode: true },
     agents: {
-      [Explore]: { permissions: [{ action: "*", resource: "*", effect: Allow }] },
+      [Explore]: allowed,
+      [metis]: allowed,
+      [renamed]: allowed,
       [Momus]: { permissions: [{ action: NativeAction.Edit, resource: "*", effect: Deny }] },
     },
   },
@@ -104,6 +109,8 @@ const delegated = async (agent: string, targets: Files) => {
 const results = {
   runtime: host.runtime,
   delegated: await delegated(Explore, files("delegated")),
+  displayName: await delegated(metis, files("display-name")),
+  renamed: await delegated(renamed, files("renamed")),
   opened: await opened(Metis, files("opened")),
   userAllowed: await opened(Explore, files("user-allowed")),
   userDenied: await opened(Momus, files("user-denied")),

@@ -26,7 +26,8 @@ export default scriptedProvider(async (request) => {
     .flatMap((message) => (message.role === MessageRole.User ? message.content : []))
     .flatMap((part) => (part.type === ContentKind.Text ? [part.text] : []))
     .join("\n");
-  const [, agent, delegated] = /^fixture-delegate (\S+) (.+)$/m.exec(text) ?? [];
+  // An agent's name may hold spaces.
+  const [, agent, delegated] = /^fixture-delegate (.+?) (\{.+\})$/m.exec(text) ?? [];
   if (agent !== undefined && delegated !== undefined)
     return call(
       LegacyTool.Task,
