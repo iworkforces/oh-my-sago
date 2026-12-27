@@ -16,6 +16,7 @@ import { defaultIdleHoldBounds } from "../src/client/sessions.js";
 import { omoReturnedHooks, routedLegacyHooks } from "../src/hooks.js";
 import { restrictOmoToolPrompt } from "../src/session/omo-tool-prompt.js";
 import { retainedNotices } from "../src/toast.js";
+import { runScenario } from "./fixtures/run-scenario.js";
 
 interface ConfigCase {
   readonly directory: string;
@@ -629,6 +630,13 @@ test("OmO's idle dispatcher fails a prompt the bridge refuses through the client
     },
   });
 }, 60_000);
+
+// OpenCode imports an update while the running version still serves, and closes that one before it
+// sets the update up. What loads only during setup leaves OmO's agents missing for that long.
+test("omsago's module loads OmO, before OpenCode sets omsago up", async () => {
+  const result = await runScenario("./omo-entry-scenario.ts");
+  expect(result.exitCode, result.stderr).toBe(0);
+});
 
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {
   using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-marker-"));
