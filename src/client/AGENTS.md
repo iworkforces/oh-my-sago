@@ -124,6 +124,12 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   whose records show no running compaction (`runningCompaction`). Queue it before that read answers:
   a compaction the read misses then starts behind it, and OmO counts that one. Never send
   `session.compacted` for a background summary: OmO's other hooks act on it.
+- A compaction that uses a background summary runs no hook, so [todos.ts](./todos.ts) keeps two
+  things: the list at the summary's anchor, from the compaction hook, and the list of each finished
+  `todowrite`, from the tool's after hook, which ends before OpenCode records the call. Behind such a
+  compaction the kept list answers only when the last `todowrite` in the boundary's `recent` text
+  that did not fail carries the same list. That text only confirms a list and never supplies one: a
+  user or a tool can put the same words in it. When neither fits, the todo route stays unavailable.
 - A subagent watch never waits past `watchMs` and never rejects for a stop or an abort: it answers
   the unchanged or current snapshot. Until a seed succeeds it answers like `subagents`, and the
   seed's success changes the cursor of every watch held for it.
