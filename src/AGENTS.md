@@ -67,7 +67,8 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
   before sessions, so a request's native tool definitions reach OmO before its system transform.
-- Read OmO config only after OmO has had a chance to migrate older config files. While its
+- Read OmO config only after OmO has had a chance to migrate older config files. Pass the domains
+  the agents whose edits it denies, which OmO's merged agents no longer show. While its
   `sisyphus_agent.tdd` is on, register the test-first policy of [tdd.ts](domains/tdd.ts) right after
   the domains, so it joins the request beside the planning workflow. Pass sessions the domains'
   agent tuning and OmO's disabled hooks. Start the bridge last, after registration, with the
