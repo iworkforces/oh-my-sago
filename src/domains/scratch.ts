@@ -3,11 +3,13 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, parse, relative, sep } from "node:path";
 import type { Config } from "@opencode-ai/sdk";
 import type { Plugin } from "@opencode/plugin";
+import type { PermissionEvaluation } from "@opencode/plugin/promise/permission";
 import type { SessionContext } from "@opencode/plugin/promise/session";
 import { NativeAction, NativeTool, OmoAgentName, PermissionEffect } from "../enums.js";
-import { NativeSessionHook } from "../hooks.js";
+import { NativePermissionHook, NativeSessionHook } from "../hooks.js";
 import { matches, nativeAction, type NativePermission, sameRule } from "./permissions.js";
 import { roleIDs } from "./planning.js";
+import { reachesOutside } from "./scratch-files.js";
 
 /**
  * The ids of the agents OmO keeps from editing files. Those whose edits the user's OmO config denies
@@ -59,6 +61,13 @@ export async function scratchRules(): Promise<Rules> {
 
 function isScratch(rule: NativePermission | undefined, scratch: Rules): boolean {
   return scratch.some((place) => sameRule(rule, place));
+}
+
+/** Whether a rule names `file`. Like OpenCode, it ignores case in paths where file systems do. */
+function covers({ resource }: NativePermission, file: string): boolean {
+  return process.platform === "linux"
+    ? matches(file, resource)
+    : matches(file.toLowerCase(), resource.toLowerCase());
 }
 
 function contains(directory: string, path: string): boolean {
@@ -143,6 +152,9 @@ function scratchGuidance(directory: string): string {
  * tells it where those go. OpenCode hides the edit tools only from a session denied every edit, so
  * the exception alone would bring them back. The rules decide, not the agent or the prompt: a later
  * prompt may carry no tools, and a user's rule can let the same agent edit anywhere.
+ *
+ * Also leaves an edit that only the exception allows to the other rules when it would change more
+ * than scratch files. The exception cannot tell, since a rule goes by the path as given.
  */
 export async function registerScratch(context: Plugin.Context): Promise<() => Promise<void>> {
   const scratch = await scratchRules();
@@ -189,6 +201,31 @@ export async function registerScratch(context: Plugin.Context): Promise<() => Pr
   scope.defer((await context.session.hook(NativeSessionHook.Context, confine)).dispose);
   scope.defer((await context.session.hook(NativeSessionHook.Generate, confine)).dispose);
   scope.defer((await context.session.hook(NativeSessionHook.Compaction, confine)).dispose);
-  const owned = scope.move();
-  return () => owned.disposeAsync();
+  // The other spelling of the temp directory reaches a project kept there by its absolute path.
+  const owned = await Promise.all(own.map((path) => realpath(path).catch(() => path)));
+  const holds = (path: string) =>
+    scratch.some((rule) => covers(rule, path)) && !owned.some((parent) => contains(parent, path));
+  const refuse = async (event: PermissionEvaluation) => {
+    if (event.action !== NativeAction.Edit || event.effect === PermissionEffect.Deny) return;
+    for (const file of event.resources) {
+      if (!scratch.some((rule) => covers(rule, file))) continue;
+      const reason = await reachesOutside(file, holds);
+      if (reason === undefined) continue;
+      const { rules, others } = await sessionRules(event.sessionID, event.agent);
+      const decisive = (list: Rules) => editRules(list).findLast((rule) => covers(rule, file));
+      // Any other rule is the user's and stands, as do the approvals OpenCode saved under it, which
+      // show only in the event's effect.
+      if (!isScratch(decisive(rules), scratch)) continue;
+      // OpenCode asks where no rule matches.
+      const { effect } = decisive(others) ?? { effect: PermissionEffect.Ask };
+      if (effect === PermissionEffect.Allow) continue;
+      event.effect = effect;
+      if (effect === PermissionEffect.Ask) continue;
+      event.message = `Permission denied: edit. OmO keeps this session from changing files, except for scratch files, and \`${file}\` is none: ${reason}. Edit a copy or a clone of your own under \`${directory}\` instead.`;
+      return;
+    }
+  };
+  scope.defer((await context.permission.hook(NativePermissionHook.Evaluate, refuse)).dispose);
+  const hooks = scope.move();
+  return () => hooks.disposeAsync();
 }
