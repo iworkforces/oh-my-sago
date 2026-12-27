@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { symlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { OpenCode } from "@opencode/client";
+import { z } from "zod";
+import {
+  NativeAction,
+  NativeTool,
+  OmoAgentName,
+  PartKind,
+  PermissionEffect,
+} from "../../src/enums.js";
+import { cliHost } from "./cli-host.js";
+import { agents, writeOmoConfig } from "./mcp-fixture.js";
+import { testModel } from "./scripted-provider.js";
+
+const directory = z.string().min(1).parse(process.argv[2]);
+const { Sisyphus, Explore, Oracle, Metis, Momus } = OmoAgentName;
+const { Allow, Ask, Deny } = PermissionEffect;
+await writeOmoConfig(directory, {
+  [Sisyphus]: {},
+  [Explore]: {},
+  [Oracle]: { permission: { edit: Ask } },
+  [Metis]: {},
+  [Momus]: {},
+});
+// macOS reaches its temp directory through a symlink, and OpenCode tells agents the real path.
+const linked = join(dirname(directory), "linked-tmp");
+await symlink(z.string().min(1).parse(process.env["TMPDIR"]), linked);
+process.env["TMPDIR"] = linked;
+const plugins = ["./read-only-agents-plugin/", "./omsago-plugin/"].map((path) =>
+  fileURLToPath(new URL(path, import.meta.url)),
+);
+// OpenCode places a user's rules after omsago's. Explore's allows everything, so only the denial
+// OmO's `task` puts on the session is left, and Momus's denies every edit.
+await using host = await cliHost(
+  directory,
+  plugins,
+  {
+    experimental: { full_codemode: true },
+    agents: {
+      [Explore]: { permissions: [{ action: "*", resource: "*", effect: Allow }] },
+      [Momus]: { permissions: [{ action: NativeAction.Edit, resource: "*", effect: Deny }] },
+    },
+  },
+  { notices: "read-only-agents" },
+);
+const native = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });
+const { tmp } = (await native.server.info()).paths;
+
+const files = (name: string) => ({
+  scratch: join(tmp, name, "probe.txt"),
+  project: join(directory, "src", `${name}.txt`),
+  elsewhere: join(dirname(tmp), name, "probe.txt"),
+});
+const turn = async (agent: string, text: string) => {
+  const options = { signal: AbortSignal.timeout(40_000) };
+  const { id } = await native.session.create({
+    location: { directory },
+    agent,
+    model: testModel,
+  });
+  await native.session.prompt({ sessionID: id, text }, options);
+  await native.experimental.session.wait({ sessionID: id }, options);
+  return id;
+};
+const parts = async (sessionID: string) =>
+  (await native.session.context({ sessionID }, { signal: AbortSignal.timeout(20_000) })).flatMap(
+    (record) => (record.type === "assistant" ? record.content : []),
+  );
+/** What the session's script reported for each file, once the disk agrees with it. */
+const outcomes = async (sessionID: string, name: string) => {
+  const content = await parts(sessionID);
+  const detail = JSON.stringify(content);
+  const script = content.find(
+    (part) => part.type === PartKind.Tool && part.name === NativeTool.Execute,
+  );
+  assert.ok(script?.type === PartKind.Tool && script.state.status === "completed", detail);
+  const [output] = script.state.content;
+  assert.ok(output?.type === "text", detail);
+  const written = z.record(z.string(), z.string()).parse(JSON.parse(output.text));
+  for (const [kind, file] of Object.entries(files(name)))
+    assert.equal(await Bun.file(file).exists(), written[kind] === "written", detail);
+  // The scripted model ends its turn with the description it got for `execute`.
+  const description = content.findLast((part) => part.type === PartKind.Text);
+  assert.ok(description?.type === PartKind.Text, detail);
+  return { ...written, guided: description.text.includes(tmp) };
+};
+const sisyphus = (await agents(host)).find(({ id }) => id.toLowerCase().startsWith(Sisyphus));
+assert.ok(sisyphus);
+const opened = async (agent: string, name: string) =>
+  outcomes(await turn(agent, `fixture-write ${JSON.stringify(files(name))}`), name);
+const delegated = async (agent: string, name: string) => {
+  const parent = await turn(
+    sisyphus.id,
+    `fixture-delegate ${agent} ${JSON.stringify(files(name))}`,
+  );
+  const children = z
+    .object({ data: z.array(z.object({ id: z.string(), parentID: z.string().optional() })) })
+    .parse(await host.request("/api/session"))
+    .data.filter(({ parentID }) => parentID === parent);
+  assert.equal(children.length, 1, JSON.stringify({ children, parent: await parts(parent) }));
+  return outcomes(z.string().parse(children[0]?.id), name);
+};
+console.log(
+  JSON.stringify({
+    runtime: host.runtime,
+    delegated: await delegated(Explore, "delegated"),
+    opened: await opened(Metis, "opened"),
+    userAllowed: await opened(Explore, "user-allowed"),
+    userDenied: await opened(Momus, "user-denied"),
+    userAsked: await delegated(Oracle, "user-asked"),
+  }),
+);
