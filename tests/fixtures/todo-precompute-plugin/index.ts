@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { Plugin } from "@opencode/plugin";
 import { createClientBridge } from "../../../src/client/index.js";
 import { raceAbort } from "../../../src/client/signal.js";
-import { TodoLookupUnavailable } from "../../../src/client/todos.js";
 import {
   CompactionStatus,
   LegacyEventType,
@@ -170,18 +169,10 @@ export default Plugin.define({
                 assert.equal(compacted.metadata?.["keepID"], anchor.id);
                 assert.equal(hasCompletedTodo(after), false);
                 assert.equal(summaryCalls, 1);
-                if (late) {
-                  await assert.rejects(
-                    bridge.input.client.session.todo({ path: { id } }),
-                    TodoLookupUnavailable,
-                  );
-                  await prompt("fixture later todo");
-                  await verify(id, laterTodos);
-                } else
-                  await assert.doesNotReject(
-                    verify(id),
-                    `consumed one background summary: anchor=${anchor.id} boundary=${compacted.id}; no visible TodoWrite`,
-                  );
+                await assert.doesNotReject(
+                  verify(id, late ? laterTodos : todos),
+                  `consumed one background summary: anchor=${anchor.id} boundary=${compacted.id}; no visible TodoWrite`,
+                );
                 await log.until(
                   compactionOf(LegacyEventType.SessionCompacted, id),
                   "the compaction itself",

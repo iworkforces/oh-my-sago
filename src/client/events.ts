@@ -17,7 +17,7 @@ import {
   ToolStateStatus,
   goalStatuses,
 } from "../enums.js";
-import { NativeSessionHook } from "../hooks.js";
+import { NativeSessionHook, NativeToolHook } from "../hooks.js";
 import {
   type Subagent,
   type SubagentWatchInput,
@@ -66,8 +66,10 @@ import { copiedRecord } from "./todo-source.js";
 import {
   checkpointTodos,
   currentTodoUpdate,
+  keepWrittenTodos,
   runningCompaction,
   todoCheckpointKey,
+  writtenTodosKey,
 } from "./todos.js";
 
 /** The part of OpenCode's `/goal` RPC the bridge reads. */
@@ -446,7 +448,13 @@ export function clientEvents(
           properties: { info: legacySession(session, context.app.version) },
         });
         try {
-          await raceAbort(signal, context.storage.remove(todoCheckpointKey(sessionID)));
+          await raceAbort(
+            signal,
+            Promise.all([
+              context.storage.remove(todoCheckpointKey(sessionID)),
+              context.storage.remove(writtenTodosKey(sessionID)),
+            ]),
+          );
         } catch (error) {
           if (stopped(error)) throw error;
           console.error("Client bridge could not remove a deleted session's todo checkpoint", {
@@ -1340,6 +1348,19 @@ export function clientEvents(
         },
       );
       registering.defer(compactionHook.dispose);
+      const toolHook = await context.tool.hook(NativeToolHook.ExecuteAfter, async (event) => {
+        try {
+          await raceAbort(signal, keepWrittenTodos(context.storage, event));
+        } catch (error) {
+          // The tool already ran, and a failing hook would fail its call.
+          if (!stopped(error))
+            console.warn("Client bridge could not keep a written todo list", {
+              sessionID: event.sessionID,
+              error,
+            });
+        }
+      });
+      registering.defer(toolHook.dispose);
       if (notices) {
         const tracker = new QueuedStarts(context, signal);
         const startHook = await context.session.hook(NativeSessionHook.Context, (event) =>
