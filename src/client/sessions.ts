@@ -963,6 +963,13 @@ export class IdleHolds {
   }
 }
 
+/**
+ * OpenCode sorts and pages a listing by last update, 50 at a time unless asked for more. A session
+ * that updates between two pages moves ahead of the cursor and out of the listing, and OmO takes a
+ * session its status poll lacks for gone, so one page should hold a location's sessions.
+ */
+const listingPage = 1000;
+
 /** Every location's sessions, unless `directory` selects one by exact match. */
 export async function listSessions(
   context: Plugin.Context,
@@ -973,7 +980,7 @@ export async function listSessions(
   let cursor: string | undefined;
   do {
     if (cursor !== undefined) requested.add(cursor);
-    const page = await context.session.list({ directory, cursor }, { signal });
+    const page = await context.session.list({ directory, cursor, limit: listingPage }, { signal });
     for (const session of page.data) sessions.set(session.id, session);
     cursor = page.cursor.next ?? undefined;
     if (cursor !== undefined && requested.has(cursor)) {
