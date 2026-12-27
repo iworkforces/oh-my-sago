@@ -250,6 +250,50 @@ test("every message names its agent, also a reply and a turn that ended without 
   ]);
 });
 
+const quiet = { permission: "question", pattern: "*", action: "deny" };
+
+test.each<[string, object, Rules | undefined]>([
+  [
+    "a child with rules of its own",
+    { parentID: session.id, permission: [quiet] },
+    [asking, unasked],
+  ],
+  ["a child without any, which OpenCode gives its parent's", { parentID: session.id }, undefined],
+  ["a session without a parent", { permission: [quiet] }, [unasked]],
+])("%s starts under the rules OpenCode's own would", async (_name, input, permissions) => {
+  const created: { permissions?: Rules }[] = [];
+  const host = {
+    app: { version: "fixture" },
+    location: session.location,
+    session: {
+      get: async () => ({ ...session, permissions: [asking] }),
+      create: async (options: { permissions?: Rules }) => {
+        created.push(options);
+        return { ...session, id: "created" };
+      },
+    },
+  };
+  await Reflect.apply(
+    async (context: Plugin.Context) => {
+      const route = sessionRoutes(context, {
+        state: new ClientSessionState(),
+        retries: new SessionRetries(),
+        waits: new BackgroundWaits(),
+        holds: new IdleHolds(),
+        pendingHandOffs: () => [],
+      });
+      const request = new Request("http://omsago.invalid/session", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      expect((await route(request, ["session"])).status).toBe(200);
+    },
+    undefined,
+    [host],
+  );
+  expect(created.map((options) => options.permissions)).toEqual([permissions]);
+});
+
 test("a running assistant streams into its last empty text, last unfinished reasoning and running tools", () => {
   expect(
     streamed([
