@@ -11,6 +11,7 @@ import { registerCommands } from "./commands.js";
 import { registerDelegation } from "./delegation.js";
 import { registerMcp } from "./mcp.js";
 import { legacyAction } from "./permissions.js";
+import { registerScratch } from "./scratch.js";
 import { type LegacyObserver, prepareTools, registerTools } from "./tools.js";
 import { errorMessage } from "./value.js";
 
@@ -49,6 +50,7 @@ export async function registerDomains(
     await registerTools(context, hooks, await prepareTools(context, hooks, observer), observer),
   );
   scope.defer(await registerCodeMode(context));
+  scope.defer(await registerScratch(context));
   scope.defer(
     (
       await context.shell.hook(NativeShellHook.CreateBefore, async (event) => {
