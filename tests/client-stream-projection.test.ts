@@ -232,6 +232,24 @@ test.each<[string, { agent?: Rules; session?: Rules; tools?: Record<string, bool
   },
 );
 
+// OmO keeps a continued sub-agent's own restrictions only when its newest message names the agent.
+test("every message names its agent, also a reply and a turn that ended without one", () => {
+  const child = { ...session, agent: "explore" };
+  const messages = legacyMessages(child, [
+    { type: "user", id: "asked", time: { created: 1 }, text: "asked" },
+    { ...assistant([{ type: "text", text: "reply" }], 3), agent: "explore" },
+    { type: "idle", id: "replied", time: { created: 4 }, outcome: "succeeded" },
+    { type: "user", id: "continued", time: { created: 5 }, text: "continued" },
+    { type: "idle", id: "failed", time: { created: 6 }, outcome: "failed" },
+  ]);
+  expect(messages.map(({ info }) => info)).toMatchObject([
+    { id: "asked", agent: "explore" },
+    { id: "a", agent: "explore", mode: "explore" },
+    { id: "continued", agent: "explore" },
+    { id: "failed", agent: "explore", mode: "explore" },
+  ]);
+});
+
 test("a running assistant streams into its last empty text, last unfinished reasoning and running tools", () => {
   expect(
     streamed([
