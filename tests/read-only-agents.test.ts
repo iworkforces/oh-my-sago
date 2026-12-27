@@ -18,6 +18,8 @@ const rule = (action: string, effect: Rule["effect"], resource = "*"): Rule => (
 const scratch = [...(await scratchRules())];
 const temporary = realpathSync(join(tmpdir(), "opencode"));
 const [anything, denial] = [rule("*", "allow"), rule("edit", "deny")];
+/** A user's own rules for the scratch directory, which are no part of the exception. */
+const same = ["*", "**"].map((name) => rule("edit", "allow", join(temporary, name)));
 const editing = ["read", "write", "edit", "patch", "execute"];
 const reading = ["read", "execute"];
 
@@ -87,6 +89,13 @@ test.each<[string, Rules, Rules, string[], boolean]>([
     [anything, denial, ...scratch, rule("edit", "deny", "*.env")],
     [],
     reading,
+    false,
+  ],
+  [
+    "a user who allows the same directory",
+    [anything, denial, ...scratch, ...same],
+    [],
+    editing,
     false,
   ],
   [

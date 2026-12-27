@@ -1,3 +1,6 @@
+import { realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, spyOn, test } from "bun:test";
 import type { SessionInfo, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client";
@@ -149,6 +152,12 @@ test("concurrent legacy prompts preserve both disjoint tool denials", async () =
 type Rules = NonNullable<SessionInfo["permissions"]>;
 
 const scratch = [...(await scratchRules())];
+const temporary = join(await realpath(tmpdir()), "opencode");
+const same = ["*", "**"].map((name): Rules[number] => ({
+  action: "edit",
+  resource: join(temporary, name),
+  effect: "allow",
+}));
 const denial: Rules[number] = { action: "edit", resource: "*", effect: "deny" };
 const envDenial: Rules[number] = { action: "edit", resource: "*.env", effect: "deny" };
 const allowing: Rules[number] = { action: "*", resource: "*", effect: "allow" };
@@ -195,6 +204,13 @@ test.each<[string, { agent?: Rules; session?: Rules; tools?: Record<string, bool
     [denial, unasked],
   ],
   ["no denial of edits", { tools: { question: false } }, [unasked]],
+  // A user's own rules for the scratch directory are no part of the exception.
+  ["agent rules for the same directory", { agent: [asking, ...same] }, [denial]],
+  [
+    "session rules for it before one that asks",
+    { session: [...same, asking] },
+    [...same, asking, denial],
+  ],
 ])(
   "with %s, repeated prompts from OmO settle on one set of rules",
   async (

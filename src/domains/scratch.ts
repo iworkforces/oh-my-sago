@@ -38,10 +38,11 @@ async function scratchDirectory(): Promise<string> {
  * Allows edits where agents are told to keep temporary files: in OpenCode's directory for them.
  * OpenCode checks a file by the path it was given, so the rule spells the directory as those
  * instructions do: by its real path, which macOS reaches through a symlink. Files of the session's
- * own project are checked by their relative path, so no rule covers a project kept in there.
+ * own project are checked by their relative path, so no rule covers a project kept in there. `?*`
+ * stands for any name, as `*` would, and tells these rules from a user's own for the same place.
  */
 export async function scratchRules(): Promise<Rules> {
-  const resources = [join(await scratchDirectory(), "*")];
+  const resources = [join(await scratchDirectory(), "?*")];
   return resources.map((resource) => ({
     action: NativeAction.Edit,
     resource,
