@@ -27,30 +27,36 @@ return Object.fromEntries(
 );`;
 
 export default scriptedProvider(async (request) => {
-  if (request.prompt.some(({ role }) => role === MessageRole.Tool)) {
-    const execute = request.tools?.find(({ name }) => name === NativeTool.Execute);
-    return answer((execute?.type === "function" ? execute.description : undefined) ?? "none");
-  }
+  // A session keeps its earlier commands, so only those after the last answered call count. OmO holds
+  // a child for two seconds after each prompt: a call it refused meanwhile is made again.
+  const answered = request.prompt.findLastIndex(
+    (message) =>
+      message.role === MessageRole.Tool &&
+      !JSON.stringify(message.content).includes("skipped by gate: reserved"),
+  );
+  const next = request.prompt.length;
   const text = request.prompt
+    .slice(answered + 1)
     .flatMap((message) => (message.role === MessageRole.User ? message.content : []))
     .flatMap((part) => (part.type === ContentKind.Text ? [part.text] : []))
     .join("\n");
-  // An agent's name may hold spaces.
-  const [, agent, delegated] = /^fixture-delegate (.+?) (\{.+\})$/m.exec(text) ?? [];
-  if (agent !== undefined && delegated !== undefined)
+  // The target is an agent, whose name may hold spaces, or the session of a child to continue.
+  const [, target, delegated] = /^fixture-delegate (.+?) (\{.+\})$/m.exec(text) ?? [];
+  if (target !== undefined && delegated !== undefined)
     return call(
       LegacyTool.Task,
       {
         description: "Write scratch files",
         prompt: `fixture-write ${delegated}`,
-        subagent_type: agent,
+        ...(target.startsWith("ses_") ? { task_id: target } : { subagent_type: target }),
         run_in_background: false,
         load_skills: [],
       },
-      "delegate",
+      `delegate-${next}`,
     );
   const [, files] = /^fixture-write (.+)$/m.exec(text) ?? [];
-  return files === undefined
-    ? answer("done")
-    : call(NativeTool.Execute, { code: writing(files) }, "write");
+  if (files !== undefined)
+    return call(NativeTool.Execute, { code: writing(files) }, `write-${next}`);
+  const execute = request.tools?.find(({ name }) => name === NativeTool.Execute);
+  return answer((execute?.type === "function" ? execute.description : undefined) ?? "none");
 });

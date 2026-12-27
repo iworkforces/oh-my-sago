@@ -85,7 +85,7 @@ const parts = async (sessionID: string) =>
 const outcomes = async (sessionID: string, targets: Files) => {
   const content = await parts(sessionID);
   const detail = JSON.stringify(content);
-  const script = content.find(
+  const script = content.findLast(
     (part) => part.type === PartKind.Tool && part.name === NativeTool.Execute,
   );
   assert.ok(script?.type === PartKind.Tool && script.state.status === "completed", detail);
@@ -108,16 +108,20 @@ const opened = async (agent: string, targets: Files) => {
   await turn(id, `fixture-write ${JSON.stringify(targets)}`);
   return outcomes(id, targets);
 };
-const delegated = async (agent: string, targets: Files, permissions?: NativePermission[]) => {
-  const parent = await open(sisyphus.id, permissions);
-  await turn(parent, `fixture-delegate ${agent} ${JSON.stringify(targets)}`);
+/** Has a parent start an agent with OmO's `task`, or continue the child it names. */
+const delegate = async (parent: string, target: string, targets: Files) => {
+  await turn(parent, `fixture-delegate ${target} ${JSON.stringify(targets)}`);
   const children = z
     .object({ data: z.array(z.object({ id: z.string(), parentID: z.string().optional() })) })
     .parse(await host.request("/api/session"))
     .data.filter(({ parentID }) => parentID === parent);
   assert.equal(children.length, 1, JSON.stringify({ children, parent: await parts(parent) }));
-  return outcomes(z.string().parse(children[0]?.id), targets);
+  const child = z.string().parse(children[0]?.id);
+  const { permissions } = await native.session.get({ sessionID: child });
+  return { child, permissions, outcome: await outcomes(child, targets) };
 };
+const delegated = async (agent: string, targets: Files, permissions?: NativePermission[]) =>
+  (await delegate(await open(sisyphus.id, permissions), agent, targets)).outcome;
 
 const made = await mkdtemp(join(linked, "tmp."));
 git("clone", directory, join(tmp, "clone"));
@@ -135,9 +139,11 @@ const places: Files = {
   obsolete: join(made, "obsolete/"),
 };
 
+const parent = await open(sisyphus.id);
+const started = await delegate(parent, Explore, files("delegated"));
 const results = {
   runtime: host.runtime,
-  delegated: await delegated(Explore, files("delegated")),
+  delegated: started.outcome,
   displayName: await delegated(metis, files("display-name")),
   renamed: await delegated(renamed, files("renamed")),
   opened: await opened(Metis, files("opened")),
@@ -150,4 +156,7 @@ const results = {
   places: await delegated(Explore, places),
   unrestricted: await opened(sisyphus.id, places),
 };
-console.log(JSON.stringify(results));
+// Last, since OmO refuses to continue a child for two seconds after its prompt.
+const continued = await delegate(parent, started.child, files("continued"));
+assert.deepEqual(continued.permissions, started.permissions, "a continued child keeps its rules");
+console.log(JSON.stringify({ ...results, continued: continued.outcome }));

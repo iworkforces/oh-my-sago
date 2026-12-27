@@ -223,6 +223,7 @@ test("OmO's read-only agents write scratch files, and other files only where the
   expect(JSON.parse(result.stdout)).toEqual({
     runtime: cliVersion(),
     delegated: { scratch: "written", project: denied, elsewhere: denied, guided: true },
+    continued: { scratch: "written", project: denied, elsewhere: denied, guided: true },
     displayName: { scratch: "written", project: denied, elsewhere: denied, guided: true },
     renamed: { scratch: "written", project: denied, elsewhere: denied, guided: true },
     opened: { scratch: "written", project: denied, elsewhere: denied, guided: true },
