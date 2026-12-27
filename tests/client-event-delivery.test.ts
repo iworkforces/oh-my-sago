@@ -22,7 +22,7 @@ import type {
 } from "@opencode/client";
 import { EventQueue, type NativeEvent } from "../src/client/event-queue.js";
 import type { LegacyEvent } from "../src/client/events.js";
-import { todoCheckpointKey } from "../src/client/todos.js";
+import { todoCheckpointKey, writtenTodosKey } from "../src/client/todos.js";
 import { LegacyEventType, NativeTool, SessionEventType, TodoPriority } from "../src/enums.js";
 import { NativeSessionHook } from "../src/hooks.js";
 import { markerMetadata } from "../src/session/markers.js";
@@ -965,7 +965,9 @@ test("a failed todo checkpoint removal leaves delivery running", async () => {
     }
     return [];
   };
-  source.remove = async () => {
+  const removed: string[] = [];
+  source.remove = async (key) => {
+    removed.push(key);
     throw new Error("fixture checkpoint failure");
   };
   const errors = spyOn(console, "error").mockImplementation(() => {});
@@ -984,6 +986,7 @@ test("a failed todo checkpoint removal leaves delivery running", async () => {
     expect(firstArguments(errors)).toContain(
       "Client bridge could not remove a deleted session's todo checkpoint",
     );
+    expect(removed).toEqual([todoCheckpointKey("doomed"), writtenTodosKey("doomed")]);
   } finally {
     errors.mockRestore();
   }
