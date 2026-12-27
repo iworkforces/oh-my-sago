@@ -124,6 +124,12 @@ export function sessionRoutes(
           new URL(request.url).searchParams.get(LegacyQuery.Directory) ??
           context.location.directory;
         const { permission: rules, model, ...fields } = input;
+        // OpenCode gives a child its parent's rules only when the call names none, and OmO's `task`
+        // always names some. OpenCode's own `subagent` puts the parent's first, and so does this.
+        const inherited =
+          rules === undefined || fields.parentID === undefined
+            ? undefined
+            : (await context.session.get({ sessionID: fields.parentID }, options)).permissions;
         const session = await context.session.create(
           {
             ...fields,
@@ -136,7 +142,8 @@ export function sessionRoutes(
                     providerID: model.providerID,
                     ...(model.variant === undefined ? {} : { variant: model.variant }),
                   },
-            permissions: rules === undefined ? undefined : permissionRules(rules),
+            permissions:
+              rules === undefined ? undefined : [...(inherited ?? []), ...permissionRules(rules)],
           },
           options,
         );
