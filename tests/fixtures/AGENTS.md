@@ -108,7 +108,8 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)
   directly with JSON on stdin. It does not use the CLI harness. Each read carries OmO's
   `sisyphus_agent.tdd`, which the test takes as on when OmO leaves it unset, as OmO's task prompts
-  do. It also returns the notices the installed OmO builds and its idle time, so a candidate whose
+  do, and the permissions of its `agents`, with their `tools` turned into permissions as OmO does.
+  It also returns the notices the installed OmO builds and its idle time, so a candidate whose
   notice headers change fails, and the hooks its factory returns when set up with a client that
   answers nothing, which a test compares with `omoReturnedHooks` in both directions. It also runs
   the installed `dispatchInternalPrompt` over a stand-in bridge that answers and counts each prompt,
