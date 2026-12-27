@@ -1,6 +1,6 @@
 import { mkdir, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, parse, relative } from "node:path";
+import { isAbsolute, join, parse, relative, sep } from "node:path";
 import type { Config } from "@opencode-ai/sdk";
 import type { Plugin } from "@opencode/plugin";
 import type { SessionContext } from "@opencode/plugin/promise/session";
@@ -59,6 +59,11 @@ export async function scratchRules(): Promise<Rules> {
 
 function isScratch(rule: NativePermission | undefined, scratch: Rules): boolean {
   return scratch.some((place) => sameRule(rule, place));
+}
+
+function contains(directory: string, path: string): boolean {
+  const inner = relative(directory, path);
+  return inner.split(sep)[0] !== ".." && !isAbsolute(inner);
 }
 
 async function agentRules(
@@ -146,10 +151,8 @@ export async function registerScratch(context: Plugin.Context): Promise<() => Pr
   // matches where one of them holds the scratch directory. The root stands for no project.
   const { directory: opened, project } = context.location;
   const projects = project.directory === parse(project.directory).root ? [] : [project.directory];
-  const outside = [opened, ...projects].every((parent) => {
-    const path = relative(parent, directory);
-    return path.startsWith("..") || isAbsolute(path);
-  });
+  const own = [opened, ...projects];
+  const outside = !own.some((parent) => contains(parent, directory));
   await using scope = new AsyncDisposableStack();
   /** A session's rules in OpenCode's order, and those left without the exception. */
   const sessionRules = async (sessionID: string, agentID?: string) => {
