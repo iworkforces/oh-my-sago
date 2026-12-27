@@ -1,7 +1,7 @@
 import { dirname, join } from "node:path";
 import { expect, test } from "bun:test";
 import type { SessionInfo } from "@opencode/client";
-import { registerScratch, scratchRule } from "../src/domains/scratch.js";
+import { allowAgentScratch, registerScratch, scratchRule } from "../src/domains/scratch.js";
 
 type Rules = NonNullable<SessionInfo["permissions"]>;
 type Rule = Rules[number];
@@ -16,6 +16,18 @@ const temporary = dirname(scratch.resource);
 const [anything, denial] = [rule("*", "allow"), rule("edit", "deny")];
 const editing = ["read", "write", "edit", "patch", "execute"];
 const reading = ["read", "execute"];
+
+test.each<[string, Rules, boolean]>([
+  ["OmO's denials", [anything, denial, denial], true],
+  ["OpenCode's denial of everything", [rule("*", "deny"), rule("read", "allow"), denial], true],
+  ["edits the user allows", [anything, denial, rule("edit", "allow"), denial], true],
+  ["a question about another action", [anything, rule("shell", "ask"), denial], true],
+  ["a question about edits", [anything, denial, rule("edit", "ask"), denial], false],
+  ["a question about everything", [rule("*", "ask"), denial], false],
+  ["a denial of some edits", [anything, rule("edit", "deny", "*.env"), denial], false],
+])("an agent under %s gets the exception unless the user limits edits", (_name, rules, granted) => {
+  expect(allowAgentScratch(rules, scratch)).toEqual(granted ? [...rules, scratch] : rules);
+});
 
 /** Requests that carry tools. One that offers others than the session's turns loses their cache. */
 const requests = ["context", "generate", "compaction"];
