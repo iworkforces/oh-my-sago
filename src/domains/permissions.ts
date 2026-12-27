@@ -50,6 +50,19 @@ export function legacyAction(action: string): string {
   }
 }
 
+/**
+ * Whether OpenCode applies a rule's `pattern` to `text`: `*` stands for any text and `?` for one
+ * character, and a final ` *` may be missing.
+ */
+export function matches(text: string, pattern: string): boolean {
+  const source = pattern
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replaceAll("*", ".*")
+    .replaceAll("?", ".")
+    .replace(/ \.\*$/, "( .*)?");
+  return new RegExp(`^${source}$`, "s").test(text);
+}
+
 export function sameRule(left: NativePermission | undefined, right: NativePermission): boolean {
   return (
     left?.action === right.action &&
