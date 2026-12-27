@@ -53,6 +53,14 @@ to native OpenCode v2 registrations.
   macOS. It checks a file of the session's project by its relative path, so a project kept in the
   temp directory stays protected. The rules end in `?*`, which nobody writes by habit: omsago has to
   tell them from a user's own rules for the same place, on the agent and on the session.
+  Rules can't tell where a path leads, so on the permission hook `registerScratch` decides an edit by
+  the rules without the exception when `reachesOutside` in [scratch-files.ts](scratch-files.ts)
+  follows it through a symlink out of scratch, or into a git worktree whose repository is kept
+  elsewhere: OmO's denial refuses it, and a user's rule may ask or allow. A clone kept in scratch is
+  scratch. The exception is for files, never for a directory: OpenCode checks `worktree_remove` as
+  an edit of one and deletes whatever is in there, a project's own worktrees included.
+  Judge only an edit the exception itself allows. An approval the user saved shows in the event's
+  effect and in no rule, so judging others would ask again about what they allowed for good.
   A user's rule against edits wins. `agents.ts` puts the exception right after such an agent's own
   rules, so native rules follow it, and `allowAgentScratch` leaves it out where `omo.json` asks
   about edits or denies some. A denial of every edit there looks like OmO's own once OmO has merged
