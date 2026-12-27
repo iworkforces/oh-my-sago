@@ -55,6 +55,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   OpenCode v1 did: `temperature` and `topP` apart, every other setting in `options`.
 - `GET /session/status` rejects when its listing fails, as the todo route does for an unknown
   list: OmO reads a resolved error body as no statuses.
+- `listSessions` asks for 1000 sessions a page. OpenCode's own page holds 50 and orders them by last
+  update, so a session that updates between two pages leaves the listing, and OmO's status poll takes
+  a session it lacks for gone. Keep reading until a page is empty: a host may cap the limit.
 - `GET /session` for this bridge's own directory answers for the location of the session whose
   OmO tool call is running, when that is another location. OmO keeps the legacy client of the
   instance it set up last for its session tools and filters the list for the calling instance's
