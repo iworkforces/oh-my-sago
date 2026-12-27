@@ -35,16 +35,20 @@ async function scratchDirectory(): Promise<string> {
 }
 
 /**
- * Allows edits where agents are told to keep temporary files: in OpenCode's directory for them.
- * OpenCode checks a file by the path it was given, so the directory comes in both spellings of the
- * temp directory: macOS reaches it through a symlink. Files of the session's own project are checked
- * by their relative path, so no rule covers a project kept in there. `?*` stands for any name, as
- * `*` would, and tells these rules from a user's own for the same place.
+ * Allows edits where agents are told to keep temporary files: in OpenCode's directory for them, and
+ * in those `mktemp` makes, as OmO has them do. OpenCode checks a file by the path it was given, so
+ * each place comes in both spellings of the temp directory: macOS reaches it through a symlink, and
+ * its `mktemp` prints that one. Files of the session's own project are checked by their relative
+ * path, so no rule covers a project kept in there. `?*` stands for any name, as `*` would, and tells
+ * these rules from a user's own for the same place.
  */
 export async function scratchRules(): Promise<Rules> {
+  const temporary = tmpdir();
   const resources = new Set([
     join(await scratchDirectory(), "?*"),
-    join(tmpdir(), "opencode", "?*"),
+    join(temporary, "opencode", "?*"),
+    join(await realpath(temporary), "tmp.?*"),
+    join(temporary, "tmp.?*"),
   ]);
   return Array.from(resources, (resource) => ({
     action: NativeAction.Edit,
@@ -121,12 +125,12 @@ export async function allowSessionScratch(
 }
 
 /**
- * What the `execute` tool also tells a session whose only edits may go in `directory`. With
- * `full_codemode`, OpenCode's description offers `Bun.write` to every agent, and none of its text
- * says which paths it refuses.
+ * What the `execute` tool also tells a session whose only edits may be scratch files, with the
+ * `directory` they belong in. With `full_codemode`, OpenCode's description offers `Bun.write` to
+ * every agent, and none of its text says which paths it refuses.
  */
 function scratchGuidance(directory: string): string {
-  return `OmO keeps this session from changing files, except for scratch files under \`${directory}\`. Put scripts, run directories and other temporary files there, also when the task names another directory for them, and report where they are. For any other path, \`Bun.write\` and the file tools fail with \`Permission denied: edit\`.`;
+  return `OmO keeps this session from changing files, except for scratch files. Put scripts, run directories and other temporary files under \`${directory}\`, also when the task names another directory for them, and report where they are. A directory from \`mktemp -d\` works too. For any other path, \`Bun.write\` and the file tools fail with \`Permission denied: edit\`.`;
 }
 
 /**
