@@ -52,15 +52,16 @@ export function legacyAction(action: string): string {
 
 /**
  * Whether OpenCode applies a rule's `pattern` to `text`: `*` stands for any text and `?` for one
- * character, and a final ` *` may be missing.
+ * character, a final ` *` may be missing, and a backslash counts as a slash.
  */
 export function matches(text: string, pattern: string): boolean {
   const source = pattern
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replaceAll("\\", "/")
+    .replace(/[.+^${}()|[\]]/g, "\\$&")
     .replaceAll("*", ".*")
     .replaceAll("?", ".")
     .replace(/ \.\*$/, "( .*)?");
-  return new RegExp(`^${source}$`, "s").test(text);
+  return new RegExp(`^${source}$`, "s").test(text.replaceAll("\\", "/"));
 }
 
 export function sameRule(left: NativePermission | undefined, right: NativePermission): boolean {
