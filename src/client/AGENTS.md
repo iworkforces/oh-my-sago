@@ -117,6 +117,13 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 - A failed or slow seed doesn't fail startup. It retries from the queue, and until one succeeds a
   resync runs as a silent seed. One session's failed read or lookup retries that session alone,
   and a failed todo checkpoint removal is only logged; neither ends the resync or delivery.
+- OpenCode writes a compaction summary in the background long before the compaction that may use it,
+  through the same compaction hook, and announces nothing for it. OmO's compacting hook then counts
+  the session as compacting and ignores its model errors, so its model fallback stays off. The
+  bridge's own compaction hook runs after OmO's and queues `session.compaction.ended` for a request
+  whose records show no running compaction (`runningCompaction`). Queue it before that read answers:
+  a compaction the read misses then starts behind it, and OmO counts that one. Never send
+  `session.compacted` for a background summary: OmO's other hooks act on it.
 - A subagent watch never waits past `watchMs` and never rejects for a stop or an abort: it answers
   the unchanged or current snapshot. Until a seed succeeds it answers like `subagents`, and the
   seed's success changes the cursor of every watch held for it.
