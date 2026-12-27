@@ -8,6 +8,7 @@ import { promptRoutes, SessionPermissionWrites } from "../src/client/prompts.js"
 import { sessionRoutes } from "../src/client/session-routes.js";
 import { BackgroundWaits, IdleHolds, SessionRetries } from "../src/client/sessions.js";
 import { ClientSessionState } from "../src/client/state.js";
+import { scratchRule } from "../src/domains/scratch.js";
 import { SessionOperation } from "../src/enums.js";
 import { hostRecords } from "./fixtures/client-plugin/history-records.js";
 
@@ -144,6 +145,92 @@ test("concurrent legacy prompts preserve both disjoint tool denials", async () =
     { action: "edit", resource: "*", effect: "deny" },
   ]);
 });
+
+type Rules = NonNullable<SessionInfo["permissions"]>;
+
+const scratch = await scratchRule();
+const denial: Rules[number] = { action: "edit", resource: "*", effect: "deny" };
+const envDenial: Rules[number] = { action: "edit", resource: "*.env", effect: "deny" };
+const allowing: Rules[number] = { action: "*", resource: "*", effect: "allow" };
+const asking: Rules[number] = { action: "*", resource: "*", effect: "ask" };
+const unasked: Rules[number] = { action: "question", resource: "*", effect: "deny" };
+
+test.each<[string, { agent?: Rules; session?: Rules; tools?: Record<string, boolean> }, Rules]>([
+  ["no rule", {}, [denial, scratch]],
+  ["an agent without the exception", { agent: [allowing] }, [denial]],
+  ["an agent rule that allows everything", { agent: [scratch, allowing] }, [denial, scratch]],
+  ["an agent rule that asks about everything", { agent: [scratch, asking] }, [denial]],
+  ["an agent denial of some edits", { agent: [scratch, envDenial] }, [denial]],
+  [
+    "an agent denial of another action",
+    { agent: [scratch, { action: "shell", resource: "*", effect: "deny" }] },
+    [denial, scratch],
+  ],
+  ["a session rule that allows everything", { session: [allowing] }, [allowing, denial, scratch]],
+  ["a session rule that asks about everything", { session: [asking] }, [asking, denial]],
+  [
+    "a session rule that asks about every edit",
+    { session: [{ ...asking, action: "edit" }] },
+    [{ ...asking, action: "edit" }, denial],
+  ],
+  ["a session denial of some edits", { session: [envDenial] }, [envDenial, denial]],
+  ["a session OmO denied before the exception", { session: [denial, denial] }, [denial, scratch]],
+  // OmO continues a child with toggles that leave edits out.
+  [
+    "such a session, continued",
+    { session: [denial, denial], tools: { question: false } },
+    [denial, denial, unasked, scratch],
+  ],
+  [
+    "an agent rule newer than the session's exception, continued",
+    { agent: [scratch, asking], session: [denial, scratch], tools: { question: false } },
+    [denial, unasked],
+  ],
+  ["no denial of edits", { tools: { question: false } }, [unasked]],
+])(
+  "with %s, repeated prompts from OmO settle on one set of rules",
+  async (
+    _name,
+    { agent = [scratch], session: earlier = [], tools = { write: false, edit: false } },
+    settled,
+  ) => {
+    let rules = earlier;
+    const host = {
+      location: session.location,
+      agent: { list: async () => ({ data: [{ id: "explore", permissions: agent }] }) },
+      session: {
+        get: async () => ({ ...session, agent: "explore", permissions: rules }),
+        update: async ({ permissions }: { permissions: Rules }) => {
+          rules = permissions;
+        },
+        prompt: async () => ({ id: "admitted" }),
+      },
+    };
+    await Reflect.apply(
+      async (context: Plugin.Context) => {
+        const route = promptRoutes(context, new ClientSessionState(), new IdleHolds());
+        const send = async (text: string) => {
+          const request = new Request("http://omsago.invalid/", {
+            method: "POST",
+            body: JSON.stringify({
+              tools,
+              parts: [{ type: "text", text }],
+            }),
+          });
+          const response = await route(request, session.id, SessionOperation.PromptAsync);
+          expect(response.status).toBe(204);
+          return rules;
+        };
+        const first = await send("first");
+        expect(first).toEqual(settled);
+        // The same rules again are not written.
+        expect(await send("continued")).toBe(first);
+      },
+      undefined,
+      [host],
+    );
+  },
+);
 
 test("a running assistant streams into its last empty text, last unfinished reasoning and running tools", () => {
   expect(
