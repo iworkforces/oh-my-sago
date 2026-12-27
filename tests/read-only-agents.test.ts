@@ -240,5 +240,15 @@ test("OmO's read-only agents write scratch files, and other files only where the
       obsolete: naming("/obsolete"),
       guided: true,
     },
+    unrestricted: {
+      spelled: "written",
+      made: "written",
+      resolved: "written",
+      clone: "written",
+      worktree: "written",
+      link: "written",
+      obsolete: "removed",
+      guided: false,
+    },
   });
 }, 110_000);

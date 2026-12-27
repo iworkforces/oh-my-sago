@@ -148,5 +148,6 @@ const results = {
     { action: NativeAction.Edit, resource: "*", effect: Ask },
   ]),
   places: await delegated(Explore, places),
+  unrestricted: await opened(sisyphus.id, places),
 };
 console.log(JSON.stringify(results));
