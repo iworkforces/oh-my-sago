@@ -1,4 +1,4 @@
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, test } from "bun:test";
 import type { SessionInfo } from "@opencode/client";
 import { registerScratch, scratchRule } from "../src/domains/scratch.js";
@@ -86,3 +86,17 @@ test.each<[string, Rules, Rules, string[], boolean]>([
     expect(await offer(agent, session)).toEqual(each({ tools, guided }));
   },
 );
+
+test("only a request that can write scratch files is told about them", async () => {
+  const rules = [anything, denial, scratch];
+  const quiet = each({ tools: reading, guided: false });
+  // Without `full_codemode`, a script has no `Bun.write`.
+  expect(await offer(rules, [], { execute: "Run JavaScript." })).toEqual(quiet);
+  // OpenCode checks a file in the session's directory or project by its relative path.
+  expect(await offer(rules, [], { directory: temporary })).toEqual(quiet);
+  expect(await offer(rules, [], { directory: "/" })).toEqual(quiet);
+  expect(await offer(rules, [], { project: dirname(temporary) })).toEqual(quiet);
+  expect(await offer(rules, [], { directory: join(temporary, "app") })).toEqual(
+    each({ tools: reading, guided: true }),
+  );
+});
