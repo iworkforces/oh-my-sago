@@ -175,12 +175,15 @@ export function idleError(
 
 export function assistantEntry(session: SessionInfo, entry: ProjectedAssistant): LegacyAssistant {
   const { parentID } = entry;
-  const variant =
-    entry.kind === RecordType.Assistant ? entry.record.model.variant : entry.model?.variant;
+  const { agent, model } = entry.kind === RecordType.Assistant ? entry.record : entry;
+  // OmO reads the agent and the variant when it continues a task, even though the legacy SDK omits
+  // both: without the agent it leaves out that agent's own tool restrictions.
   const base = {
     id: entry.record.id,
     sessionID: session.id,
-    ...(variant === undefined ? {} : { variant }),
+    mode: agent,
+    agent,
+    ...(model?.variant === undefined ? {} : { variant: model.variant }),
   };
   const path = { cwd: session.location.directory, root: session.location.directory };
   switch (entry.kind) {
@@ -192,7 +195,6 @@ export function assistantEntry(session: SessionInfo, entry: ProjectedAssistant):
           time: { created: record.time.created, completed: record.time.created },
           role: MessageRole.Assistant,
           parentID,
-          mode: entry.agent,
           modelID: entry.model?.id ?? "",
           providerID: entry.model?.providerID ?? "",
           path,
@@ -212,7 +214,6 @@ export function assistantEntry(session: SessionInfo, entry: ProjectedAssistant):
         parentID,
         providerID: record.model.providerID,
         modelID: record.model.id,
-        mode: record.agent,
         path,
         cost: record.cost ?? 0,
         tokens: record.tokens ?? emptyTokens(),
