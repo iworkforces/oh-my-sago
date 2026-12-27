@@ -43,6 +43,22 @@ to native OpenCode v2 registrations.
   `legacyAction` maps native actions back for `permission.ask`. It also owns `placeGlobal`, and
   `matches`, which follows OpenCode's own rule patterns. Keep invalid agent-level rules as errors so
   `agents.ts` can remove the invalid agent.
+- [scratch.ts](scratch.ts) lets the agents OmO keeps from editing, Explore, Oracle, Metis and Momus
+  under every ID `roleIDs` finds, write scratch files. OmO denies them every edit, OpenCode checks
+  `Bun.write` in Code Mode as an edit too, and its instructions tell every agent to keep temporary
+  files in its own temp directory. Keep the exception to that one directory: projects and worktrees
+  also live in the system's. OpenCode checks a file by the path it was given, so the rule uses the
+  real path those instructions name, and macOS's `/var` spelling of it stays denied. It checks a
+  file of the session's project by its relative path, so a project kept in the temp directory stays
+  protected.
+  A user's rule against edits wins. `agents.ts` puts the exception right after such an agent's own
+  rules, so native rules follow it, and `allowAgentScratch` leaves it out where `omo.json` asks
+  about edits or denies some. A denial of every edit in `omo.json` looks like OmO's own, so a user
+  who wants no scratch files either needs a native rule.
+  Under the exception OpenCode would offer the edit tools again, so `registerScratch` hides them
+  from each request and names the directory in the `execute` description. It decides from the
+  agent's rules and then the session's, never from the prompt: a later prompt may carry no `tools`,
+  and a user's rule can let the same agent edit anywhere.
 - [commands.ts](commands.ts) validates agent and model switches via [model.ts](../session/model.ts)
   before changing the session. Match native text-only expansion and outer trimming before the hook
   via [command-expansion.ts](command-expansion.ts).
