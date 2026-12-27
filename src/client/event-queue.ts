@@ -77,6 +77,8 @@ export interface CatchUpRetry {
 }
 /** A held child's idle, announced before its turn ends; see `IdleHolds`. */
 type Early = { readonly early: string };
+/** A session whose compaction summary was just requested, and whether in the background. */
+type LaneEnded = { readonly laneEnded: string; readonly background: Promise<boolean> };
 /** A pending retry whose time has passed; see `SessionRetries.onExpire`. */
 export interface ExpiredRetry {
   readonly sessionID: string;
@@ -88,6 +90,7 @@ export type Queued =
   | typeof refresh
   | Resync
   | Early
+  | LaneEnded
   | { readonly catchUpRetry: CatchUpRetry }
   | { readonly expireRetry: ExpiredRetry };
 

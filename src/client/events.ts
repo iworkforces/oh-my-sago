@@ -63,7 +63,12 @@ import { SubagentProjection, subagentSnapshot, type SubagentSnapshot } from "./s
 import { forSession } from "./toast-session.js";
 import { TodoLedger } from "./todo-ledger.js";
 import { copiedRecord } from "./todo-source.js";
-import { checkpointTodos, currentTodoUpdate, todoCheckpointKey } from "./todos.js";
+import {
+  checkpointTodos,
+  currentTodoUpdate,
+  runningCompaction,
+  todoCheckpointKey,
+} from "./todos.js";
 
 /** The part of OpenCode's `/goal` RPC the bridge reads. */
 const goalRpc = Rpc.define({
@@ -101,8 +106,9 @@ const defaultBounds: EventBounds = {
 
 /**
  * v1 todos carry no `id`; OmO keys them by content and priority. The legacy SDK defines no
- * compaction start or failure, but OmO's compaction registry reads both, by session only. Nor does it
- * define the part delta OmO reads as streaming activity, which takes the shape of later SDKs.
+ * compaction start, end or failure, but OmO's compaction registry reads them, by session only. Nor
+ * does it define the part delta OmO reads as streaming activity, which takes the shape of later
+ * SDKs.
  */
 export type LegacyEvent =
   | Exclude<Event, EventTodoUpdated>
@@ -121,6 +127,7 @@ export type LegacyEvent =
   | {
       type:
         | typeof LegacyEventType.SessionCompactionStarted
+        | typeof LegacyEventType.SessionCompactionEnded
         | typeof LegacyEventType.SessionCompactionFailed;
       properties: { sessionID: string };
     };
@@ -1211,6 +1218,13 @@ export function clientEvents(
               } else if ("early" in item) {
                 await deliver(events.splice(0));
                 await announceHeld(item.early);
+              } else if ("laneEnded" in item) {
+                await deliver(events.splice(0));
+                if (await item.background)
+                  await emit(item.laneEnded, {
+                    type: LegacyEventType.SessionCompactionEnded,
+                    properties: { sessionID: item.laneEnded },
+                  });
               } else if (item.type === SessionEventType.PermissionAsked) {
                 await deliver(events.splice(0));
                 await permissionWait(item);
@@ -1287,18 +1301,45 @@ export function clientEvents(
         await hold(event.sessionID);
       });
       registering.defer(idleHook.dispose);
-      const todoHook = await context.session.hook(NativeSessionHook.Compaction, async (request) => {
-        try {
-          await raceAbort(signal, checkpointTodos(context, request, options));
-        } catch (error) {
-          if (!stopped(error))
-            console.warn("Client bridge could not checkpoint native todos", {
-              sessionID: request.sessionID,
-              error,
-            });
-        }
-      });
-      registering.defer(todoHook.dispose);
+      const compactionHook = await context.session.hook(
+        NativeSessionHook.Compaction,
+        async (request) => {
+          const { sessionID } = request;
+          const reading = raceAbort(
+            signal,
+            Promise.all([
+              context.session.get({ sessionID }, options),
+              context.session.context({ sessionID }, options),
+            ]),
+          );
+          // OmO's compacting hook, which ran before this one, counts the session as compacting until
+          // an event ends that, and ignores its model errors. OpenCode announces nothing for a
+          // background summary, and the session works on beside it. Queued before the read answers,
+          // so the start of a compaction the read misses comes after this end and counts again.
+          enqueue({
+            laneEnded: sessionID,
+            background: reading.then(
+              ([session, records]) => owns(session) && runningCompaction(records) === undefined,
+              () => false,
+            ),
+          });
+          try {
+            const [session, records] = await reading;
+            if (!owns(session)) return;
+            await raceAbort(
+              signal,
+              checkpointTodos(context.storage, request, session, records, options),
+            );
+          } catch (error) {
+            if (!stopped(error))
+              console.warn("Client bridge could not checkpoint native todos", {
+                sessionID,
+                error,
+              });
+          }
+        },
+      );
+      registering.defer(compactionHook.dispose);
       if (notices) {
         const tracker = new QueuedStarts(context, signal);
         const startHook = await context.session.hook(NativeSessionHook.Context, (event) =>

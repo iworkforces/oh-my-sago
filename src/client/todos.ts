@@ -101,21 +101,27 @@ async function nativeList(
   return source === undefined ? undefined : await sourceList(source, readStored);
 }
 
-/** Capture the visible native list before this compaction hides its source records. */
-export async function checkpointTodos(
-  context: Plugin.Context,
-  request: Pick<SessionCompaction, "sessionID" | "messages">,
-  options: Options,
-): Promise<void> {
-  const { sessionID } = request;
-  const [session, records] = await Promise.all([
-    context.session.get({ sessionID }, options),
-    context.session.context({ sessionID }, options),
-  ]);
-  if (session.location.directory !== context.location.directory) return;
-  const boundary = records.findLast(
+/**
+ * The compaction these records show running. A compaction request without one asks for a summary
+ * OpenCode writes in the background, long before the compaction that may use it.
+ */
+export function runningCompaction(
+  records: readonly SessionMessageInfo[],
+): SessionMessageInfo | undefined {
+  return records.findLast(
     (r) => r.type === RecordType.Compaction && r.status === CompactionStatus.Running,
   );
+}
+
+/** Capture the visible native list before this compaction hides its source records. */
+export async function checkpointTodos(
+  storage: Plugin.Context["storage"],
+  request: Pick<SessionCompaction, "messages">,
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[],
+  options: Options,
+): Promise<void> {
+  const boundary = runningCompaction(records);
   // A background compaction request ends before the measured assistant used as its anchor.
   const prefix =
     boundary === undefined ? new Set(request.messages.map((message) => message.id)) : undefined;
@@ -134,7 +140,7 @@ export async function checkpointTodos(
           );
   const captured = boundary ?? anchor;
   if (captured === undefined) return;
-  const stored = await readCheckpoints(context.storage, sessionID);
+  const stored = await readCheckpoints(storage, session.id);
   const source = anchor === undefined ? records : records.slice(0, records.indexOf(anchor));
   const todos = await nativeList(session, source, () => stored);
   if (todos === undefined) return;
@@ -144,8 +150,8 @@ export async function checkpointTodos(
   const effective = completed === undefined ? undefined : checkpointAt(completed, stored);
   // A failed, interrupted, or unused candidate does not replace the effective boundary.
   options.signal.throwIfAborted();
-  await context.storage.set(
-    todoCheckpointKey(sessionID),
+  await storage.set(
+    todoCheckpointKey(session.id),
     completed === undefined || effective === undefined
       ? [candidate]
       : [{ boundaryID: completed.id, todos: effective }, candidate],
