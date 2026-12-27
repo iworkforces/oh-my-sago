@@ -49,28 +49,25 @@ await using host = await cliHost(
 const native = OpenCode.make({ baseUrl: host.url, fetch: host.locationFetch });
 const { tmp } = (await native.server.info()).paths;
 
-const files = (name: string) => ({
+type Files = Readonly<Record<string, string>>;
+const files = (name: string): Files => ({
   scratch: join(tmp, name, "probe.txt"),
   project: join(directory, "src", `${name}.txt`),
   elsewhere: join(dirname(tmp), name, "probe.txt"),
 });
-const turn = async (agent: string, text: string) => {
+const open = async (agent: string) =>
+  (await native.session.create({ location: { directory }, agent, model: testModel })).id;
+const turn = async (sessionID: string, text: string) => {
   const options = { signal: AbortSignal.timeout(40_000) };
-  const { id } = await native.session.create({
-    location: { directory },
-    agent,
-    model: testModel,
-  });
-  await native.session.prompt({ sessionID: id, text }, options);
-  await native.experimental.session.wait({ sessionID: id }, options);
-  return id;
+  await native.session.prompt({ sessionID, text }, options);
+  await native.experimental.session.wait({ sessionID }, options);
 };
 const parts = async (sessionID: string) =>
   (await native.session.context({ sessionID }, { signal: AbortSignal.timeout(20_000) })).flatMap(
     (record) => (record.type === "assistant" ? record.content : []),
   );
 /** What the session's script reported for each file, once the disk agrees with it. */
-const outcomes = async (sessionID: string, name: string) => {
+const outcomes = async (sessionID: string, targets: Files) => {
   const content = await parts(sessionID);
   const detail = JSON.stringify(content);
   const script = content.find(
@@ -80,7 +77,7 @@ const outcomes = async (sessionID: string, name: string) => {
   const [output] = script.state.content;
   assert.ok(output?.type === "text", detail);
   const written = z.record(z.string(), z.string()).parse(JSON.parse(output.text));
-  for (const [kind, file] of Object.entries(files(name)))
+  for (const [kind, file] of Object.entries(targets))
     assert.equal(await Bun.file(file).exists(), written[kind] === "written", detail);
   // The scripted model ends its turn with the description it got for `execute`.
   const description = content.findLast((part) => part.type === PartKind.Text);
@@ -89,27 +86,27 @@ const outcomes = async (sessionID: string, name: string) => {
 };
 const sisyphus = (await agents(host)).find(({ id }) => id.toLowerCase().startsWith(Sisyphus));
 assert.ok(sisyphus);
-const opened = async (agent: string, name: string) =>
-  outcomes(await turn(agent, `fixture-write ${JSON.stringify(files(name))}`), name);
-const delegated = async (agent: string, name: string) => {
-  const parent = await turn(
-    sisyphus.id,
-    `fixture-delegate ${agent} ${JSON.stringify(files(name))}`,
-  );
+const opened = async (agent: string, targets: Files) => {
+  const id = await open(agent);
+  await turn(id, `fixture-write ${JSON.stringify(targets)}`);
+  return outcomes(id, targets);
+};
+const delegated = async (agent: string, targets: Files) => {
+  const parent = await open(sisyphus.id);
+  await turn(parent, `fixture-delegate ${agent} ${JSON.stringify(targets)}`);
   const children = z
     .object({ data: z.array(z.object({ id: z.string(), parentID: z.string().optional() })) })
     .parse(await host.request("/api/session"))
     .data.filter(({ parentID }) => parentID === parent);
   assert.equal(children.length, 1, JSON.stringify({ children, parent: await parts(parent) }));
-  return outcomes(z.string().parse(children[0]?.id), name);
+  return outcomes(z.string().parse(children[0]?.id), targets);
 };
-console.log(
-  JSON.stringify({
-    runtime: host.runtime,
-    delegated: await delegated(Explore, "delegated"),
-    opened: await opened(Metis, "opened"),
-    userAllowed: await opened(Explore, "user-allowed"),
-    userDenied: await opened(Momus, "user-denied"),
-    userAsked: await delegated(Oracle, "user-asked"),
-  }),
-);
+const results = {
+  runtime: host.runtime,
+  delegated: await delegated(Explore, files("delegated")),
+  opened: await opened(Metis, files("opened")),
+  userAllowed: await opened(Explore, files("user-allowed")),
+  userDenied: await opened(Momus, files("user-denied")),
+  userAsked: await delegated(Oracle, files("user-asked")),
+};
+console.log(JSON.stringify(results));
