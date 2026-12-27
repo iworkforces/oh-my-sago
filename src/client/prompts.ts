@@ -148,6 +148,22 @@ export function promptRoutes(
     if (!isBusy(session) && !records.some((record) => record.id === id))
       await context.session.interrupt({ sessionID, resume: true }, options);
   };
+  /**
+   * The id to admit a prompt under, or undefined for a new one. OmO's model fallback aborts a
+   * failing turn and prompts its user message again under that message's id, which OpenCode 1 ran
+   * again. OpenCode 2.6.5 returns a message it holds and starts nothing, so a message a turn took
+   * in goes out as a new one.
+   */
+  const admissionID = async (
+    sessionID: string,
+    messageID: string | undefined,
+    options: { signal: AbortSignal },
+  ): Promise<string | undefined> => {
+    if (messageID === undefined) return undefined;
+    const records = await context.session.context({ sessionID }, options);
+    options.signal.throwIfAborted();
+    return records.some((record) => record.id === messageID) ? undefined : messageID;
+  };
   return async (
     request: Request,
     sessionID: string,
@@ -277,9 +293,10 @@ export function promptRoutes(
       });
       options.signal.throwIfAborted();
     }
+    const messageID = await admissionID(sessionID, input.messageID, options);
     const { text, files, agents, annotatedParts, annotations } = promptParts(
       input.parts,
-      input.messageID,
+      messageID,
     );
     const wake = input.noReply !== true || awaitsReply(text);
     const prompt = {
@@ -316,7 +333,7 @@ export function promptRoutes(
       return new Response(null, { status: 204 });
     }
     const admission = await context.session.prompt(
-      { ...prompt, ...(input.messageID === undefined ? {} : { id: input.messageID }) },
+      { ...prompt, ...(messageID === undefined ? {} : { id: messageID }) },
       options,
     );
     if (!holds.prompted(sessionID, text) && wake && !prompt.resume)
