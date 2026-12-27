@@ -97,12 +97,18 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
 - [Read-only agents](../read-only-agents.test.ts) run the
   [scratch scenario](read-only-agents-scenario.ts) with `full_codemode` and, as on macOS, a
   symlinked `TMPDIR`. In each case an agent calls `Bun.write` on a scratch file, a project file and
-  another temp file, and the scenario checks the disk against what the script reported. Explore
-  runs through `task` and on its own under a native rule that allows everything, Metis on its own
-  without a user's rule, Momus on its own under a native denial of every edit, and Oracle through
-  `task` with `edit: ask` in `omo.json`. The [scripted model](read-only-agents-plugin/) ends its
-  turn with the `execute` description it got, so the scenario sees who was told about the
-  directory, never the wording.
+  another temp file, and the scenario checks the disk against what the script reported. Under a
+  native rule that allows everything, Explore, Metis and a renamed Momus run through `task`, and
+  Explore also on its own. Metis runs on its own without a user's rule and Momus under a native
+  denial of every edit. Oracle runs through `task` with `edit: deny` in `omo.json`, and one more
+  Explore under a parent session that asks about edits. Explore and an unrestricted Sisyphus also
+  write to both spellings of the temp directory, `mktemp` directories, and a clone, a worktree and a
+  symlink of the workspace kept in scratch, and remove a second worktree: only the last three refuse
+  Explore. The first child is continued at the end and must keep the session rules it started with.
+  The [scripted model](read-only-agents-plugin/) repeats a `task` call that OmO's prompt gate
+  refused, since that gate holds a child for two seconds after its prompt. It ends its turn with the
+  `execute` description it got, so the scenario sees who was told about the directory, never the
+  wording.
 - [Formatter coverage](../formatter.test.ts) uses the [edit scenario](formatter-scenario.ts)
   to distinguish a native formatter run from a no-op and an OmO hashline edit.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)
