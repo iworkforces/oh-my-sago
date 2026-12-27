@@ -3,6 +3,7 @@ import { expect, spyOn, test, vi } from "bun:test";
 import type {
   OpenCodeEvent,
   PermissionAsked,
+  SessionCompactionStarted,
   SessionForked,
   SessionInfo,
   SessionMessageAssistant,
@@ -23,6 +24,7 @@ import { EventQueue, type NativeEvent } from "../src/client/event-queue.js";
 import type { LegacyEvent } from "../src/client/events.js";
 import { todoCheckpointKey } from "../src/client/todos.js";
 import { LegacyEventType, NativeTool, SessionEventType, TodoPriority } from "../src/enums.js";
+import { NativeSessionHook } from "../src/hooks.js";
 import { markerMetadata } from "../src/session/markers.js";
 import { EventSource, eventSession } from "./fixtures/client-plugin/event-source.js";
 import { idleOf } from "./fixtures/client-plugin/events.js";
@@ -119,6 +121,15 @@ function renamed(sessionID: string): SessionRenamed {
     type: SessionEventType.Renamed,
     durable: durable(sessionID),
     data: { sessionID, title: "renamed" },
+  };
+}
+
+function compactionStarted(sessionID: string): SessionCompactionStarted {
+  return {
+    ...base(),
+    type: SessionEventType.CompactionStarted,
+    durable: durable(sessionID),
+    data: { sessionID, reason: "auto" },
   };
 }
 
@@ -1769,6 +1780,65 @@ test("a list that moves behind a compaction checkpoint is not sent again, and a 
     checkpoint = [{ boundaryID: "second-boundary", todos: longer }];
     const changed = await gap({ ...session, title: "again", time: { created: 0, updated: 12 } });
     expect(todosOf(changed, "todo")).toEqual([legacyTodos(longer)]);
+  });
+});
+
+test("a background summary ends the compaction OmO took it for, and a running compaction does not", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("background"), eventSession("compacting"));
+  const running: SessionMessageInfo = {
+    id: "boundary",
+    type: "compaction",
+    status: "running",
+    reason: "auto",
+    summary: "",
+    time: { created: 3 },
+  };
+  source.read = async (id) => [user("asked", 1), ...(id === "compacting" ? [running] : [])];
+  await source.run(async () => {
+    for (const sessionID of ["compacting", "background"])
+      await source.hooks.get(NativeSessionHook.Compaction)?.({ sessionID, messages: [] });
+    await source.log.until(
+      (event) => event.type === LegacyEventType.SessionCompactionEnded,
+      "the end of the background request",
+    );
+    expect(source.log.since(0)).toEqual([
+      { type: LegacyEventType.SessionCompactionEnded, properties: { sessionID: "background" } },
+    ]);
+  });
+});
+
+test("a background summary requested before a compaction starts does not end that compaction", async () => {
+  const source = new EventSource();
+  source.sessions.push(eventSession("compacting"));
+  const asked = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<SessionMessageInfo[]>();
+  source.read = async () => {
+    asked.resolve();
+    return await answer.promise;
+  };
+  await source.run(async () => {
+    const request = source.hooks.get(NativeSessionHook.Compaction)?.({
+      sessionID: "compacting",
+      messages: [],
+    });
+    await asked.promise;
+    // The request reads its records before the compaction starts and hears back after.
+    await source.send(compactionStarted("compacting"));
+    answer.resolve([user("asked", 1)]);
+    await request;
+    await source.log.until(
+      (event) => event.type === LegacyEventType.SessionCompactionEnded,
+      "the end of the background request",
+    );
+    await source.log.until(
+      (event) => event.type === LegacyEventType.SessionCompactionStarted,
+      "the start of the compaction",
+    );
+    expect(source.log.since(0).map(({ type }) => type)).toEqual([
+      LegacyEventType.SessionCompactionEnded,
+      LegacyEventType.SessionCompactionStarted,
+    ]);
   });
 });
 
