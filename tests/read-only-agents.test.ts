@@ -230,5 +230,15 @@ test("OmO's read-only agents write scratch files, and other files only where the
     userDenied: { scratch: denied, project: denied, elsewhere: denied, guided: false },
     configDenied: { scratch: denied, project: denied, elsewhere: denied, guided: false },
     parentAsked: { scratch: denied, project: denied, elsewhere: denied, guided: false },
+    places: {
+      spelled: "written",
+      made: "written",
+      resolved: "written",
+      clone: "written",
+      worktree: naming("/workspace/.git/worktrees/worktree"),
+      link: naming("/workspace/probe.txt"),
+      obsolete: naming("/obsolete"),
+      guided: true,
+    },
   });
 }, 110_000);

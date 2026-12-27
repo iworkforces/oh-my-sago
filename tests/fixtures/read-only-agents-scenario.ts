@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { symlink } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, realpath, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/client";
@@ -27,6 +28,13 @@ await writeOmoConfig(directory, {
   [Metis]: {},
   [Momus]: { displayName: renamed },
 });
+const git = (...args: string[]) => {
+  const identity = ["-c", "user.name=fixture", "-c", "user.email=fixture@omsago.invalid"];
+  const { exitCode, stderr } = Bun.spawnSync(["git", ...identity, "-C", directory, ...args]);
+  assert.equal(exitCode, 0, stderr.toString());
+};
+git("init");
+git("commit", "--allow-empty", "--message", "fixture");
 // macOS reaches its temp directory through a symlink, and OpenCode tells agents the real path.
 const linked = join(dirname(directory), "linked-tmp");
 await symlink(z.string().min(1).parse(process.env["TMPDIR"]), linked);
@@ -84,8 +92,10 @@ const outcomes = async (sessionID: string, targets: Files) => {
   const [output] = script.state.content;
   assert.ok(output?.type === "text", detail);
   const written = z.record(z.string(), z.string()).parse(JSON.parse(output.text));
-  for (const [kind, file] of Object.entries(targets))
-    assert.equal(await Bun.file(file).exists(), written[kind] === "written", detail);
+  for (const [kind, path] of Object.entries(targets)) {
+    const there = path.endsWith("/") ? written[kind] !== "removed" : written[kind] === "written";
+    assert.equal(existsSync(path), there, detail);
+  }
   // The scripted model ends its turn with the description it got for `execute`.
   const description = content.findLast((part) => part.type === PartKind.Text);
   assert.ok(description?.type === PartKind.Text, detail);
@@ -108,6 +118,23 @@ const delegated = async (agent: string, targets: Files, permissions?: NativePerm
   assert.equal(children.length, 1, JSON.stringify({ children, parent: await parts(parent) }));
   return outcomes(z.string().parse(children[0]?.id), targets);
 };
+
+const made = await mkdtemp(join(linked, "tmp."));
+git("clone", directory, join(tmp, "clone"));
+git("worktree", "add", join(tmp, "worktree"));
+git("worktree", "add", join(made, "obsolete"));
+await symlink(directory, join(tmp, "link"));
+// macOS spells the directories of `mktemp` as the first two here, through the link.
+const places: Files = {
+  spelled: join(linked, "opencode", "spelled.txt"),
+  made: join(made, "probe.txt"),
+  resolved: join(await realpath(await mkdtemp(join(linked, "tmp."))), "probe.txt"),
+  clone: join(tmp, "clone", "probe.txt"),
+  worktree: join(tmp, "worktree", "probe.txt"),
+  link: join(tmp, "link", "probe.txt"),
+  obsolete: join(made, "obsolete/"),
+};
+
 const results = {
   runtime: host.runtime,
   delegated: await delegated(Explore, files("delegated")),
@@ -120,5 +147,6 @@ const results = {
   parentAsked: await delegated(Explore, files("parent-asked"), [
     { action: NativeAction.Edit, resource: "*", effect: Ask },
   ]),
+  places: await delegated(Explore, places),
 };
 console.log(JSON.stringify(results));

@@ -2,10 +2,19 @@ import { ContentKind, LegacyTool, MessageRole, NativeTool } from "../../../src/e
 import { call } from "../provider-plugin/planning.js";
 import { answer, scriptedProvider } from "../scripted-provider.js";
 
-/** Tries to write each file as models do with full Code Mode, and reports what came of it. */
+/**
+ * Tries to write each file as models do with full Code Mode, and reports what came of it. A path
+ * that ends in a slash is a worktree to remove instead.
+ */
 const writing = (files: string) => `
 const write = async (path) => {
   try {
+    if (path.endsWith("/")) {
+      // OpenCode removes only a worktree it has listed.
+      await tools.opencode.worktree_list();
+      await tools.opencode.worktree_remove({ directory: path, force: true });
+      return "removed";
+    }
     await Bun.write(path, "probe");
     return "written";
   } catch (error) {
