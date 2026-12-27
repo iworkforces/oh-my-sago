@@ -332,6 +332,7 @@ export const NativeAction = {
   Subagent: "subagent",
   Skill: "skill",
   Execute: "execute",
+  ExternalDirectory: "external_directory",
   GenerateImage: "generate_image",
   GenerateVideo: "generate_video",
 } as const;

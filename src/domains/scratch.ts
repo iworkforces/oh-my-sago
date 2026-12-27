@@ -1,9 +1,9 @@
 import { mkdir, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, parse, relative } from "node:path";
 import type { Plugin } from "@opencode/plugin";
 import type { SessionContext } from "@opencode/plugin/promise/session";
-import { NativeAction, PermissionEffect } from "../enums.js";
+import { NativeAction, NativeTool, PermissionEffect } from "../enums.js";
 import { NativeSessionHook } from "../hooks.js";
 import { matches, nativeAction, type NativePermission, sameRule } from "./permissions.js";
 
@@ -48,13 +48,31 @@ function deniesEdits(rules: readonly NativePermission[]): boolean {
 }
 
 /**
- * Keeps the edit tools from every request of a session that may edit nothing but scratch files.
- * OpenCode hides the edit tools only from a session denied every edit, so the exception alone would
- * bring them back. The rules decide, not the agent or the prompt: a later prompt may carry no
- * tools, and a user's rule can let the same agent edit anywhere.
+ * What the `execute` tool also tells a session whose only edits may go in `directory`. With
+ * `full_codemode`, OpenCode's description offers `Bun.write` to every agent, and none of its text
+ * says which paths it refuses.
+ */
+function scratchGuidance(directory: string): string {
+  return `OmO keeps this session from changing files, except for scratch files under \`${directory}\`. Put scripts, run directories and other temporary files there, also when the task names another directory for them, and report where they are. For any other path, \`Bun.write\` and the file tools fail with \`Permission denied: edit\`.`;
+}
+
+/**
+ * Keeps the edit tools from every request of a session that may edit nothing but scratch files, and
+ * tells it where those go. OpenCode hides the edit tools only from a session denied every edit, so
+ * the exception alone would bring them back. The rules decide, not the agent or the prompt: a later
+ * prompt may carry no tools, and a user's rule can let the same agent edit anywhere.
  */
 export async function registerScratch(context: Plugin.Context): Promise<() => Promise<void>> {
   const scratch = await scratchRule();
+  const directory = dirname(scratch.resource);
+  // OpenCode checks files in the session's directory or project by their relative path, so the rule
+  // never matches where one of them holds the scratch directory. The root stands for no project.
+  const { directory: opened, project } = context.location;
+  const projects = project.directory === parse(project.directory).root ? [] : [project.directory];
+  const outside = [opened, ...projects].every((parent) => {
+    const path = relative(parent, directory);
+    return path.startsWith("..") || isAbsolute(path);
+  });
   await using scope = new AsyncDisposableStack();
   const confine = async (event: SessionContext) => {
     const [agent, session] = await Promise.all([
@@ -66,6 +84,21 @@ export async function registerScratch(context: Plugin.Context): Promise<() => Pr
     if (others.length === rules.length || !deniesEdits(others)) return;
     for (const name of Object.keys(event.tools))
       if (nativeAction(name) === NativeAction.Edit) delete event.tools[name];
+    const execute = event.tools[NativeTool.Execute];
+    const external = rules.findLast(
+      ({ action, resource }) =>
+        matches(NativeAction.ExternalDirectory, action) && matches(scratch.resource, resource),
+    );
+    if (
+      execute?.description.includes("Bun.write") === true &&
+      outside &&
+      external?.effect !== PermissionEffect.Deny &&
+      sameRule(editRules(rules).at(-1), scratch)
+    )
+      event.tools[NativeTool.Execute] = {
+        ...execute,
+        description: `${execute.description}\n${scratchGuidance(directory)}`,
+      };
   };
   scope.defer((await context.session.hook(NativeSessionHook.Context, confine)).dispose);
   scope.defer((await context.session.hook(NativeSessionHook.Generate, confine)).dispose);
