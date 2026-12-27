@@ -19,6 +19,7 @@ import {
 } from "./permissions.js";
 import { errorMessage, jsonRecord } from "./value.js";
 import { planningCollaborators, type PlanningCollaborators, registerPlanning } from "./planning.js";
+import { allowAgentScratch, readOnlyAgents, scratchRules } from "./scratch.js";
 
 const modelVariant = z
   .string()
@@ -177,6 +178,7 @@ export async function registerAgents(
   context: Plugin.Context,
   config: Config,
   tools: readonly string[],
+  editDenials: ReadonlySet<string> = new Set(),
 ): Promise<Registration & { readonly tuning: AgentTuning }> {
   const selection = z.object({ default_agent: z.string().optional() }).safeParse(config);
   const requested = selection.success ? selection.data.default_agent : undefined;
@@ -213,6 +215,8 @@ export async function registerAgents(
   )
     ? (await context.model.list({ location: { directory: context.location.directory } })).data
     : [];
+  const readOnly = readOnlyAgents(config.agent, editDenials);
+  const scratch = await scratchRules();
   let collaborators: PlanningCollaborators | undefined;
   await using scope = new AsyncDisposableStack();
   const servers = await watchMcpServers(context, config, tools, () => context.agent.reload());
@@ -267,7 +271,9 @@ export async function registerAgents(
         if (settings.color !== undefined) agent.color = settings.color;
         const steps = settings.steps ?? settings.maxSteps;
         if (steps !== undefined) agent.steps = steps;
-        agent.permissions = [...head, ...tail, ...permissions];
+        const rules = [...head, ...tail, ...permissions];
+        // OmO's denial of edits would also refuse the temporary files OpenCode asks for.
+        agent.permissions = readOnly.has(name) ? allowAgentScratch(rules, scratch) : rules;
       });
     }
     collaborators = planningCollaborators(editor, config.agent);

@@ -40,8 +40,35 @@ to native OpenCode v2 registrations.
   drops, so connection state says nothing about who owns a tool. A plugin tool with plain JSON
   Schema input in a namespace named like a configured server is therefore taken for that server's.
 - [permissions.ts](permissions.ts) maps legacy actions and rule shapes to native ones, and
-  `legacyAction` maps native actions back for `permission.ask`. It also owns `placeGlobal`. Keep
-  invalid agent-level rules as errors so `agents.ts` can remove the invalid agent.
+  `legacyAction` maps native actions back for `permission.ask`. It also owns `placeGlobal`, and
+  `matches`, which follows OpenCode's own rule patterns. Keep invalid agent-level rules as errors so
+  `agents.ts` can remove the invalid agent.
+- [scratch.ts](scratch.ts) lets the agents OmO keeps from editing, Explore, Oracle, Metis and Momus
+  under every ID `roleIDs` finds, write scratch files. OmO denies them every edit, OpenCode checks
+  `Bun.write` in Code Mode as an edit too, and its instructions tell every agent to keep temporary
+  files in its own temp directory. `scratchRules` allows that directory and those `mktemp` makes
+  (`tmp.*`), which OmO's prompts ask for. Leave out the rest of the system's temp directory, where
+  projects and worktrees also live. OpenCode checks a file by the path it was given, so each place
+  has a rule for the real temp directory and one for its `TMPDIR` spelling where they differ, as on
+  macOS. It checks a file of the session's project by its relative path, so a project kept in the
+  temp directory stays protected. The rules end in `?*`, which nobody writes by habit: omsago has to
+  tell them from a user's own rules for the same place, on the agent and on the session.
+  Rules can't tell where a path leads, so on the permission hook `registerScratch` decides an edit by
+  the rules without the exception when `reachesOutside` in [scratch-files.ts](scratch-files.ts)
+  follows it through a symlink out of scratch, or into a git worktree whose repository is kept
+  elsewhere: OmO's denial refuses it, and a user's rule may ask or allow. A clone kept in scratch is
+  scratch. The exception is for files, never for a directory: OpenCode checks `worktree_remove` as
+  an edit of one and deletes whatever is in there, a project's own worktrees included.
+  Judge only an edit the exception itself allows. An approval the user saved shows in the event's
+  effect and in no rule, so judging others would ask again about what they allowed for good.
+  A user's rule against edits wins. `agents.ts` puts the exception right after such an agent's own
+  rules, so native rules follow it, and `allowAgentScratch` leaves it out where `omo.json` asks
+  about edits or denies some. A denial of every edit there looks like OmO's own once OmO has merged
+  the two, so `readOmoConfig` reports the agents it names and `readOnlyAgents` leaves them out.
+  Under the exception OpenCode would offer the edit tools again, so `registerScratch` hides them
+  from each request and names the directory in the `execute` description. It decides from the
+  agent's rules and then the session's, never from the prompt: a later prompt may carry no `tools`,
+  and a user's rule can let the same agent edit anywhere.
 - [commands.ts](commands.ts) validates agent and model switches via [model.ts](../session/model.ts)
   before changing the session. Match native text-only expansion and outer trimming before the hook
   via [command-expansion.ts](command-expansion.ts).
@@ -140,3 +167,5 @@ to native OpenCode v2 registrations.
   the host's, and a plugin's command that keeps its name across a reload.
 - [MCP restart test](../../tests/mcp-retained.test.ts) restarts a host whose server holds its
   startup. Start there for how `watchMcpServers` treats tools registered before a server connects.
+- [Read-only agents test](../../tests/read-only-agents.test.ts) has OmO's read-only agents write
+  files. Start there for what the scratch rule allows, and for how a user's rules change it.

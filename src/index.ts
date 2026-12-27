@@ -33,6 +33,12 @@ const tmuxPanesNotice = "omo.tmux-panes";
 const tmuxPanesMessage =
   "omsago: Skipping automatic tmux panes because the bridge cannot serve `opencode attach`. Tasks still report to the parent session. Set tmux.enabled to false in OmO's config to silence this warning.";
 
+// OpenCode imports an update while the running version still serves, then closes that version and
+// sets the update up. OmO is the slowest part to load, so it loads here rather than in `setup`.
+// Until the update has registered OmO's agents, OpenCode refuses the file access of any script one
+// of them is running.
+const omoPlugin = await loadOmo();
+
 const plugin: Plugin.Plugin = Plugin.define({
   id: pluginID,
   async setup(context) {
@@ -80,7 +86,6 @@ const plugin: Plugin.Plugin = Plugin.define({
         return { ...tmux, enabled: false };
       },
     };
-    const omoPlugin = await loadOmo();
     const hooks = await omoPlugin(omoInput, context.options);
     if (hooks.dispose !== undefined) stack.defer(hooks.dispose);
     const hookKeys = Object.keys(hooks);
@@ -149,6 +154,7 @@ const plugin: Plugin.Plugin = Plugin.define({
       hashline ? { ...hooks, tool: tools } : hooks,
       config.data,
       bridge.observer,
+      omo.editDenials,
     );
     stack.defer(domains.dispose);
     if (omo.tdd) stack.defer(await registerTdd(context, config.data.agent));

@@ -51,6 +51,28 @@ export function legacyAction(action: string): string {
 }
 
 /**
+ * Whether OpenCode applies a rule's `pattern` to `text`: `*` stands for any text and `?` for one
+ * character, a final ` *` may be missing, and a backslash counts as a slash.
+ */
+export function matches(text: string, pattern: string): boolean {
+  const source = pattern
+    .replaceAll("\\", "/")
+    .replace(/[.+^${}()|[\]]/g, "\\$&")
+    .replaceAll("*", ".*")
+    .replaceAll("?", ".")
+    .replace(/ \.\*$/, "( .*)?");
+  return new RegExp(`^${source}$`, "s").test(text.replaceAll("\\", "/"));
+}
+
+export function sameRule(left: NativePermission | undefined, right: NativePermission): boolean {
+  return (
+    left?.action === right.action &&
+    left.resource === right.resource &&
+    left.effect === right.effect
+  );
+}
+
+/**
  * Places OmO's global rules among an agent's own `native` rules, where the last match wins. A
  * global rule that does not deny goes before the agent's first rule for its action, so the
  * agent's own rule for that action wins, and follows `native` when the agent names none. A

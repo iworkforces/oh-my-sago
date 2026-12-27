@@ -45,6 +45,30 @@ export const tmuxConfigHook = "omsagoTmuxConfig";
 const tmuxConfigBuilt = "const tmuxConfig = deps.createRuntimeTmuxConfig(pluginConfig);";
 const tmuxConfigPassed = `const tmuxConfig = (input.${tmuxConfigHook} ?? ((config) => config))(deps.createRuntimeTmuxConfig(pluginConfig));`;
 
+// OmO keeps its read-only agents from editing by switching the edit tools off in every child it
+// starts or continues, and it looks those switches up by role. It registers an agent under a display
+// name though, such as "Metis - Plan Consultant" or one from the user's config, and finds nothing
+// under that. The agent's own denial does not make up for it: OpenCode places a user's rules after
+// it, so one that allows everything let Metis, Momus and any renamed agent edit the project. The
+// lookup now turns the name into its role: with OmO's own table, and for a name the user chose with
+// a note taken where OmO registers it, since OmO keeps no record of its own.
+const agentRestrictions = [
+  {
+    marker: "omsagoRestrictionsFollowRoles",
+    line: "const agentRestrictions = AGENT_RESTRICTIONS[stripped] ?? Object.entries(AGENT_RESTRICTIONS).find(([key]) => key.toLowerCase() === stripped.toLowerCase())?.[1] ?? {};",
+    replacement:
+      "const role = getAgentConfigKey(stripped); const agentRestrictions = AGENT_RESTRICTIONS[getAgentToolRestrictions.omsagoRoles?.get(role) ?? role] ?? {};",
+    missing: "its lookup of an agent's restrictions no longer has the expected line",
+  },
+  {
+    marker: "omsagoRenamedRolesAreNoted",
+    line: "registerAgentName(configKey);",
+    replacement:
+      "registerAgentName(configKey); (getAgentToolRestrictions.omsagoRoles ??= new Map()).set(getAgentConfigKey(displayName), configKey.toLowerCase());",
+    missing: "its registration of renamed agents no longer has the expected line",
+  },
+] as const;
+
 // OmO's ultrawork text tells Sisyphus to have larger work reviewed, and a user's
 // `default_mode.ultrawork` puts that text in every request. OmO words this reviewer gate once per
 // model family: the default one spells out a `task` call with a category, which runs
@@ -122,6 +146,16 @@ const changes: readonly Change[] = [
       );
     },
   },
+  ...agentRestrictions.map((change) => ({
+    ...change,
+    drifted: (why: string) => {
+      warnOnce(
+        "drift",
+        "contract\nagent restrictions",
+        `omsago: OmO's agent restrictions do not match what this build expects (${why}). With a rule that allows every edit, Metis, Momus or a renamed read-only agent can change project files.`,
+      );
+    },
+  })),
   ...reviewerGates.map(({ family, marker, line, replacement }) => ({
     line,
     replacement,
@@ -139,11 +173,11 @@ const changes: readonly Change[] = [
 
 /**
  * Imports OmO and returns its plugin factory with waiting tasks exempt from its poller's timeout, its
- * tmux config open to omsago and its reviewer gates naming Oracle. Bun hands the runtime's source to
- * a loader that edits one line each, so nothing outside the runtime file changes: not the TTL, the
- * clock, the registry, cancellation or the slot count. The loader is registered once per runtime path
- * across every setup and reload, since Bun's plugins and module cache are process-wide, and it holds
- * no source afterwards.
+ * tmux config open to omsago, its agent restrictions found under any name of an agent and its
+ * reviewer gates naming Oracle. Bun hands the runtime's source to a loader that edits one line each,
+ * so nothing outside the runtime file changes: not the TTL, the clock, the registry, cancellation or
+ * the slot count. The loader is registered once per runtime path across every setup and reload, since
+ * Bun's plugins and module cache are process-wide, and it holds no source afterwards.
  */
 export async function loadOmo(): Promise<typeof omoPlugin> {
   const runtime = omoRuntime();

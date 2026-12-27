@@ -4,7 +4,9 @@ import { dirname, join, resolve } from "node:path";
 import { type ParseError, parse } from "jsonc-parser";
 import type { OhMyOpenCodeConfig } from "oh-my-opencode";
 import { z } from "zod";
+import { matches, nativeAction } from "../domains/permissions.js";
 import { driftedContract } from "../drift.js";
+import { NativeAction, PermissionEffect, permissionEffects } from "../enums.js";
 
 const omoConfigKey = {
   Profiles: "profiles",
@@ -14,11 +16,15 @@ const omoConfigKey = {
   TaskTtlMs: "taskTtlMs" satisfies keyof NonNullable<OhMyOpenCodeConfig["background_task"]>,
   SisyphusAgent: "sisyphus_agent" satisfies keyof OhMyOpenCodeConfig,
   Tdd: "tdd" satisfies keyof SisyphusAgentConfig,
+  Agents: "agents" satisfies keyof OhMyOpenCodeConfig,
+  Tools: "tools" satisfies keyof AgentOverride,
+  Permission: "permission" satisfies keyof AgentOverride,
 } as const;
 
 /** Keys OmO strips from every level of a config file as it loads the file. */
 const strippedKeys: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 type SisyphusAgentConfig = NonNullable<OhMyOpenCodeConfig["sisyphus_agent"]>;
+type AgentOverride = NonNullable<NonNullable<OhMyOpenCodeConfig["agents"]>[string]>;
 /** The flags of OmO's `sisyphus_agent` section, each of which OmO drops unless it is a boolean. */
 const sisyphusFlags: ReadonlySet<string> = new Set([
   "disabled",
@@ -29,6 +35,7 @@ const sisyphusFlags: ReadonlySet<string> = new Set([
 ] satisfies (keyof SisyphusAgentConfig)[]);
 
 const configObject = z.record(z.string(), z.unknown());
+const effectName = z.enum(permissionEffects);
 const hookList = z.array(z.unknown());
 /** OmO's record of a session's continuation, where its stop guard notes each stop. */
 const continuationMarker = z.object({
@@ -156,6 +163,11 @@ export interface OmoConfig {
    * default, which is on.
    */
   readonly tdd: boolean;
+  /**
+   * The agents, in lower case, whose edits OmO's config denies. OmO denies its read-only agents the
+   * same and merges the two, so only the config tells that the user wants the denial as well.
+   */
+  readonly editDenials: ReadonlySet<string>;
 }
 
 /**
@@ -173,6 +185,65 @@ function sectionTdd(value: unknown): boolean | undefined {
   if (entries.length > 0 && kept.length === 0) return undefined;
   const tdd = section[omoConfigKey.Tdd];
   return typeof tdd === "boolean" ? tdd : true;
+}
+
+type Effects = Readonly<Record<string, PermissionEffect>>;
+
+/** What an agent's `tools` or `permission` section sets, without the values OmO drops. */
+function sectionEffects(
+  section: unknown,
+  effect: (value: unknown) => PermissionEffect | undefined,
+): Effects {
+  return Object.fromEntries(
+    Object.entries(configRecord(section) ?? {}).flatMap(([key, value]) => {
+      const set = effect(value);
+      return set === undefined ? [] : [[key, set]];
+    }),
+  );
+}
+
+const permissionEffect = (value: unknown) => effectName.safeParse(value).data;
+const toolEffect = (enabled: unknown) =>
+  typeof enabled === "boolean"
+    ? enabled
+      ? PermissionEffect.Allow
+      : PermissionEffect.Deny
+    : undefined;
+
+/**
+ * The agents whose edits the `views` deny, given in the order OmO merges them. The last view that
+ * sets a tool or a permission decides it, and then an agent's permissions outrank its tools. OmO
+ * finds an agent's section in any case.
+ */
+function deniedEdits(
+  views: readonly (Readonly<Record<string, unknown>> | undefined)[],
+): OmoConfig["editDenials"] {
+  const agents = new Map<string, { readonly tools: Effects; readonly permission: Effects }>();
+  for (const view of views)
+    for (const [name, section] of Object.entries(configRecord(view?.[omoConfigKey.Agents]) ?? {})) {
+      const override = configRecord(section);
+      const earlier = agents.get(name);
+      agents.set(name, {
+        tools: {
+          ...earlier?.tools,
+          ...sectionEffects(override?.[omoConfigKey.Tools], toolEffect),
+        },
+        permission: {
+          ...earlier?.permission,
+          ...sectionEffects(override?.[omoConfigKey.Permission], permissionEffect),
+        },
+      });
+    }
+  return new Set(
+    Array.from(agents).flatMap(([name, { tools, permission }]) =>
+      Object.entries({ ...tools, ...permission }).some(
+        ([action, effect]) =>
+          effect === PermissionEffect.Deny && matches(NativeAction.Edit, nativeAction(action)),
+      )
+        ? [name.toLowerCase()]
+        : [],
+    ),
+  );
 }
 
 /**
@@ -193,11 +264,11 @@ export function readOmoConfig(directory: string, env: NodeJS.ProcessEnv): OmoCon
     profile === undefined || strippedKeys.has(profile)
       ? undefined
       : configRecord(configRecord(config[omoConfigKey.Profiles])?.[profile]);
+  const profiles = configs.map(selected);
+  const block = (config: Readonly<Record<string, unknown>> | undefined) =>
+    configRecord(config?.[omoConfigKey.OpenCode]);
   // OmO reads every file's `[opencode]` block, then every file's block in the selected profile.
-  const views = [
-    ...configs.map((config) => configRecord(config[omoConfigKey.OpenCode])),
-    ...configs.map((config) => configRecord(selected(config)?.[omoConfigKey.OpenCode])),
-  ];
+  const views = [...configs.map(block), ...profiles.map(block)];
   const disabledHooks = new Set<string>();
   let taskTtlMs = omoTaskTtlMs;
   let tdd = true;
@@ -209,7 +280,14 @@ export function readOmoConfig(directory: string, env: NodeJS.ProcessEnv): OmoCon
     if (typeof ttl === "number") taskTtlMs = Math.max(taskTtlMs, ttl);
     tdd = sectionTdd(view?.[omoConfigKey.SisyphusAgent]) ?? tdd;
   }
-  return { disabledHooks, taskTtlMs, tdd };
+  // Unlike the settings above, agents also count outside those blocks, each time before them.
+  const editDenials = deniedEdits([
+    ...configs,
+    ...configs.map(block),
+    ...profiles,
+    ...profiles.map(block),
+  ]);
+  return { disabledHooks, taskTtlMs, tdd, editDenials };
 }
 
 /**

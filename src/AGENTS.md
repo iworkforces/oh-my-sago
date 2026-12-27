@@ -34,10 +34,19 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   `starting` from the moment the RPC is registered. It becomes `started` at that same end-of-setup
   point, after `bridge.start()` resolves, or `no-hooks` when OmO returned an empty hook set. A setup
   that throws never reports `started`.
+- Load OmO as [index.ts](./index.ts) loads, never in `setup`. OpenCode imports an update while the
+  running version still serves, closes that version and then sets the update up, so whatever loads
+  in `setup` adds to the time without OmO's agents. Tool calls wait for that to pass, but OpenCode
+  refuses the file access of a script that is already running, since its agent is missing. Don't
+  bridge the gap by keeping the old agents registered: OpenCode takes the rules of the user's config
+  away first, so such a script could edit what the user denies.
 - Load OmO through `loadOmo` in [omo-runtime.ts](./omo-runtime.ts), whose Bun loader edits lines
   of OmO's runtime in memory: one `changes` entry per line, each with the export that marks it
   applied and its own drift message. One keeps a task waiting for a concurrency slot from timing
-  out. Four make the reviewer gate of OmO's ultrawork text, worded once per model family, name
+  out. Two have OmO find an agent's tool restrictions under any of its names: OmO looks them up by
+  role but starts Metis, Momus and every renamed agent under a display name, so their children got
+  no denial of edits and a user's rule that allows everything let them change the project.
+  Four make the reviewer gate of OmO's ultrawork text, worded once per model family, name
   Oracle: the default one asked for a category, which runs Sisyphus-Junior, and the others named
   nobody. They change who reviews and leave the gate's triggers and rules as OmO words them.
   Another passes the tmux config OmO builds for its pane manager through the
@@ -58,7 +67,8 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
   before sessions, so a request's native tool definitions reach OmO before its system transform.
-- Read OmO config only after OmO has had a chance to migrate older config files. While its
+- Read OmO config only after OmO has had a chance to migrate older config files. Pass the domains
+  the agents whose edits it denies, which OmO's merged agents no longer show. While its
   `sisyphus_agent.tdd` is on, register the test-first policy of [tdd.ts](domains/tdd.ts) right after
   the domains, so it joins the request beside the planning workflow. Pass sessions the domains'
   agent tuning and OmO's disabled hooks. Start the bridge last, after registration, with the

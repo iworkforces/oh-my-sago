@@ -16,6 +16,7 @@ import { defaultIdleHoldBounds } from "../src/client/sessions.js";
 import { omoReturnedHooks, routedLegacyHooks } from "../src/hooks.js";
 import { restrictOmoToolPrompt } from "../src/session/omo-tool-prompt.js";
 import { retainedNotices } from "../src/toast.js";
+import { runScenario } from "./fixtures/run-scenario.js";
 
 interface ConfigCase {
   readonly directory: string;
@@ -36,6 +37,7 @@ const omoBundle = z.object({
       disabledHooks: z.array(z.string()),
       taskTtlMs: z.number().nullable(),
       tdd: z.boolean().nullable(),
+      agents: z.record(z.string(), z.record(z.string(), z.unknown())),
     }),
   ),
   notices: z.array(z.string()),
@@ -234,6 +236,45 @@ function tddConfigs(root: string) {
   return { home, outer, inner, dropped, scalar, kept, reserved, unsafe };
 }
 
+/** Agents denied edits in each place OmO reads agents from, and in values it drops or overrides. */
+function agentConfigs(root: string) {
+  const deny = { permission: { edit: "deny" } };
+  const home = join(root, "home");
+  const outer = join(root, "outer");
+  const inner = join(outer, "inner");
+  writeConfig(
+    home,
+    "omo.json",
+    JSON.stringify({
+      agents: { explore: deny, oracle: { tools: { write: false } }, metis: deny },
+      "[opencode]": {
+        agents: {
+          Momus: { permission: { "*": "deny" } },
+          atlas: { permission: { edit: "ask", bash: "deny" }, tools: { edit: false } },
+          prometheus: { permission: { edit: "no" }, tools: { write: "false" } },
+        },
+      },
+      profiles: {
+        work: { agents: { atlas: { permission: { apply_patch: "deny" } } } },
+        play: { "[opencode]": { agents: { explore: { permission: { edit: "allow" } } } } },
+      },
+    }),
+  );
+  // An entry outside the block follows the user's own, and still comes before every block.
+  writeConfig(
+    outer,
+    "omo.json",
+    JSON.stringify({
+      agents: {
+        oracle: { permission: { write: "allow" } },
+        Momus: { permission: { "*": "allow" } },
+      },
+      "[opencode]": { agents: { metis: { permission: { edit: "ask" } } } },
+    }),
+  );
+  writeConfig(inner, "omo.json", JSON.stringify({ "[opencode]": { agents: { metis: deny } } }));
+  return { home, outer, inner };
+}
 test("OmO's disabled hooks add up across its config files' opencode blocks and the profile's", () => {
   using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-config-"));
   const root = realpathSync(fixture.path);
@@ -243,6 +284,7 @@ test("OmO's disabled hooks add up across its config files' opencode blocks and t
     disabledHooks: new Set(["user-hook", "above-hook", "opencode-hook", "profile-opencode-hook"]),
     taskTtlMs: 7_200_000,
     tdd: true,
+    editDenials: new Set(),
   });
   const otherProfile = { HOME: home, OPENCODE_CONFIG_DIR: join(root, "profiles", "other") };
   expect(disabledHooks(inner, otherProfile)).toEqual([
@@ -290,6 +332,22 @@ test("OmO's last sisyphus_agent section decides tdd, which is on unless it says 
   expect(tdd(bare, { HOME: bare })).toBe(true);
 });
 
+test("an agent OmO's config denies edits is known from every place OmO reads agents from", () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-agents-"));
+  const root = realpathSync(fixture.path);
+  const { home, outer, inner } = agentConfigs(root);
+  const denied = (directory: string, env: Readonly<Record<string, string>> = {}) =>
+    [...readOmoConfig(directory, { HOME: home, ...env }).editDenials].sort();
+
+  // The user's own entries: `ask` wins over the tool switched off, and OmO drops an unknown value.
+  expect(denied(home)).toEqual(["explore", "metis", "momus", "oracle"]);
+  // A project's entry replaces the same one of the user's, and a permission outranks a tool.
+  expect(denied(outer)).toEqual(["explore", "momus"]);
+  expect(denied(inner)).toEqual(["explore", "metis", "momus"]);
+  expect(denied(home, { OMO_PROFILE: "work" })).toContain("atlas");
+  expect(denied(home, { OMO_PROFILE: "play" })).not.toContain("explore");
+});
+
 test("omsago reads OmO's config files as the installed OmO does", async () => {
   using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-reader-"));
   const root = realpathSync(fixture.path);
@@ -297,6 +355,7 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
   const broken = brokenConfigs(join(root, "broken"));
   const mixed = mixedConfigs(join(root, "mixed"));
   const tdd = tddConfigs(join(root, "tdd"));
+  const agents = agentConfigs(join(root, "agents"));
   const agentDir = join(root, "custom-agent");
   mkdirSync(agentDir);
   writeFileSync(join(agentDir, "settings.jsonc"), '{ "contextFiles": { "agentDirOnly": true } }');
@@ -332,6 +391,12 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
     ].map((directory) => ({ directory, env: { HOME: tdd.home } })),
     { directory: tdd.inner, env: { HOME: tdd.home, OMO_PROFILE: "work" } },
     { directory: tdd.home, env: { HOME: tdd.home, OMO_PROFILE: "prototype" } },
+    ...[agents.home, agents.outer, agents.inner].flatMap((directory) =>
+      [{}, { OMO_PROFILE: "work" }, { OMO_PROFILE: "play" }].map((env) => ({
+        directory,
+        env: { HOME: agents.home, ...env },
+      })),
+    ),
     { directory: nested.inner, env: { HOME: nested.home, OMO_CODING_AGENT_DIR: agentDir } },
     {
       directory: nested.inner,
@@ -360,6 +425,15 @@ test("omsago reads OmO's config files as the installed OmO does", async () => {
   // OmO's task prompts take TDD as on unless its config says otherwise.
   expect(ours.map((config) => config.tdd)).toEqual(theirs.map((config) => config.tdd ?? true));
   expect(theirs.map((config) => config.tdd)).toContain(false);
+  const editKeys = ["*", "edit", "write", "patch", "apply_patch"];
+  expect(ours.map((config) => [...config.editDenials].sort())).toEqual(
+    theirs.map(({ agents: read }) =>
+      Object.entries(read)
+        .filter(([, permission]) => editKeys.some((key) => permission[key] === "deny"))
+        .map(([name]) => name.toLowerCase())
+        .sort(),
+    ),
+  );
   expect(ours.slice(-3).map(({ taskTtlMs }) => taskTtlMs)).toEqual([
     3_000_000,
     3_000_000,
@@ -629,6 +703,13 @@ test("OmO's idle dispatcher fails a prompt the bridge refuses through the client
     },
   });
 }, 60_000);
+
+// OpenCode imports an update while the running version still serves, and closes that one before it
+// sets the update up. What loads only during setup leaves OmO's agents missing for that long.
+test("omsago's module loads OmO, before OpenCode sets omsago up", async () => {
+  const result = await runScenario("./omo-entry-scenario.ts");
+  expect(result.exitCode, result.stderr).toBe(0);
+});
 
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {
   using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-marker-"));

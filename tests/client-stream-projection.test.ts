@@ -1,3 +1,6 @@
+import { realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, spyOn, test } from "bun:test";
 import type { SessionInfo, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client";
@@ -8,6 +11,7 @@ import { promptRoutes, SessionPermissionWrites } from "../src/client/prompts.js"
 import { sessionRoutes } from "../src/client/session-routes.js";
 import { BackgroundWaits, IdleHolds, SessionRetries } from "../src/client/sessions.js";
 import { ClientSessionState } from "../src/client/state.js";
+import { scratchRules } from "../src/domains/scratch.js";
 import { SessionOperation } from "../src/enums.js";
 import { hostRecords } from "./fixtures/client-plugin/history-records.js";
 
@@ -143,6 +147,175 @@ test("concurrent legacy prompts preserve both disjoint tool denials", async () =
     { action: "shell", resource: "*", effect: "deny" },
     { action: "edit", resource: "*", effect: "deny" },
   ]);
+});
+
+type Rules = NonNullable<SessionInfo["permissions"]>;
+
+const scratch = [...(await scratchRules())];
+const temporary = join(await realpath(tmpdir()), "opencode");
+const same = ["*", "**"].map((name): Rules[number] => ({
+  action: "edit",
+  resource: join(temporary, name),
+  effect: "allow",
+}));
+const denial: Rules[number] = { action: "edit", resource: "*", effect: "deny" };
+const envDenial: Rules[number] = { action: "edit", resource: "*.env", effect: "deny" };
+const allowing: Rules[number] = { action: "*", resource: "*", effect: "allow" };
+const asking: Rules[number] = { action: "*", resource: "*", effect: "ask" };
+const unasked: Rules[number] = { action: "question", resource: "*", effect: "deny" };
+
+test.each<[string, { agent?: Rules; session?: Rules; tools?: Record<string, boolean> }, Rules]>([
+  ["no rule", {}, [denial, ...scratch]],
+  ["an agent without the exception", { agent: [allowing] }, [denial]],
+  ["an agent rule that allows everything", { agent: [...scratch, allowing] }, [denial, ...scratch]],
+  ["an agent rule that asks about everything", { agent: [...scratch, asking] }, [denial]],
+  ["an agent denial of some edits", { agent: [...scratch, envDenial] }, [denial]],
+  [
+    "an agent denial of another action",
+    { agent: [...scratch, { action: "shell", resource: "*", effect: "deny" }] },
+    [denial, ...scratch],
+  ],
+  [
+    "a session rule that allows everything",
+    { session: [allowing] },
+    [allowing, denial, ...scratch],
+  ],
+  ["a session rule that asks about everything", { session: [asking] }, [asking, denial]],
+  [
+    "a session rule that asks about every edit",
+    { session: [{ ...asking, action: "edit" }] },
+    [{ ...asking, action: "edit" }, denial],
+  ],
+  ["a session denial of some edits", { session: [envDenial] }, [envDenial, denial]],
+  [
+    "a session OmO denied before the exception",
+    { session: [denial, denial] },
+    [denial, ...scratch],
+  ],
+  // OmO continues a child with toggles that leave edits out.
+  [
+    "such a session, continued",
+    { session: [denial, denial], tools: { question: false } },
+    [denial, denial, unasked, ...scratch],
+  ],
+  [
+    "an agent rule newer than the session's exception, continued",
+    { agent: [...scratch, asking], session: [denial, ...scratch], tools: { question: false } },
+    [denial, unasked],
+  ],
+  ["no denial of edits", { tools: { question: false } }, [unasked]],
+  // A user's own rules for the scratch directory are no part of the exception.
+  ["agent rules for the same directory", { agent: [asking, ...same] }, [denial]],
+  [
+    "session rules for it before one that asks",
+    { session: [...same, asking] },
+    [...same, asking, denial],
+  ],
+])(
+  "with %s, repeated prompts from OmO settle on one set of rules",
+  async (
+    _name,
+    { agent = [...scratch], session: earlier = [], tools = { write: false, edit: false } },
+    settled,
+  ) => {
+    let rules = earlier;
+    const host = {
+      location: session.location,
+      agent: { list: async () => ({ data: [{ id: "explore", permissions: agent }] }) },
+      session: {
+        get: async () => ({ ...session, agent: "explore", permissions: rules }),
+        update: async ({ permissions }: { permissions: Rules }) => {
+          rules = permissions;
+        },
+        prompt: async () => ({ id: "admitted" }),
+      },
+    };
+    await Reflect.apply(
+      async (context: Plugin.Context) => {
+        const route = promptRoutes(context, new ClientSessionState(), new IdleHolds());
+        const send = async (text: string) => {
+          const request = new Request("http://omsago.invalid/", {
+            method: "POST",
+            body: JSON.stringify({
+              tools,
+              parts: [{ type: "text", text }],
+            }),
+          });
+          const response = await route(request, session.id, SessionOperation.PromptAsync);
+          expect(response.status).toBe(204);
+          return rules;
+        };
+        const first = await send("first");
+        expect(first).toEqual(settled);
+        // The same rules again are not written.
+        expect(await send("continued")).toBe(first);
+      },
+      undefined,
+      [host],
+    );
+  },
+);
+
+// OmO keeps a continued sub-agent's own restrictions only when its newest message names the agent.
+test("every message names its agent, also a reply and a turn that ended without one", () => {
+  const child = { ...session, agent: "explore" };
+  const messages = legacyMessages(child, [
+    { type: "user", id: "asked", time: { created: 1 }, text: "asked" },
+    { ...assistant([{ type: "text", text: "reply" }], 3), agent: "explore" },
+    { type: "idle", id: "replied", time: { created: 4 }, outcome: "succeeded" },
+    { type: "user", id: "continued", time: { created: 5 }, text: "continued" },
+    { type: "idle", id: "failed", time: { created: 6 }, outcome: "failed" },
+  ]);
+  expect(messages.map(({ info }) => info)).toMatchObject([
+    { id: "asked", agent: "explore" },
+    { id: "a", agent: "explore", mode: "explore" },
+    { id: "continued", agent: "explore" },
+    { id: "failed", agent: "explore", mode: "explore" },
+  ]);
+});
+
+const quiet = { permission: "question", pattern: "*", action: "deny" };
+
+test.each<[string, object, Rules | undefined]>([
+  [
+    "a child with rules of its own",
+    { parentID: session.id, permission: [quiet] },
+    [asking, unasked],
+  ],
+  ["a child without any, which OpenCode gives its parent's", { parentID: session.id }, undefined],
+  ["a session without a parent", { permission: [quiet] }, [unasked]],
+])("%s starts under the rules OpenCode's own would", async (_name, input, permissions) => {
+  const created: { permissions?: Rules }[] = [];
+  const host = {
+    app: { version: "fixture" },
+    location: session.location,
+    session: {
+      get: async () => ({ ...session, permissions: [asking] }),
+      create: async (options: { permissions?: Rules }) => {
+        created.push(options);
+        return { ...session, id: "created" };
+      },
+    },
+  };
+  await Reflect.apply(
+    async (context: Plugin.Context) => {
+      const route = sessionRoutes(context, {
+        state: new ClientSessionState(),
+        retries: new SessionRetries(),
+        waits: new BackgroundWaits(),
+        holds: new IdleHolds(),
+        pendingHandOffs: () => [],
+      });
+      const request = new Request("http://omsago.invalid/session", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      expect((await route(request, ["session"])).status).toBe(200);
+    },
+    undefined,
+    [host],
+  );
+  expect(created.map((options) => options.permissions)).toEqual([permissions]);
 });
 
 test("a running assistant streams into its last empty text, last unfinished reasoning and running tools", () => {

@@ -94,12 +94,28 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   its startup, and the probe reports it. Adding another server makes omsago list the tools again,
   so the scenario adds one before and one after the first server connects, and explore must keep
   the first server's `<server>_*` allow after each.
+- [Read-only agents](../read-only-agents.test.ts) run the
+  [scratch scenario](read-only-agents-scenario.ts) with `full_codemode` and, as on macOS, a
+  symlinked `TMPDIR`. In each case an agent calls `Bun.write` on a scratch file, a project file and
+  another temp file, and the scenario checks the disk against what the script reported. Under a
+  native rule that allows everything, Explore, Metis and a renamed Momus run through `task`, and
+  Explore also on its own. Metis runs on its own without a user's rule and Momus under a native
+  denial of every edit. Oracle runs through `task` with `edit: deny` in `omo.json`, and one more
+  Explore under a parent session that asks about edits. Explore and an unrestricted Sisyphus also
+  write to both spellings of the temp directory, `mktemp` directories, and a clone, a worktree and a
+  symlink of the workspace kept in scratch, and remove a second worktree: only the last three refuse
+  Explore. The first child is continued at the end and must keep the session rules it started with.
+  The [scripted model](read-only-agents-plugin/) repeats a `task` call that OmO's prompt gate
+  refused, since that gate holds a child for two seconds after its prompt. It ends its turn with the
+  `execute` description it got, so the scenario sees who was told about the directory, never the
+  wording.
 - [Formatter coverage](../formatter.test.ts) uses the [edit scenario](formatter-scenario.ts)
   to distinguish a native formatter run from a no-op and an OmO hashline edit.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)
   directly with JSON on stdin. It does not use the CLI harness. Each read carries OmO's
   `sisyphus_agent.tdd`, which the test takes as on when OmO leaves it unset, as OmO's task prompts
-  do. It also returns the notices the installed OmO builds and its idle time, so a candidate whose
+  do, and the permissions of its `agents`, with their `tools` turned into permissions as OmO does.
+  It also returns the notices the installed OmO builds and its idle time, so a candidate whose
   notice headers change fails, and the hooks its factory returns when set up with a client that
   answers nothing, which a test compares with `omoReturnedHooks` in both directions. It also runs
   the installed `dispatchInternalPrompt` over a stand-in bridge that answers and counts each prompt,
@@ -107,6 +123,8 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   second and everything as dispatched through the first, and each send reaches the bridge once. It
   also returns the model-core frames OmO builds for `patch`, `edit`, `write` and `grep`, and for
   `apply_patch`, `read` and `grep`, which tests filter with `restrictOmoToolPrompt`.
+  [omo-entry-scenario.ts](omo-entry-scenario.ts), run by the same test file, imports nothing but
+  omsago's entry and then expects OmO loaded with omsago's changes.
 - [OmO's host lookup](../omo-lookup.test.ts) runs the [lookup scenario](omo-lookup-scenario.ts)
   with [omo-lookup-plugin](omo-lookup-plugin/), which calls the installed OmO's own
   `getOpenCodeVersion` inside the CLI process. The scenario starts two hosts with another

@@ -66,6 +66,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   [toast-session.ts](./toast-session.ts) again, so its attribution lives on `globalThis`.
 - Use `legacySession` for legacy session responses and events. It projects native permissions
   in order as `{ permission, pattern, action }`, using legacy names for the native actions.
+- Start a child whose call names rules of its own with its parent's rules before them, as OpenCode's
+  `subagent` does. OpenCode copies the parent's only when a call names none, and OmO's `task` always
+  names one, so a rule the user set on the parent session never reached the child.
 - Keep retry, held idle, and background waits distinct in [sessions.ts](./sessions.ts).
   Retry status applies only while native execution is busy. A child held for OmO's notice
   can report idle before the native turn ends; a session waiting on its own background
@@ -163,9 +166,18 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   as a new one. A notice sent that way keeps its `messageID` for the notice check, or the notices
   the failed turn took in would only wake the session.
 - A prompt's `tools` map replaces earlier session rules for the mapped native actions with
-  resource `*`. Keep other actions and resources in order; don't replace the whole list.
+  resource `*`. Keep other actions and resources in order; don't replace the whole list. Keep a rule
+  that asks too: toggles only allow or deny, so it is the user's, possibly inherited from the parent
+  session, and `allowSessionScratch` has to see it on every prompt.
   Check the caller's signal between the native read and write. Per-turn tool filtering stays
   separate in [state.ts](./state.ts).
+  OmO's `task` turns `write` and `edit` off for its read-only agents that way, and session rules
+  follow the agent's, so the denial would take back the scratch files
+  [scratch.ts](../domains/scratch.ts) allows. `allowSessionScratch` puts its rules last while the
+  session holds the denial, unless a user's rule on the agent or the session is against edits.
+  Run it on every prompt with `tools`, not only on one that repeats the denial: OmO continues a
+  child without it, so a child from before the exception, or from before the user's rule, would
+  keep its old rules. A session's own denial of every edit counts as OmO's, since they look alike.
 - Keep prompt overrides in the user record's `omsago.client` metadata. In [state.ts](./state.ts),
   resolve and consume them per primary turn so a queued prompt can't change an earlier request.
   A native model switch recorded after the latest user record supersedes only that record's
@@ -179,6 +191,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   is absent, an explicit `false` stays, and a stored value that doesn't parse shows nothing.
   Reading never applies overrides; only the turn's own request does. The variant is named
   apart in `messageEntry`, since a request resolves its own.
+- An assistant message names its `agent` and `variant`, which the SDK's type omits. OmO continues a
+  task under the agent that the child's newest message names. Without one it leaves out that agent's
+  tool restrictions and allows `call_omo_agent`, which Explore and Oracle are denied.
 - OmO lists a session's messages before and after every tool call. A list without a limit goes
   through `sharedReads`: one read per session at a time, and callers that come while it runs share
   the next, which starts after they asked. Never let a caller join a read already under way or keep

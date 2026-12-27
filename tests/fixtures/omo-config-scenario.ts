@@ -76,6 +76,15 @@ const validated = z.object({
     disabled_hooks: z.array(z.string()).optional(),
     background_task: z.object({ taskTtlMs: z.number().optional() }).optional(),
     sisyphus_agent: z.object({ tdd: z.boolean().optional() }).optional(),
+    agents: z
+      .record(
+        z.string(),
+        z.object({
+          tools: z.record(z.string(), z.boolean()).optional(),
+          permission: z.record(z.string(), z.unknown()).optional(),
+        }),
+      )
+      .optional(),
   }),
 });
 const reads = cases.map(({ directory, env }) => {
@@ -84,6 +93,18 @@ const reads = cases.map(({ directory, env }) => {
     disabledHooks: [...new Set(config.disabled_hooks)].sort(),
     taskTtlMs: config.background_task?.taskTtlMs ?? null,
     tdd: config.sisyphus_agent?.tdd ?? null,
+    // OmO turns an agent's `tools` into permissions, which its own `permission` then overrides.
+    agents: Object.fromEntries(
+      Object.entries(config.agents ?? {}).map(([name, { tools = {}, permission }]) => [
+        name,
+        {
+          ...Object.fromEntries(
+            Object.entries(tools).map(([tool, enabled]) => [tool, enabled ? "allow" : "deny"]),
+          ),
+          ...permission,
+        },
+      ]),
+    ),
   };
 });
 // Every notice OmO builds for a task that ended: alone, as the last of its parent's tasks, and as
