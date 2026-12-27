@@ -157,3 +157,5 @@ to native OpenCode v2 registrations.
   the host's, and a plugin's command that keeps its name across a reload.
 - [MCP restart test](../../tests/mcp-retained.test.ts) restarts a host whose server holds its
   startup. Start there for how `watchMcpServers` treats tools registered before a server connects.
+- [Read-only agents test](../../tests/read-only-agents.test.ts) has OmO's read-only agents write
+  files. Start there for what the scratch rule allows, and for how a user's rules change it.
