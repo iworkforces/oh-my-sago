@@ -2,6 +2,8 @@ import { dirname, join } from "node:path";
 import { expect, test } from "bun:test";
 import type { SessionInfo } from "@opencode/client";
 import { allowAgentScratch, registerScratch, scratchRule } from "../src/domains/scratch.js";
+import { cliVersion } from "./fixtures/cli-host.js";
+import { runScenario } from "./fixtures/run-scenario.js";
 
 type Rules = NonNullable<SessionInfo["permissions"]>;
 type Rule = Rules[number];
@@ -112,3 +114,17 @@ test("only a request that can write scratch files is told about them", async () 
     each({ tools: reading, guided: true }),
   );
 });
+
+test("OmO's read-only agents write scratch files, and other files only where the user allows them", async () => {
+  const result = await runScenario("./read-only-agents-scenario.ts");
+  expect(result.exitCode, result.stderr).toBe(0);
+  const denied = "Permission denied: edit";
+  expect(JSON.parse(result.stdout)).toEqual({
+    runtime: cliVersion(),
+    delegated: { scratch: "written", project: denied, elsewhere: denied, guided: true },
+    opened: { scratch: "written", project: denied, elsewhere: denied, guided: true },
+    userAllowed: { scratch: "written", project: "written", elsewhere: "written", guided: false },
+    userDenied: { scratch: denied, project: denied, elsewhere: denied, guided: false },
+    userAsked: { scratch: denied, project: denied, elsewhere: denied, guided: false },
+  });
+}, 110_000);
