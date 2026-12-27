@@ -1,0 +1,88 @@
+import { dirname } from "node:path";
+import { expect, test } from "bun:test";
+import type { SessionInfo } from "@opencode/client";
+import { registerScratch, scratchRule } from "../src/domains/scratch.js";
+
+type Rules = NonNullable<SessionInfo["permissions"]>;
+type Rule = Rules[number];
+
+const rule = (action: string, effect: Rule["effect"], resource = "*"): Rule => ({
+  action,
+  resource,
+  effect,
+});
+const scratch = await scratchRule();
+const temporary = dirname(scratch.resource);
+const [anything, denial] = [rule("*", "allow"), rule("edit", "deny")];
+const editing = ["read", "write", "edit", "patch", "execute"];
+const reading = ["read", "execute"];
+
+/** Requests that carry tools. One that offers others than the session's turns loses their cache. */
+const requests = ["context", "generate", "compaction"];
+const each = <Value>(value: Value): Value[] => requests.map(() => value);
+
+/** What each request offers after the hook, under its agent's rules and then its session's. */
+async function offer(
+  agent: Rules,
+  session: Rules,
+  { directory = "/app", project = "/", execute = "Use `Bun.write` to write files." } = {},
+) {
+  const hooks = new Map<string, (event: object) => Promise<void>>();
+  const host = {
+    location: { directory, project: { directory: project } },
+    agent: { list: async () => ({ data: [{ id: "agent", permissions: agent }] }) },
+    session: {
+      get: async () => ({ permissions: session }),
+      hook: async (name: string, handler: (event: object) => Promise<void>) => {
+        hooks.set(name, handler);
+        return { dispose: async () => undefined };
+      },
+    },
+  };
+  await Reflect.apply(registerScratch, undefined, [host]);
+  return Promise.all(
+    requests.map(async (name) => {
+      const tools = Object.fromEntries(editing.map((tool) => [tool, { description: execute }]));
+      await hooks.get(name)?.({ sessionID: "session", agent: "agent", tools });
+      return {
+        tools: Object.keys(tools),
+        guided: tools["execute"]?.description.includes(temporary),
+      };
+    }),
+  );
+}
+
+test.each<[string, Rules, Rules, string[], boolean]>([
+  ["a denial without the exception", [anything, denial], [], editing, false],
+  ["an agent OmO keeps from editing", [anything, denial, scratch], [], reading, true],
+  ["OmO's `task`", [anything, denial, scratch, anything], [denial, scratch], reading, true],
+  ["another agent in such a child", [anything], [denial, scratch], reading, true],
+  ["edits allowed in OmO's config", [rule("edit", "allow"), scratch], [], editing, false],
+  ["a user who allows all", [anything, denial, scratch, anything], [], editing, false],
+  [
+    "a user who allows some files",
+    [anything, denial, scratch, rule("edit", "allow", "docs/*")],
+    [],
+    editing,
+    false,
+  ],
+  [
+    "a user who denies some files",
+    [anything, denial, scratch, rule("edit", "deny", "*.env")],
+    [],
+    reading,
+    false,
+  ],
+  [
+    "a user who denies other directories",
+    [anything, denial, scratch, rule("external_directory", "deny")],
+    [],
+    reading,
+    false,
+  ],
+])(
+  "a request under %s offers the edit tools it would without the exception",
+  async (_name, agent, session, tools, guided) => {
+    expect(await offer(agent, session)).toEqual(each({ tools, guided }));
+  },
+);
