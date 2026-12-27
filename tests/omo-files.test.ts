@@ -244,6 +244,7 @@ test("OmO's disabled hooks add up across its config files' opencode blocks and t
     disabledHooks: new Set(["user-hook", "above-hook", "opencode-hook", "profile-opencode-hook"]),
     taskTtlMs: 7_200_000,
     tdd: true,
+    editDenials: new Set(),
   });
   const otherProfile = { HOME: home, OPENCODE_CONFIG_DIR: join(root, "profiles", "other") };
   expect(disabledHooks(inner, otherProfile)).toEqual([
