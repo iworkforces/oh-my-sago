@@ -1,11 +1,19 @@
 import { mkdir, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, parse, relative } from "node:path";
+import type { Config } from "@opencode-ai/sdk";
 import type { Plugin } from "@opencode/plugin";
 import type { SessionContext } from "@opencode/plugin/promise/session";
-import { NativeAction, NativeTool, PermissionEffect } from "../enums.js";
+import { NativeAction, NativeTool, OmoAgentName, PermissionEffect } from "../enums.js";
 import { NativeSessionHook } from "../hooks.js";
 import { matches, nativeAction, type NativePermission, sameRule } from "./permissions.js";
+import { roleIDs } from "./planning.js";
+
+/** The ids of the agents OmO keeps from editing files. */
+export function readOnlyAgents(configured: Config["agent"]): ReadonlySet<string> {
+  const { Explore, Oracle, Metis, Momus } = OmoAgentName;
+  return new Set([Explore, Oracle, Metis, Momus].flatMap((role) => roleIDs(configured, role)));
+}
 
 /**
  * Allows edits in the directory OpenCode tells every agent to keep temporary files in. OpenCode
@@ -38,6 +46,22 @@ async function agentRules(
 /** The rules that decide edits. OpenCode follows the last one that matches the file. */
 function editRules(rules: readonly NativePermission[]): readonly NativePermission[] {
   return rules.filter(({ action }) => matches(NativeAction.Edit, action));
+}
+
+/**
+ * An agent's `rules` and the scratch rule after them, unless one against edits must be the user's.
+ * OmO and OpenCode deny their read-only agents every edit, so one that asks, or denies only some
+ * files, comes from the user's config. A denial of every edit there looks like OmO's own.
+ */
+export function allowAgentScratch(
+  rules: readonly NativePermission[],
+  scratch: NativePermission,
+): NativePermission[] {
+  const restricted = editRules(rules).some(
+    ({ resource, effect }) =>
+      effect === PermissionEffect.Ask || (effect === PermissionEffect.Deny && resource !== "*"),
+  );
+  return restricted ? [...rules] : [...rules, scratch];
 }
 
 /** Whether the rules deny every edit, which is when OpenCode hides the edit tools. */
