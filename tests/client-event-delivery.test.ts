@@ -1752,7 +1752,8 @@ test("a list that moves behind a compaction checkpoint is not sent again, and a 
   let checkpoint: unknown;
   let checkpointReads = 0;
   source.read = async (id) => (id === "todo" ? records : []);
-  source.stored = async () => {
+  source.stored = async (key) => {
+    if (key !== todoCheckpointKey("todo")) return undefined;
     checkpointReads++;
     return checkpoint;
   };
