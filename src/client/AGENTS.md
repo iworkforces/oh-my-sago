@@ -144,6 +144,11 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   admitted user message, not a native admission record. A refused prompt stays a 400 or 404
   response with its error body here; only the client OmO is handed rejects it (see the
   [source guide](../AGENTS.md)).
+- OmO's `runtime_fallback` aborts a failing turn and prompts its user message again under that
+  message's id, the one prompt OmO sends with a `messageID`. OpenCode returns a message it holds and
+  starts nothing, so `admissionID` drops an id the session's records show and the message runs again
+  as a new one. A notice sent that way keeps its `messageID` for the notice check, or the notices
+  the failed turn took in would only wake the session.
 - A prompt's `tools` map replaces earlier session rules for the mapped native actions with
   resource `*`. Keep other actions and resources in order; don't replace the whole list.
   Check the caller's signal between the native read and write. Per-turn tool filtering stays
