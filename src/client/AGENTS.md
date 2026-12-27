@@ -173,7 +173,7 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   separate in [state.ts](./state.ts).
   OmO's `task` turns `write` and `edit` off for its read-only agents that way, and session rules
   follow the agent's, so the denial would take back the scratch files
-  [scratch.ts](../domains/scratch.ts) allows. `allowSessionScratch` puts that rule last while the
+  [scratch.ts](../domains/scratch.ts) allows. `allowSessionScratch` puts its rules last while the
   session holds the denial, unless a user's rule on the agent or the session is against edits.
   Run it on every prompt with `tools`, not only on one that repeats the denial: OmO continues a
   child without it, so a child from before the exception, or from before the user's rule, would
