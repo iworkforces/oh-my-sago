@@ -188,6 +188,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   is absent, an explicit `false` stays, and a stored value that doesn't parse shows nothing.
   Reading never applies overrides; only the turn's own request does. The variant is named
   apart in `messageEntry`, since a request resolves its own.
+- An assistant message names its `agent` and `variant`, which the SDK's type omits. OmO continues a
+  task under the agent that the child's newest message names. Without one it leaves out that agent's
+  tool restrictions and allows `call_omo_agent`, which Explore and Oracle are denied.
 - OmO lists a session's messages before and after every tool call. A list without a limit goes
   through `sharedReads`: one read per session at a time, and callers that come while it runs share
   the next, which starts after they asked. Never let a caller join a read already under way or keep
