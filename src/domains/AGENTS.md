@@ -40,8 +40,9 @@ to native OpenCode v2 registrations.
   drops, so connection state says nothing about who owns a tool. A plugin tool with plain JSON
   Schema input in a namespace named like a configured server is therefore taken for that server's.
 - [permissions.ts](permissions.ts) maps legacy actions and rule shapes to native ones, and
-  `legacyAction` maps native actions back for `permission.ask`. It also owns `placeGlobal`. Keep
-  invalid agent-level rules as errors so `agents.ts` can remove the invalid agent.
+  `legacyAction` maps native actions back for `permission.ask`. It also owns `placeGlobal`, and
+  `matches`, which follows OpenCode's own rule patterns. Keep invalid agent-level rules as errors so
+  `agents.ts` can remove the invalid agent.
 - [commands.ts](commands.ts) validates agent and model switches via [model.ts](../session/model.ts)
   before changing the session. Match native text-only expansion and outer trimming before the hook
   via [command-expansion.ts](command-expansion.ts).
