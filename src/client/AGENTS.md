@@ -66,6 +66,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   [toast-session.ts](./toast-session.ts) again, so its attribution lives on `globalThis`.
 - Use `legacySession` for legacy session responses and events. It projects native permissions
   in order as `{ permission, pattern, action }`, using legacy names for the native actions.
+- Start a child whose call names rules of its own with its parent's rules before them, as OpenCode's
+  `subagent` does. OpenCode copies the parent's only when a call names none, and OmO's `task` always
+  names one, so a rule the user set on the parent session never reached the child.
 - Keep retry, held idle, and background waits distinct in [sessions.ts](./sessions.ts).
   Retry status applies only while native execution is busy. A child held for OmO's notice
   can report idle before the native turn ends; a session waiting on its own background
