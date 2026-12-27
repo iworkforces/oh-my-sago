@@ -154,6 +154,7 @@ const plugin: Plugin.Plugin = Plugin.define({
       hashline ? { ...hooks, tool: tools } : hooks,
       config.data,
       bridge.observer,
+      omo.editDenials,
     );
     stack.defer(domains.dispose);
     if (omo.tdd) stack.defer(await registerTdd(context, config.data.agent));

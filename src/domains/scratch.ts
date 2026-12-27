@@ -9,10 +9,20 @@ import { NativeSessionHook } from "../hooks.js";
 import { matches, nativeAction, type NativePermission, sameRule } from "./permissions.js";
 import { roleIDs } from "./planning.js";
 
-/** The ids of the agents OmO keeps from editing files. */
-export function readOnlyAgents(configured: Config["agent"]): ReadonlySet<string> {
+/**
+ * The ids of the agents OmO keeps from editing files. Those whose edits the user's OmO config denies
+ * as well, given by role in `denied`, are left out: OmO merges the two denials into one.
+ */
+export function readOnlyAgents(
+  configured: Config["agent"],
+  denied: ReadonlySet<string>,
+): ReadonlySet<string> {
   const { Explore, Oracle, Metis, Momus } = OmoAgentName;
-  return new Set([Explore, Oracle, Metis, Momus].flatMap((role) => roleIDs(configured, role)));
+  return new Set(
+    [Explore, Oracle, Metis, Momus]
+      .filter((role) => !denied.has(role))
+      .flatMap((role) => roleIDs(configured, role)),
+  );
 }
 
 /**

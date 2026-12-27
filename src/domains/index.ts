@@ -39,10 +39,11 @@ export async function registerDomains(
   hooks: Hooks,
   config: Config,
   observer: LegacyObserver,
+  editDenials?: ReadonlySet<string>,
 ): Promise<{ readonly dispose: () => Promise<void>; readonly tuning: AgentTuning }> {
   await using scope = new AsyncDisposableStack();
   await hooks.config?.(config);
-  const agents = await registerAgents(context, config, Object.keys(hooks.tool ?? {}));
+  const agents = await registerAgents(context, config, Object.keys(hooks.tool ?? {}), editDenials);
   scope.defer(agents.dispose);
   scope.defer((await registerCommands(context, hooks, config, observer)).dispose);
   scope.defer((await registerMcp(context, config)).dispose);

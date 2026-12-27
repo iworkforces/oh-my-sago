@@ -178,6 +178,7 @@ export async function registerAgents(
   context: Plugin.Context,
   config: Config,
   tools: readonly string[],
+  editDenials: ReadonlySet<string> = new Set(),
 ): Promise<Registration & { readonly tuning: AgentTuning }> {
   const selection = z.object({ default_agent: z.string().optional() }).safeParse(config);
   const requested = selection.success ? selection.data.default_agent : undefined;
@@ -214,7 +215,7 @@ export async function registerAgents(
   )
     ? (await context.model.list({ location: { directory: context.location.directory } })).data
     : [];
-  const readOnly = readOnlyAgents(config.agent);
+  const readOnly = readOnlyAgents(config.agent, editDenials);
   const scratch = await scratchRule();
   let collaborators: PlanningCollaborators | undefined;
   await using scope = new AsyncDisposableStack();
