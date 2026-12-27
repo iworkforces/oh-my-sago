@@ -23,7 +23,7 @@ const [metis, renamed] = ["Metis - Plan Consultant", "Plan Checker"];
 await writeOmoConfig(directory, {
   [Sisyphus]: {},
   [Explore]: {},
-  [Oracle]: { permission: { edit: Ask } },
+  [Oracle]: { permission: { edit: Deny } },
   [Metis]: {},
   [Momus]: { displayName: renamed },
 });
@@ -116,7 +116,7 @@ const results = {
   opened: await opened(Metis, files("opened")),
   userAllowed: await opened(Explore, files("user-allowed")),
   userDenied: await opened(Momus, files("user-denied")),
-  userAsked: await delegated(Oracle, files("user-asked")),
+  configDenied: await delegated(Oracle, files("config-denied")),
   parentAsked: await delegated(Explore, files("parent-asked"), [
     { action: NativeAction.Edit, resource: "*", effect: Ask },
   ]),

@@ -228,7 +228,7 @@ test("OmO's read-only agents write scratch files, and other files only where the
     opened: { scratch: "written", project: denied, elsewhere: denied, guided: true },
     userAllowed: { scratch: "written", project: "written", elsewhere: "written", guided: false },
     userDenied: { scratch: denied, project: denied, elsewhere: denied, guided: false },
-    userAsked: { scratch: denied, project: denied, elsewhere: denied, guided: false },
+    configDenied: { scratch: denied, project: denied, elsewhere: denied, guided: false },
     parentAsked: { scratch: denied, project: denied, elsewhere: denied, guided: false },
   });
 }, 110_000);
