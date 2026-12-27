@@ -116,6 +116,8 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   second and everything as dispatched through the first, and each send reaches the bridge once. It
   also returns the model-core frames OmO builds for `patch`, `edit`, `write` and `grep`, and for
   `apply_patch`, `read` and `grep`, which tests filter with `restrictOmoToolPrompt`.
+  [omo-entry-scenario.ts](omo-entry-scenario.ts), run by the same test file, imports nothing but
+  omsago's entry and then expects OmO loaded with omsago's changes.
 - [OmO's host lookup](../omo-lookup.test.ts) runs the [lookup scenario](omo-lookup-scenario.ts)
   with [omo-lookup-plugin](omo-lookup-plugin/), which calls the installed OmO's own
   `getOpenCodeVersion` inside the CLI process. The scenario starts two hosts with another
