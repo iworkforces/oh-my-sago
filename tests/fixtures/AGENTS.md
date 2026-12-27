@@ -94,6 +94,15 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   its startup, and the probe reports it. Adding another server makes omsago list the tools again,
   so the scenario adds one before and one after the first server connects, and explore must keep
   the first server's `<server>_*` allow after each.
+- [Read-only agents](../read-only-agents.test.ts) run the
+  [scratch scenario](read-only-agents-scenario.ts) with `full_codemode` and, as on macOS, a
+  symlinked `TMPDIR`. In each case an agent calls `Bun.write` on a scratch file, a project file and
+  another temp file, and the scenario checks the disk against what the script reported. Explore
+  runs through `task` and on its own under a native rule that allows everything, Metis on its own
+  without a user's rule, Momus on its own under a native denial of every edit, and Oracle through
+  `task` with `edit: ask` in `omo.json`. The [scripted model](read-only-agents-plugin/) ends its
+  turn with the `execute` description it got, so the scenario sees who was told about the
+  directory, never the wording.
 - [Formatter coverage](../formatter.test.ts) uses the [edit scenario](formatter-scenario.ts)
   to distinguish a native formatter run from a no-op and an OmO hashline edit.
 - [OmO config parity](../omo-files.test.ts) spawns [omo-config-scenario.ts](omo-config-scenario.ts)
