@@ -53,8 +53,8 @@ to native OpenCode v2 registrations.
   protected.
   A user's rule against edits wins. `agents.ts` puts the exception right after such an agent's own
   rules, so native rules follow it, and `allowAgentScratch` leaves it out where `omo.json` asks
-  about edits or denies some. A denial of every edit in `omo.json` looks like OmO's own, so a user
-  who wants no scratch files either needs a native rule.
+  about edits or denies some. A denial of every edit there looks like OmO's own once OmO has merged
+  the two, so `readOmoConfig` reports the agents it names and `readOnlyAgents` leaves them out.
   Under the exception OpenCode would offer the edit tools again, so `registerScratch` hides them
   from each request and names the directory in the `execute` description. It decides from the
   agent's rules and then the session's, never from the prompt: a later prompt may carry no `tools`,
