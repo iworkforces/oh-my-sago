@@ -19,7 +19,7 @@ import {
 } from "./permissions.js";
 import { errorMessage, jsonRecord } from "./value.js";
 import { planningCollaborators, type PlanningCollaborators, registerPlanning } from "./planning.js";
-import { allowAgentScratch, readOnlyAgents, scratchRule } from "./scratch.js";
+import { allowAgentScratch, readOnlyAgents, scratchRules } from "./scratch.js";
 
 const modelVariant = z
   .string()
@@ -216,7 +216,7 @@ export async function registerAgents(
     ? (await context.model.list({ location: { directory: context.location.directory } })).data
     : [];
   const readOnly = readOnlyAgents(config.agent, editDenials);
-  const scratch = await scratchRule();
+  const scratch = await scratchRules();
   let collaborators: PlanningCollaborators | undefined;
   await using scope = new AsyncDisposableStack();
   const servers = await watchMcpServers(context, config, tools, () => context.agent.reload());

@@ -1,7 +1,9 @@
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, test } from "bun:test";
 import type { SessionInfo } from "@opencode/client";
-import { allowAgentScratch, registerScratch, scratchRule } from "../src/domains/scratch.js";
+import { allowAgentScratch, registerScratch, scratchRules } from "../src/domains/scratch.js";
 import { cliVersion } from "./fixtures/cli-host.js";
 import { runScenario } from "./fixtures/run-scenario.js";
 
@@ -13,8 +15,8 @@ const rule = (action: string, effect: Rule["effect"], resource = "*"): Rule => (
   resource,
   effect,
 });
-const scratch = await scratchRule();
-const temporary = dirname(scratch.resource);
+const scratch = [...(await scratchRules())];
+const temporary = realpathSync(join(tmpdir(), "opencode"));
 const [anything, denial] = [rule("*", "allow"), rule("edit", "deny")];
 const editing = ["read", "write", "edit", "patch", "execute"];
 const reading = ["read", "execute"];
@@ -28,7 +30,7 @@ test.each<[string, Rules, boolean]>([
   ["a question about everything", [rule("*", "ask"), denial], false],
   ["a denial of some edits", [anything, rule("edit", "deny", "*.env"), denial], false],
 ])("an agent under %s gets the exception unless the user limits edits", (_name, rules, granted) => {
-  expect(allowAgentScratch(rules, scratch)).toEqual(granted ? [...rules, scratch] : rules);
+  expect(allowAgentScratch(rules, scratch)).toEqual(granted ? [...rules, ...scratch] : rules);
 });
 
 /** Requests that carry tools. One that offers others than the session's turns loses their cache. */
@@ -68,28 +70,28 @@ async function offer(
 
 test.each<[string, Rules, Rules, string[], boolean]>([
   ["a denial without the exception", [anything, denial], [], editing, false],
-  ["an agent OmO keeps from editing", [anything, denial, scratch], [], reading, true],
-  ["OmO's `task`", [anything, denial, scratch, anything], [denial, scratch], reading, true],
-  ["another agent in such a child", [anything], [denial, scratch], reading, true],
-  ["edits allowed in OmO's config", [rule("edit", "allow"), scratch], [], editing, false],
-  ["a user who allows all", [anything, denial, scratch, anything], [], editing, false],
+  ["an agent OmO keeps from editing", [anything, denial, ...scratch], [], reading, true],
+  ["OmO's `task`", [anything, denial, ...scratch, anything], [denial, ...scratch], reading, true],
+  ["another agent in such a child", [anything], [denial, ...scratch], reading, true],
+  ["edits allowed in OmO's config", [rule("edit", "allow"), ...scratch], [], editing, false],
+  ["a user who allows all", [anything, denial, ...scratch, anything], [], editing, false],
   [
     "a user who allows some files",
-    [anything, denial, scratch, rule("edit", "allow", "docs/*")],
+    [anything, denial, ...scratch, rule("edit", "allow", "docs/*")],
     [],
     editing,
     false,
   ],
   [
     "a user who denies some files",
-    [anything, denial, scratch, rule("edit", "deny", "*.env")],
+    [anything, denial, ...scratch, rule("edit", "deny", "*.env")],
     [],
     reading,
     false,
   ],
   [
     "a user who denies other directories",
-    [anything, denial, scratch, rule("external_directory", "deny")],
+    [anything, denial, ...scratch, rule("external_directory", "deny")],
     [],
     reading,
     false,
@@ -102,7 +104,7 @@ test.each<[string, Rules, Rules, string[], boolean]>([
 );
 
 test("only a request that can write scratch files is told about them", async () => {
-  const rules = [anything, denial, scratch];
+  const rules = [anything, denial, ...scratch];
   const quiet = each({ tools: reading, guided: false });
   // Without `full_codemode`, a script has no `Bun.write`.
   expect(await offer(rules, [], { execute: "Run JavaScript." })).toEqual(quiet);

@@ -1,6 +1,6 @@
 import { mkdir, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, parse, relative } from "node:path";
+import { isAbsolute, join, parse, relative } from "node:path";
 import type { Config } from "@opencode-ai/sdk";
 import type { Plugin } from "@opencode/plugin";
 import type { SessionContext } from "@opencode/plugin/promise/session";
@@ -25,20 +25,32 @@ export function readOnlyAgents(
   );
 }
 
-/**
- * Allows edits in the directory OpenCode tells every agent to keep temporary files in. OpenCode
- * checks a file by the path it was given, so the rule spells the directory as those instructions
- * do: by its real path, which macOS reaches through a symlink. Files of the session's own project
- * are checked by their relative path, so the rule never covers a project kept in there.
- */
-export async function scratchRule(): Promise<NativePermission> {
+type Rules = readonly NativePermission[];
+
+/** The directory OpenCode tells every agent to keep temporary files in, spelled as it does. */
+async function scratchDirectory(): Promise<string> {
   const directory = join(tmpdir(), "opencode");
   await mkdir(directory, { recursive: true });
-  return {
+  return realpath(directory);
+}
+
+/**
+ * Allows edits where agents are told to keep temporary files: in OpenCode's directory for them.
+ * OpenCode checks a file by the path it was given, so the rule spells the directory as those
+ * instructions do: by its real path, which macOS reaches through a symlink. Files of the session's
+ * own project are checked by their relative path, so no rule covers a project kept in there.
+ */
+export async function scratchRules(): Promise<Rules> {
+  const resources = [join(await scratchDirectory(), "*")];
+  return resources.map((resource) => ({
     action: NativeAction.Edit,
-    resource: join(await realpath(directory), "*"),
+    resource,
     effect: PermissionEffect.Allow,
-  };
+  }));
+}
+
+function isScratch(rule: NativePermission | undefined, scratch: Rules): boolean {
+  return scratch.some((place) => sameRule(rule, place));
 }
 
 async function agentRules(
@@ -59,19 +71,16 @@ function editRules(rules: readonly NativePermission[]): readonly NativePermissio
 }
 
 /**
- * An agent's `rules` and the scratch rule after them, unless one against edits must be the user's.
+ * An agent's `rules` and the scratch rules after them, unless one against edits must be the user's.
  * OmO and OpenCode deny their read-only agents every edit, so one that asks, or denies only some
  * files, comes from the user's config. A denial of every edit there looks like OmO's own.
  */
-export function allowAgentScratch(
-  rules: readonly NativePermission[],
-  scratch: NativePermission,
-): NativePermission[] {
+export function allowAgentScratch(rules: Rules, scratch: Rules): NativePermission[] {
   const restricted = editRules(rules).some(
     ({ resource, effect }) =>
       effect === PermissionEffect.Ask || (effect === PermissionEffect.Deny && resource !== "*"),
   );
-  return restricted ? [...rules] : [...rules, scratch];
+  return restricted ? [...rules] : [...rules, ...scratch];
 }
 
 /** Whether the rules deny every edit, which is when OpenCode hides the edit tools. */
@@ -82,7 +91,7 @@ function deniesEdits(rules: readonly NativePermission[]): boolean {
 }
 
 /**
- * A session's `rules`, with the scratch rule last while they hold OmO's denial of every edit. They
+ * A session's `rules`, with the scratch rules last while they hold OmO's denial of every edit. They
  * follow the agent's, so that denial would take back the agent's exception. A user's rules follow
  * the exception on the agent, and the session can hold some too: one that asks about edits or
  * denies them leaves the denial whole. A denial of every edit on the session counts as OmO's.
@@ -96,16 +105,15 @@ export async function allowSessionScratch(
   const denial = { action: NativeAction.Edit, resource: "*", effect: PermissionEffect.Deny };
   const others = rules.filter((rule) => !sameRule(rule, denial));
   if (agentID === undefined || others.length === rules.length) return rules;
-  const scratch = await scratchRule();
+  const scratch = await scratchRules();
   const agent = await agentRules(context, agentID, options);
-  const granted = agent.findLastIndex((rule) => sameRule(rule, scratch));
+  const granted = agent.findLastIndex((rule) => isScratch(rule, scratch));
   const held =
     granted !== -1 &&
     editRules([...agent.slice(granted + 1), ...others]).every(
       ({ effect }) => effect === PermissionEffect.Allow,
     );
-  const denied = rules.filter((rule) => !sameRule(rule, scratch));
-  return held ? [...denied, scratch] : denied;
+  return [...rules.filter((rule) => !isScratch(rule, scratch)), ...(held ? scratch : [])];
 }
 
 /**
@@ -124,10 +132,10 @@ function scratchGuidance(directory: string): string {
  * prompt may carry no tools, and a user's rule can let the same agent edit anywhere.
  */
 export async function registerScratch(context: Plugin.Context): Promise<() => Promise<void>> {
-  const scratch = await scratchRule();
-  const directory = dirname(scratch.resource);
-  // OpenCode checks files in the session's directory or project by their relative path, so the rule
-  // never matches where one of them holds the scratch directory. The root stands for no project.
+  const scratch = await scratchRules();
+  const directory = await scratchDirectory();
+  // OpenCode checks files in the session's directory or project by their relative path, so no rule
+  // matches where one of them holds the scratch directory. The root stands for no project.
   const { directory: opened, project } = context.location;
   const projects = project.directory === parse(project.directory).root ? [] : [project.directory];
   const outside = [opened, ...projects].every((parent) => {
@@ -141,20 +149,21 @@ export async function registerScratch(context: Plugin.Context): Promise<() => Pr
       context.session.get({ sessionID: event.sessionID }),
     ]);
     const rules = [...agent, ...(session.permissions ?? [])];
-    const others = rules.filter((rule) => !sameRule(rule, scratch));
+    const others = rules.filter((rule) => !isScratch(rule, scratch));
     if (others.length === rules.length || !deniesEdits(others)) return;
     for (const name of Object.keys(event.tools))
       if (nativeAction(name) === NativeAction.Edit) delete event.tools[name];
     const execute = event.tools[NativeTool.Execute];
     const external = rules.findLast(
       ({ action, resource }) =>
-        matches(NativeAction.ExternalDirectory, action) && matches(scratch.resource, resource),
+        matches(NativeAction.ExternalDirectory, action) && matches(join(directory, "*"), resource),
     );
     if (
       execute?.description.includes("Bun.write") === true &&
       outside &&
       external?.effect !== PermissionEffect.Deny &&
-      sameRule(editRules(rules).at(-1), scratch)
+      // The scratch rules stand together, so with one of them last, no other rule follows any.
+      isScratch(editRules(rules).at(-1), scratch)
     )
       event.tools[NativeTool.Execute] = {
         ...execute,

@@ -8,7 +8,7 @@ import { promptRoutes, SessionPermissionWrites } from "../src/client/prompts.js"
 import { sessionRoutes } from "../src/client/session-routes.js";
 import { BackgroundWaits, IdleHolds, SessionRetries } from "../src/client/sessions.js";
 import { ClientSessionState } from "../src/client/state.js";
-import { scratchRule } from "../src/domains/scratch.js";
+import { scratchRules } from "../src/domains/scratch.js";
 import { SessionOperation } from "../src/enums.js";
 import { hostRecords } from "./fixtures/client-plugin/history-records.js";
 
@@ -148,7 +148,7 @@ test("concurrent legacy prompts preserve both disjoint tool denials", async () =
 
 type Rules = NonNullable<SessionInfo["permissions"]>;
 
-const scratch = await scratchRule();
+const scratch = [...(await scratchRules())];
 const denial: Rules[number] = { action: "edit", resource: "*", effect: "deny" };
 const envDenial: Rules[number] = { action: "edit", resource: "*.env", effect: "deny" };
 const allowing: Rules[number] = { action: "*", resource: "*", effect: "allow" };
@@ -156,17 +156,21 @@ const asking: Rules[number] = { action: "*", resource: "*", effect: "ask" };
 const unasked: Rules[number] = { action: "question", resource: "*", effect: "deny" };
 
 test.each<[string, { agent?: Rules; session?: Rules; tools?: Record<string, boolean> }, Rules]>([
-  ["no rule", {}, [denial, scratch]],
+  ["no rule", {}, [denial, ...scratch]],
   ["an agent without the exception", { agent: [allowing] }, [denial]],
-  ["an agent rule that allows everything", { agent: [scratch, allowing] }, [denial, scratch]],
-  ["an agent rule that asks about everything", { agent: [scratch, asking] }, [denial]],
-  ["an agent denial of some edits", { agent: [scratch, envDenial] }, [denial]],
+  ["an agent rule that allows everything", { agent: [...scratch, allowing] }, [denial, ...scratch]],
+  ["an agent rule that asks about everything", { agent: [...scratch, asking] }, [denial]],
+  ["an agent denial of some edits", { agent: [...scratch, envDenial] }, [denial]],
   [
     "an agent denial of another action",
-    { agent: [scratch, { action: "shell", resource: "*", effect: "deny" }] },
-    [denial, scratch],
+    { agent: [...scratch, { action: "shell", resource: "*", effect: "deny" }] },
+    [denial, ...scratch],
   ],
-  ["a session rule that allows everything", { session: [allowing] }, [allowing, denial, scratch]],
+  [
+    "a session rule that allows everything",
+    { session: [allowing] },
+    [allowing, denial, ...scratch],
+  ],
   ["a session rule that asks about everything", { session: [asking] }, [asking, denial]],
   [
     "a session rule that asks about every edit",
@@ -174,16 +178,20 @@ test.each<[string, { agent?: Rules; session?: Rules; tools?: Record<string, bool
     [{ ...asking, action: "edit" }, denial],
   ],
   ["a session denial of some edits", { session: [envDenial] }, [envDenial, denial]],
-  ["a session OmO denied before the exception", { session: [denial, denial] }, [denial, scratch]],
+  [
+    "a session OmO denied before the exception",
+    { session: [denial, denial] },
+    [denial, ...scratch],
+  ],
   // OmO continues a child with toggles that leave edits out.
   [
     "such a session, continued",
     { session: [denial, denial], tools: { question: false } },
-    [denial, denial, unasked, scratch],
+    [denial, denial, unasked, ...scratch],
   ],
   [
     "an agent rule newer than the session's exception, continued",
-    { agent: [scratch, asking], session: [denial, scratch], tools: { question: false } },
+    { agent: [...scratch, asking], session: [denial, ...scratch], tools: { question: false } },
     [denial, unasked],
   ],
   ["no denial of edits", { tools: { question: false } }, [unasked]],
@@ -191,7 +199,7 @@ test.each<[string, { agent?: Rules; session?: Rules; tools?: Record<string, bool
   "with %s, repeated prompts from OmO settle on one set of rules",
   async (
     _name,
-    { agent = [scratch], session: earlier = [], tools = { write: false, edit: false } },
+    { agent = [...scratch], session: earlier = [], tools = { write: false, edit: false } },
     settled,
   ) => {
     let rules = earlier;
