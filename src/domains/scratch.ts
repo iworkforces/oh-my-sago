@@ -151,13 +151,18 @@ export async function registerScratch(context: Plugin.Context): Promise<() => Pr
     return path.startsWith("..") || isAbsolute(path);
   });
   await using scope = new AsyncDisposableStack();
+  /** A session's rules in OpenCode's order, and those left without the exception. */
+  const sessionRules = async (sessionID: string, agentID?: string) => {
+    const session = await context.session.get({ sessionID });
+    const agent = agentID ?? session.agent;
+    const rules = [
+      ...(agent === undefined ? [] : await agentRules(context, agent)),
+      ...(session.permissions ?? []),
+    ];
+    return { rules, others: rules.filter((rule) => !isScratch(rule, scratch)) };
+  };
   const confine = async (event: SessionContext) => {
-    const [agent, session] = await Promise.all([
-      agentRules(context, event.agent),
-      context.session.get({ sessionID: event.sessionID }),
-    ]);
-    const rules = [...agent, ...(session.permissions ?? [])];
-    const others = rules.filter((rule) => !isScratch(rule, scratch));
+    const { rules, others } = await sessionRules(event.sessionID, event.agent);
     if (others.length === rules.length || !deniesEdits(others)) return;
     for (const name of Object.keys(event.tools))
       if (nativeAction(name) === NativeAction.Edit) delete event.tools[name];
