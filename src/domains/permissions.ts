@@ -50,6 +50,14 @@ export function legacyAction(action: string): string {
   }
 }
 
+export function sameRule(left: NativePermission | undefined, right: NativePermission): boolean {
+  return (
+    left?.action === right.action &&
+    left.resource === right.resource &&
+    left.effect === right.effect
+  );
+}
+
 /**
  * Places OmO's global rules among an agent's own `native` rules, where the last match wins. A
  * global rule that does not deny goes before the agent's first rule for its action, so the

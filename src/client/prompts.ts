@@ -13,7 +13,7 @@ import {
   clientMetadata,
   promptOverrides,
 } from "./state.js";
-import { nativeAction } from "../domains/permissions.js";
+import { nativeAction, sameRule } from "../domains/permissions.js";
 import { metadata } from "../domains/value.js";
 import { hideMarkers } from "../session/markers.js";
 import { applySwitch, resolveSwitch } from "../session/model.js";
@@ -283,10 +283,7 @@ export function promptRoutes(
         ];
         if (
           earlier.length !== permissions.length ||
-          permissions.some(({ action, resource, effect }, i) => {
-            const rule = earlier[i];
-            return rule?.action !== action || rule.resource !== resource || rule.effect !== effect;
-          })
+          permissions.some((rule, i) => !sameRule(earlier[i], rule))
         ) {
           await context.session.update({ sessionID, permissions }, options);
         }
