@@ -11,6 +11,7 @@ import {
   PartKind,
   PermissionEffect,
 } from "../../src/enums.js";
+import type { NativePermission } from "../../src/domains/permissions.js";
 import { cliHost } from "./cli-host.js";
 import { agents, writeOmoConfig } from "./mcp-fixture.js";
 import { testModel } from "./scripted-provider.js";
@@ -60,8 +61,9 @@ const files = (name: string): Files => ({
   project: join(directory, "src", `${name}.txt`),
   elsewhere: join(dirname(tmp), name, "probe.txt"),
 });
-const open = async (agent: string) =>
-  (await native.session.create({ location: { directory }, agent, model: testModel })).id;
+const open = async (agent: string, permissions?: NativePermission[]) =>
+  (await native.session.create({ location: { directory }, agent, model: testModel, permissions }))
+    .id;
 const turn = async (sessionID: string, text: string) => {
   const options = { signal: AbortSignal.timeout(40_000) };
   await native.session.prompt({ sessionID, text }, options);
@@ -96,8 +98,8 @@ const opened = async (agent: string, targets: Files) => {
   await turn(id, `fixture-write ${JSON.stringify(targets)}`);
   return outcomes(id, targets);
 };
-const delegated = async (agent: string, targets: Files) => {
-  const parent = await open(sisyphus.id);
+const delegated = async (agent: string, targets: Files, permissions?: NativePermission[]) => {
+  const parent = await open(sisyphus.id, permissions);
   await turn(parent, `fixture-delegate ${agent} ${JSON.stringify(targets)}`);
   const children = z
     .object({ data: z.array(z.object({ id: z.string(), parentID: z.string().optional() })) })
@@ -115,5 +117,8 @@ const results = {
   userAllowed: await opened(Explore, files("user-allowed")),
   userDenied: await opened(Momus, files("user-denied")),
   userAsked: await delegated(Oracle, files("user-asked")),
+  parentAsked: await delegated(Explore, files("parent-asked"), [
+    { action: NativeAction.Edit, resource: "*", effect: Ask },
+  ]),
 };
 console.log(JSON.stringify(results));
