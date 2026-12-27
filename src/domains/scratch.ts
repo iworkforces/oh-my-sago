@@ -72,6 +72,33 @@ function deniesEdits(rules: readonly NativePermission[]): boolean {
 }
 
 /**
+ * A session's `rules`, with the scratch rule last while they hold OmO's denial of every edit. They
+ * follow the agent's, so that denial would take back the agent's exception. A user's rules follow
+ * the exception on the agent, and the session can hold some too: one that asks about edits or
+ * denies them leaves the denial whole. A denial of every edit on the session counts as OmO's.
+ */
+export async function allowSessionScratch(
+  context: Plugin.Context,
+  agentID: string | undefined,
+  rules: NativePermission[],
+  options: { readonly signal: AbortSignal },
+): Promise<NativePermission[]> {
+  const denial = { action: NativeAction.Edit, resource: "*", effect: PermissionEffect.Deny };
+  const others = rules.filter((rule) => !sameRule(rule, denial));
+  if (agentID === undefined || others.length === rules.length) return rules;
+  const scratch = await scratchRule();
+  const agent = await agentRules(context, agentID, options);
+  const granted = agent.findLastIndex((rule) => sameRule(rule, scratch));
+  const held =
+    granted !== -1 &&
+    editRules([...agent.slice(granted + 1), ...others]).every(
+      ({ effect }) => effect === PermissionEffect.Allow,
+    );
+  const denied = rules.filter((rule) => !sameRule(rule, scratch));
+  return held ? [...denied, scratch] : denied;
+}
+
+/**
  * What the `execute` tool also tells a session whose only edits may go in `directory`. With
  * `full_codemode`, OpenCode's description offers `Bun.write` to every agent, and none of its text
  * says which paths it refuses.

@@ -14,6 +14,7 @@ import {
   promptOverrides,
 } from "./state.js";
 import { nativeAction, sameRule } from "../domains/permissions.js";
+import { allowSessionScratch } from "../domains/scratch.js";
 import { metadata } from "../domains/value.js";
 import { hideMarkers } from "../session/markers.js";
 import { applySwitch, resolveSwitch } from "../session/model.js";
@@ -273,14 +274,25 @@ export function promptRoutes(
         const session = await context.session.get({ sessionID }, options);
         options.signal.throwIfAborted();
         const earlier = session.permissions ?? [];
-        const permissions = [
-          ...earlier.filter(({ action, resource }) => resource !== "*" || !tools.has(action)),
-          ...Array.from(tools, ([action, enabled]) => ({
-            action,
-            resource: "*",
-            effect: enabled ? PermissionEffect.Allow : PermissionEffect.Deny,
-          })),
-        ];
+        const permissions = await allowSessionScratch(
+          context,
+          session.agent,
+          [
+            // Toggles never ask, so a rule that does is the user's. The toggle after it decides,
+            // but `allowSessionScratch` has to see it on this prompt and on later ones.
+            ...earlier.filter(
+              ({ action, resource, effect }) =>
+                resource !== "*" || !tools.has(action) || effect === PermissionEffect.Ask,
+            ),
+            ...Array.from(tools, ([action, enabled]) => ({
+              action,
+              resource: "*",
+              effect: enabled ? PermissionEffect.Allow : PermissionEffect.Deny,
+            })),
+          ],
+          options,
+        );
+        options.signal.throwIfAborted();
         if (
           earlier.length !== permissions.length ||
           permissions.some((rule, i) => !sameRule(earlier[i], rule))
