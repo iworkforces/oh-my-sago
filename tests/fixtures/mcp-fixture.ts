@@ -81,8 +81,17 @@ export function mcpFixture(tools: Readonly<Record<string, string>> = {}): McpFix
   };
 }
 
-/** Writes OmO's config for a scenario workspace and points both config readers at one document. */
-export async function writeOmoConfig(directory: string): Promise<void> {
+/**
+ * Writes OmO's config for a scenario workspace, with the scripted model and the given settings for
+ * each of `agents`, and points both config readers at one document.
+ */
+export async function writeOmoConfig(
+  directory: string,
+  agents: Partial<Record<OmoAgentName, object>> = {
+    [OmoAgentName.Sisyphus]: {},
+    [OmoAgentName.Explore]: {},
+  },
+): Promise<void> {
   await Bun.write(
     join(directory, ".omo", "omo.json"),
     JSON.stringify({
@@ -91,9 +100,9 @@ export async function writeOmoConfig(directory: string): Promise<void> {
         model_fallback: false,
         disabled_mcps: ["websearch", "context7", "grep_app"],
         agents: Object.fromEntries(
-          [OmoAgentName.Sisyphus, OmoAgentName.Explore].map((name) => [
+          Object.entries(agents).map(([name, settings]) => [
             name,
-            { model: "omsago-test/scripted" },
+            { model: "omsago-test/scripted", ...settings },
           ]),
         ),
       },
