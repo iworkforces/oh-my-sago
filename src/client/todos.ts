@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Plugin } from "@opencode/plugin";
 import type {
   SessionInfo,
@@ -5,6 +6,7 @@ import type {
   SessionMessageInfo,
 } from "@opencode/client";
 import type { SessionCompaction } from "@opencode/plugin/promise/session";
+import type { ToolHooks } from "@opencode/plugin/promise/tool";
 import type { Todo } from "@opencode-ai/sdk/v2";
 import { z } from "zod";
 import {
@@ -17,7 +19,7 @@ import {
 } from "../enums.js";
 import { nativeTodoListKey } from "../native-todo.js";
 import { BridgeError, assertNever } from "./errors.js";
-import { type TodoRun, type TodoSource, completedBoundary, todoSource } from "./todo-source.js";
+import { type TodoSource, completedBoundary, todoSource } from "./todo-source.js";
 
 const nativeTodos = z.array(
   z.object({ content: z.string(), status: z.enum(todoStatuses) }).strip(),
@@ -33,6 +35,8 @@ const anchorCheckpointID = "anchorID" satisfies keyof z.infer<typeof anchorCheck
 
 const CompactionMetadataKey = { KeepID: "keepID", Recent: "recent" } as const;
 export const todoCheckpointKey = (sessionID: string): string => `omsago.todo:${sessionID}`;
+/** The last list written, apart from the checkpoints, so storing one never overwrites the other. */
+export const writtenTodosKey = (sessionID: string): string => `omsago.todo-written:${sessionID}`;
 type Options = { readonly signal: AbortSignal };
 
 function legacyTodos(todos: readonly NativeTodo[]): Todo[] {
@@ -43,7 +47,10 @@ function legacyTodos(todos: readonly NativeTodo[]): Todo[] {
   }));
 }
 
-function writtenTodos(state: TodoRun["state"]) {
+function writtenTodos(state: {
+  readonly input: unknown;
+  readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+}) {
   // The record's input precedes execute.before; the native result describes what ran.
   const result = state.metadata?.[nativeTodoListKey];
   return result === undefined
@@ -51,34 +58,84 @@ function writtenTodos(state: TodoRun["state"]) {
     : nativeTodos.safeParse(result).data;
 }
 
-async function readCheckpoints(
-  storage: Plugin.Context["storage"],
-  sessionID: string,
-): Promise<Checkpoints> {
-  return checkpoints.safeParse(await storage.get(todoCheckpointKey(sessionID))).data ?? [];
+/** What a session's compactions left to find its list by. */
+interface Stored {
+  readonly checkpoints: Checkpoints;
+  readonly written: NativeTodo[] | undefined;
 }
 
-function checkpointAt(boundary: SessionMessageCompactionCompleted, stored: Checkpoints) {
-  const exact = stored.find(
+async function readStored(storage: Plugin.Context["storage"], sessionID: string): Promise<Stored> {
+  const [saved, written] = await Promise.all([
+    storage.get(todoCheckpointKey(sessionID)),
+    storage.get(writtenTodosKey(sessionID)),
+  ]);
+  return {
+    checkpoints: checkpoints.safeParse(saved).data ?? [],
+    written: nativeTodos.safeParse(written).data,
+  };
+}
+
+/**
+ * Keeps the list a finished `todowrite` ran with. A compaction that uses a background summary runs
+ * no hook, so a list written since that request is in no checkpoint. OpenCode records the call only
+ * once this hook returns, so no compaction can hide a write from it.
+ */
+export async function keepWrittenTodos(
+  storage: Pick<Plugin.Context["storage"], "set">,
+  event: ToolHooks["execute.after"],
+): Promise<void> {
+  // Code Mode records its own call, so no session record or compaction shows the inner one.
+  if (event.tool !== NativeTool.TodoWrite || event.codemode || event.status === "error") return;
+  const todos = writtenTodos({ input: event.input, metadata: event.result.metadata });
+  if (todos !== undefined) await storage.set(writtenTodosKey(event.sessionID), todos);
+}
+
+// OpenCode 2.6.7 renders each hidden tail call on a line of its own, its input whole, and its
+// outcome on the next line.
+const renderedCall = `[Assistant tool call]: ${NativeTool.TodoWrite}(`;
+const renderedError = "[Tool error]: ";
+
+/** The rendered input of the last `todowrite` that did not fail. */
+function lastRenderedWrite(recent: string): string | undefined {
+  const lines = recent.split("\n");
+  return lines
+    .findLast(
+      (line, i) =>
+        line.startsWith(renderedCall) && lines[i + 1]?.startsWith(renderedError) !== true,
+    )
+    ?.slice(renderedCall.length, -1);
+}
+
+function parsedTodos(input: string): NativeTodo[] | undefined {
+  try {
+    return todoInput.safeParse(JSON.parse(input)).data?.todos;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return undefined;
+  }
+}
+
+function checkpointAt(boundary: SessionMessageCompactionCompleted, stored: Stored) {
+  const exact = stored.checkpoints.find(
     (saved) => boundaryCheckpointID in saved && saved.boundaryID === boundary.id,
   );
   if (exact !== undefined) return exact.todos;
   const anchor = boundary.metadata?.[CompactionMetadataKey.KeepID];
   const recent = boundary.metadata?.[CompactionMetadataKey.Recent];
-  // 2.3.2 renders every hidden tail tool call here, without truncating its name.
-  // Use the text only to rule out a later write, never to reconstruct one.
-  if (
-    typeof anchor !== "string" ||
-    typeof recent !== "string" ||
-    recent.includes(`[Assistant tool call]: ${NativeTool.TodoWrite}(`)
-  )
-    return undefined;
-  return stored.find((saved) => anchorCheckpointID in saved && saved.anchorID === anchor)?.todos;
+  if (typeof anchor !== "string" || typeof recent !== "string") return undefined;
+  const later = lastRenderedWrite(recent);
+  if (later === undefined)
+    return stored.checkpoints.find(
+      (saved) => anchorCheckpointID in saved && saved.anchorID === anchor,
+    )?.todos;
+  // The text only confirms that the kept list is the last one written, and never supplies one: a
+  // user or a tool can put the same words in it.
+  return isDeepStrictEqual(parsedTodos(later), stored.written) ? stored.written : undefined;
 }
 
 async function sourceList(
   source: TodoSource,
-  readStored: () => Checkpoints | Promise<Checkpoints>,
+  stored: () => Stored | Promise<Stored>,
 ): Promise<NativeTodo[] | undefined> {
   switch (source.kind) {
     case "none":
@@ -86,7 +143,7 @@ async function sourceList(
     case "write":
       return writtenTodos(source.run.state);
     case "checkpoint":
-      return checkpointAt(source.boundary, await readStored());
+      return checkpointAt(source.boundary, await stored());
     default:
       return assertNever(source);
   }
@@ -95,27 +152,33 @@ async function sourceList(
 async function nativeList(
   session: SessionInfo,
   records: readonly SessionMessageInfo[],
-  readStored: () => Checkpoints | Promise<Checkpoints>,
+  stored: () => Stored | Promise<Stored>,
 ): Promise<NativeTodo[] | undefined> {
   const source = todoSource(session, records);
-  return source === undefined ? undefined : await sourceList(source, readStored);
+  return source === undefined ? undefined : await sourceList(source, stored);
+}
+
+/**
+ * The compaction these records show running. A compaction request without one asks for a summary
+ * OpenCode writes in the background, long before the compaction that may use it.
+ */
+export function runningCompaction(
+  records: readonly SessionMessageInfo[],
+): SessionMessageInfo | undefined {
+  return records.findLast(
+    (r) => r.type === RecordType.Compaction && r.status === CompactionStatus.Running,
+  );
 }
 
 /** Capture the visible native list before this compaction hides its source records. */
 export async function checkpointTodos(
-  context: Plugin.Context,
-  request: Pick<SessionCompaction, "sessionID" | "messages">,
+  storage: Plugin.Context["storage"],
+  request: Pick<SessionCompaction, "messages">,
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[],
   options: Options,
 ): Promise<void> {
-  const { sessionID } = request;
-  const [session, records] = await Promise.all([
-    context.session.get({ sessionID }, options),
-    context.session.context({ sessionID }, options),
-  ]);
-  if (session.location.directory !== context.location.directory) return;
-  const boundary = records.findLast(
-    (r) => r.type === RecordType.Compaction && r.status === CompactionStatus.Running,
-  );
+  const boundary = runningCompaction(records);
   // A background compaction request ends before the measured assistant used as its anchor.
   const prefix =
     boundary === undefined ? new Set(request.messages.map((message) => message.id)) : undefined;
@@ -134,7 +197,7 @@ export async function checkpointTodos(
           );
   const captured = boundary ?? anchor;
   if (captured === undefined) return;
-  const stored = await readCheckpoints(context.storage, sessionID);
+  const stored = await readStored(storage, session.id);
   const source = anchor === undefined ? records : records.slice(0, records.indexOf(anchor));
   const todos = await nativeList(session, source, () => stored);
   if (todos === undefined) return;
@@ -144,8 +207,8 @@ export async function checkpointTodos(
   const effective = completed === undefined ? undefined : checkpointAt(completed, stored);
   // A failed, interrupted, or unused candidate does not replace the effective boundary.
   options.signal.throwIfAborted();
-  await context.storage.set(
-    todoCheckpointKey(sessionID),
+  await storage.set(
+    todoCheckpointKey(session.id),
     completed === undefined || effective === undefined
       ? [candidate]
       : [{ boundaryID: completed.id, todos: effective }, candidate],
@@ -158,7 +221,7 @@ export async function sourceTodos(
   sessionID: string,
   source: TodoSource,
 ): Promise<Todo[] | undefined> {
-  const todos = await sourceList(source, () => readCheckpoints(storage, sessionID));
+  const todos = await sourceList(source, () => readStored(storage, sessionID));
   return todos === undefined ? undefined : legacyTodos(todos);
 }
 
@@ -183,7 +246,7 @@ export async function sessionTodos(
     ]);
     if (!tools.some((tool) => tool.name === NativeTool.TodoWrite)) return [];
     const records = await context.session.context({ sessionID }, options);
-    todos = await nativeList(session, records, () => readCheckpoints(context.storage, sessionID));
+    todos = await nativeList(session, records, () => readStored(context.storage, sessionID));
   } catch (error) {
     if (
       options.signal.aborted ||

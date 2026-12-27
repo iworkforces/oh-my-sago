@@ -55,6 +55,9 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   OpenCode v1 did: `temperature` and `topP` apart, every other setting in `options`.
 - `GET /session/status` rejects when its listing fails, as the todo route does for an unknown
   list: OmO reads a resolved error body as no statuses.
+- `listSessions` asks for 1000 sessions a page. OpenCode's own page holds 50 and orders them by last
+  update, so a session that updates between two pages leaves the listing, and OmO's status poll takes
+  a session it lacks for gone. Keep reading until a page is empty: a host may cap the limit.
 - `GET /session` for this bridge's own directory answers for the location of the session whose
   OmO tool call is running, when that is another location. OmO keeps the legacy client of the
   instance it set up last for its session tools and filters the list for the calling instance's
@@ -114,6 +117,19 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
 - A failed or slow seed doesn't fail startup. It retries from the queue, and until one succeeds a
   resync runs as a silent seed. One session's failed read or lookup retries that session alone,
   and a failed todo checkpoint removal is only logged; neither ends the resync or delivery.
+- OpenCode writes a compaction summary in the background long before the compaction that may use it,
+  through the same compaction hook, and announces nothing for it. OmO's compacting hook then counts
+  the session as compacting and ignores its model errors, so its model fallback stays off. The
+  bridge's own compaction hook runs after OmO's and queues `session.compaction.ended` for a request
+  whose records show no running compaction (`runningCompaction`). Queue it before that read answers:
+  a compaction the read misses then starts behind it, and OmO counts that one. Never send
+  `session.compacted` for a background summary: OmO's other hooks act on it.
+- A compaction that uses a background summary runs no hook, so [todos.ts](./todos.ts) keeps two
+  things: the list at the summary's anchor, from the compaction hook, and the list of each finished
+  `todowrite`, from the tool's after hook, which ends before OpenCode records the call. Behind such a
+  compaction the kept list answers only when the last `todowrite` in the boundary's `recent` text
+  that did not fail carries the same list. That text only confirms a list and never supplies one: a
+  user or a tool can put the same words in it. When neither fits, the todo route stays unavailable.
 - A subagent watch never waits past `watchMs` and never rejects for a stop or an abort: it answers
   the unchanged or current snapshot. Until a seed succeeds it answers like `subagents`, and the
   seed's success changes the cursor of every watch held for it.
@@ -141,6 +157,11 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   admitted user message, not a native admission record. A refused prompt stays a 400 or 404
   response with its error body here; only the client OmO is handed rejects it (see the
   [source guide](../AGENTS.md)).
+- OmO's `runtime_fallback` aborts a failing turn and prompts its user message again under that
+  message's id, the one prompt OmO sends with a `messageID`. OpenCode returns a message it holds and
+  starts nothing, so `admissionID` drops an id the session's records show and the message runs again
+  as a new one. A notice sent that way keeps its `messageID` for the notice check, or the notices
+  the failed turn took in would only wake the session.
 - A prompt's `tools` map replaces earlier session rules for the mapped native actions with
   resource `*`. Keep other actions and resources in order; don't replace the whole list.
   Check the caller's signal between the native read and write. Per-turn tool filtering stays

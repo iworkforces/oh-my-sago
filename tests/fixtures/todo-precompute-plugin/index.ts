@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { Plugin } from "@opencode/plugin";
 import { createClientBridge } from "../../../src/client/index.js";
 import { raceAbort } from "../../../src/client/signal.js";
-import { TodoLookupUnavailable } from "../../../src/client/todos.js";
 import {
   CompactionStatus,
+  LegacyEventType,
   NativeTool,
   RecordType,
   TodoPriority,
@@ -13,6 +13,7 @@ import {
 import { NativeSessionHook } from "../../../src/hooks.js";
 import { qualification } from "../../../src/qualification.js";
 import { toastHandlers, toastRpc } from "../../../src/toast.js";
+import { compactionOf, EventLog } from "../client-plugin/events.js";
 import { hasCompletedTodo } from "../client-plugin/todos.js";
 import { answer, scriptedProvider } from "../scripted-provider.js";
 
@@ -125,7 +126,13 @@ export default Plugin.define({
               }
               const id = event.sessionID;
               target = id;
-              await bridge.start({});
+              const log = new EventLog();
+              await bridge.start(log.sink);
+              const compactions: readonly string[] = [
+                LegacyEventType.SessionCompactionStarted,
+                LegacyEventType.SessionCompactionEnded,
+                LegacyEventType.SessionCompacted,
+              ];
               const options = { signal: AbortSignal.timeout(15_000) };
               const prompt = async (text: string) => {
                 await context.session.prompt({ sessionID: id, text, resume: true }, options);
@@ -136,6 +143,10 @@ export default Plugin.define({
                 await verify(id);
                 await prompt("fixture anchor");
                 await raceAbort(options.signal, entered.promise);
+                await log.until(
+                  compactionOf(LegacyEventType.SessionCompactionEnded, id),
+                  "the end of the background request while its summary is still written",
+                );
                 const before = await context.session.context({ sessionID: id }, options);
                 const anchor = before.findLast((record) => record.type === RecordType.Assistant);
                 assert.ok(anchor?.tokens?.input === 145_000, JSON.stringify(anchor));
@@ -158,18 +169,25 @@ export default Plugin.define({
                 assert.equal(compacted.metadata?.["keepID"], anchor.id);
                 assert.equal(hasCompletedTodo(after), false);
                 assert.equal(summaryCalls, 1);
-                if (late) {
-                  await assert.rejects(
-                    bridge.input.client.session.todo({ path: { id } }),
-                    TodoLookupUnavailable,
-                  );
-                  await prompt("fixture later todo");
-                  await verify(id, laterTodos);
-                } else
-                  await assert.doesNotReject(
-                    verify(id),
-                    `consumed one background summary: anchor=${anchor.id} boundary=${compacted.id}; no visible TodoWrite`,
-                  );
+                await assert.doesNotReject(
+                  verify(id, late ? laterTodos : todos),
+                  `consumed one background summary: anchor=${anchor.id} boundary=${compacted.id}; no visible TodoWrite`,
+                );
+                await log.until(
+                  compactionOf(LegacyEventType.SessionCompacted, id),
+                  "the compaction itself",
+                );
+                assert.deepEqual(
+                  log
+                    .since(0, id)
+                    .map(({ type }) => type)
+                    .filter((type) => compactions.includes(type)),
+                  [
+                    LegacyEventType.SessionCompactionEnded,
+                    LegacyEventType.SessionCompactionStarted,
+                    LegacyEventType.SessionCompacted,
+                  ],
+                );
                 await context.session.update({
                   sessionID: id,
                   metadata: { "omsago.fixture": { todoSession: id } },

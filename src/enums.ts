@@ -487,6 +487,7 @@ export type LegacyFileSourceKind = (typeof LegacyFileSourceKind)[keyof typeof Le
 /** Legacy event types OmO reads that the v1 SDK's `Event` union does not define. */
 type OmoEventType =
   | "session.compaction.started"
+  | "session.compaction.ended"
   | "session.compaction.failed"
   | "permission.asked"
   | "message.part.delta";
@@ -501,6 +502,7 @@ export const LegacyEventType: {
   readonly SessionIdle: "session.idle";
   readonly SessionCompacted: "session.compacted";
   readonly SessionCompactionStarted: "session.compaction.started";
+  readonly SessionCompactionEnded: "session.compaction.ended";
   readonly SessionCompactionFailed: "session.compaction.failed";
   readonly MessageUpdated: "message.updated";
   readonly MessagePartUpdated: "message.part.updated";
@@ -517,6 +519,7 @@ export const LegacyEventType: {
   SessionIdle: "session.idle",
   SessionCompacted: "session.compacted",
   SessionCompactionStarted: "session.compaction.started",
+  SessionCompactionEnded: "session.compaction.ended",
   SessionCompactionFailed: "session.compaction.failed",
   MessageUpdated: "message.updated",
   MessagePartUpdated: "message.part.updated",

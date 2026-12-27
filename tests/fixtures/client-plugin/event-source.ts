@@ -34,6 +34,8 @@ export class EventSource {
   readonly contexts: string[] = [];
   readonly lists: (string | undefined)[] = [];
   readonly log = new EventLog();
+  /** The hooks the bridge registered, by name. */
+  readonly hooks = new Map<string, (event: object) => Promise<void>>();
   subscriptions = 0;
   read: (sessionID: string) => Promise<SessionMessageInfo[]> = async () => [];
   list: (directory: string | undefined) => Promise<SessionInfo[]> = async (directory) =>
@@ -93,8 +95,12 @@ export class EventSource {
     check: (events: ClientEvents) => Promise<void>,
     bounds?: Partial<EventBounds>,
   ): Promise<void> {
+    const hook = async (name: string, handler: (event: object) => Promise<void>) => {
+      this.hooks.set(name, handler);
+      return { dispose: async () => {} };
+    };
     const session = {
-      hook: async () => ({ dispose: async () => {} }),
+      hook,
       list: async ({ directory } = {}) => {
         this.lists.push(directory);
         return { data: await this.list(directory), cursor: {} };
@@ -107,15 +113,17 @@ export class EventSource {
         this.contexts.push(sessionID);
         return await this.read(sessionID);
       },
-    } satisfies Pick<Plugin.Context["session"], "hook" | "list" | "get" | "context">;
+    } satisfies Pick<Plugin.Context["session"], "list" | "get" | "context"> & { hook: typeof hook };
     const event = { subscribe: this.subscribe.bind(this) } satisfies Plugin.Context["event"];
     const host = {
       session,
       event,
+      tool: { hook },
       location: { directory: "/project" },
       app: { version: "fixture" },
       storage: {
         get: async (key: string) => await this.stored(key),
+        set: async () => {},
         remove: async (key: string) => {
           await this.remove(key);
         },

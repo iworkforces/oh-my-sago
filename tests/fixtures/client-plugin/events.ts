@@ -22,7 +22,9 @@ export const compactionOf =
   (
     type:
       | typeof LegacyEventType.SessionCompactionStarted
-      | typeof LegacyEventType.SessionCompactionFailed,
+      | typeof LegacyEventType.SessionCompactionEnded
+      | typeof LegacyEventType.SessionCompactionFailed
+      | typeof LegacyEventType.SessionCompacted,
     sessionID: string,
   ): Match =>
   (event) =>
