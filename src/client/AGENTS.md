@@ -163,9 +163,18 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   as a new one. A notice sent that way keeps its `messageID` for the notice check, or the notices
   the failed turn took in would only wake the session.
 - A prompt's `tools` map replaces earlier session rules for the mapped native actions with
-  resource `*`. Keep other actions and resources in order; don't replace the whole list.
+  resource `*`. Keep other actions and resources in order; don't replace the whole list. Keep a rule
+  that asks too: toggles only allow or deny, so it is the user's, possibly inherited from the parent
+  session, and `allowSessionScratch` has to see it on every prompt.
   Check the caller's signal between the native read and write. Per-turn tool filtering stays
   separate in [state.ts](./state.ts).
+  OmO's `task` turns `write` and `edit` off for its read-only agents that way, and session rules
+  follow the agent's, so the denial would take back the scratch files
+  [scratch.ts](../domains/scratch.ts) allows. `allowSessionScratch` puts that rule last while the
+  session holds the denial, unless a user's rule on the agent or the session is against edits.
+  Run it on every prompt with `tools`, not only on one that repeats the denial: OmO continues a
+  child without it, so a child from before the exception, or from before the user's rule, would
+  keep its old rules. A session's own denial of every edit counts as OmO's, since they look alike.
 - Keep prompt overrides in the user record's `omsago.client` metadata. In [state.ts](./state.ts),
   resolve and consume them per primary turn so a queued prompt can't change an earlier request.
   A native model switch recorded after the latest user record supersedes only that record's
