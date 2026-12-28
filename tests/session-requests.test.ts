@@ -159,6 +159,7 @@ async function sentOptions(request: RequestCase) {
 
 const nativePackage = (name: string): string => `@opencode/ai/providers/${name}`;
 const thinking = { type: "enabled", budgetTokens: 2048 };
+const sampling = { temperature: 0.1, topK: 20, topP: 0.9 };
 
 test("a primary request reads the history once, as its model resolves, for its params and headers", async () => {
   const records = [user("first", 2)];
@@ -236,4 +237,125 @@ test("a request leaves out the options of its agent that the API it goes to does
   // A model that names no package goes through its provider's.
   const provider = { package: nativePackage("openai") };
   expect(await sentOptions({ listed: {}, provider, options })).toEqual(["other", "textVerbosity"]);
+});
+
+test("a request has only the sampling options that its model takes", async () => {
+  const efforts = ["none", "high"].map((id) => ({ id, settings: { reasoningEffort: id } }));
+  const thoughts = [
+    { id: "none", settings: { thinking: { type: "disabled" } } },
+    { id: "high", settings: { thinking: { type: "adaptive" } } },
+  ];
+  const { capabilities } = listedModel;
+  const fixed = { ...capabilities, temperature: false };
+  const gpt = { family: "gpt-luna", variants: efforts };
+  const claude = { family: "claude-sonnet", variants: thoughts };
+  /** Claude at a variant that is set up in another way. */
+  const claudeAt = (variant: object) => ({ ...claude, variants: [{ id: "high", ...variant }] });
+  const high = { variant: "high", options: sampling };
+  const all = Object.keys(sampling);
+  // Claude takes no top_p beside a temperature.
+  const either = ["temperature", "topK"];
+  const cases: Record<string, { readonly keeps: readonly string[] } & RequestCase> = {
+    "GPT at its variant's effort": { keeps: [], listed: gpt, ...high },
+    "GPT at its agent's effort": {
+      keeps: [],
+      listed: { family: "gpt" },
+      options: { ...sampling, reasoningEffort: "low" },
+    },
+    "GPT at the effort of its settings": {
+      keeps: [],
+      listed: { family: "gpt", settings: { reasoningEffort: "medium" } },
+      options: sampling,
+    },
+    "GPT at its API's default effort": { keeps: [], listed: gpt, options: sampling },
+    "GPT without reasoning": { keeps: all, listed: gpt, variant: "none", options: sampling },
+    "GPT without reasoning whose agent is set up for Claude": {
+      keeps: all,
+      listed: gpt,
+      variant: "none",
+      options: { ...sampling, thinking },
+    },
+    "GPT that offers no effort": { keeps: all, listed: { family: "gpt" }, options: sampling },
+    "GPT that takes no temperature": {
+      keeps: [],
+      listed: { family: "gpt", capabilities: fixed },
+      options: sampling,
+    },
+    "open-weight GPT": { keeps: all, listed: { ...gpt, family: "gpt-oss" }, ...high },
+    "another maker's model on OpenAI's API": {
+      keeps: all,
+      listed: { ...gpt, family: "grok", package: nativePackage("azure/chat") },
+      ...high,
+    },
+    "an unknown model on OpenAI's API": {
+      keeps: [],
+      listed: { package: nativePackage("openai"), variants: efforts },
+      ...high,
+    },
+    "an unknown model on another API": { keeps: all, listed: { variants: efforts }, ...high },
+    "Claude that thinks by its variant": { keeps: [], listed: claude, ...high },
+    "Claude that thinks by its agent": {
+      keeps: [],
+      listed: claude,
+      options: { ...sampling, thinking },
+    },
+    "Claude that thinks, with a top_p it takes then": {
+      keeps: ["topP"],
+      listed: claude,
+      variant: "high",
+      options: { ...sampling, topP: 0.95 },
+    },
+    "Claude whose variant says so in the body, as on Bedrock": {
+      keeps: [],
+      listed: claudeAt({
+        body: { additionalModelRequestFields: { thinking: { type: "adaptive" } } },
+      }),
+      ...high,
+    },
+    "Claude whose variant says so in another setting, as on OpenRouter": {
+      keeps: [],
+      listed: claudeAt({ settings: { reasoning: { effort: "high" } } }),
+      ...high,
+    },
+    "Claude whose variant sets something else": {
+      keeps: either,
+      listed: claudeAt({ settings: { serviceTier: "auto" } }),
+      ...high,
+    },
+    "Claude that thinks by no setting": { keeps: either, listed: claude, options: sampling },
+    "Claude told not to think": {
+      keeps: either,
+      listed: claude,
+      variant: "none",
+      options: sampling,
+    },
+    "Claude whose agent is set up for GPT": {
+      keeps: either,
+      listed: claude,
+      options: { ...sampling, reasoningEffort: "high" },
+    },
+    "Claude with a top_p and no temperature": {
+      keeps: ["topP"],
+      listed: claude,
+      options: { topP: 0.9 },
+    },
+    "Claude that takes no temperature": {
+      keeps: [],
+      listed: { family: "claude-opus", capabilities: fixed },
+      options: { ...sampling, topP: 0.95 },
+    },
+    "an unknown model on Anthropic's API": {
+      keeps: [],
+      listed: { package: nativePackage("anthropic"), variants: thoughts },
+      ...high,
+    },
+    "Gemini at an effort": { keeps: all, listed: { ...gpt, family: "gemini-flash" }, ...high },
+  };
+  const kept = Object.entries(cases).map(async ([name, request]) => [
+    name,
+    (await sentOptions(request)).filter((key) => key in sampling),
+  ]);
+  expect(Object.fromEntries(await Promise.all(kept))).toEqual(
+    Object.fromEntries(Object.entries(cases).map(([name, { keeps }]) => [name, keeps])),
+  );
 });
