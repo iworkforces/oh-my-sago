@@ -64,7 +64,10 @@ omsago leaves out an agent option that the model's API refuses, because one such
 whole request. For example, GPT and Claude models take no `temperature` while they reason, and
 Claude 4.7 and later takes no `budgetTokens` to think with. On OpenAI's and xAI's APIs, a
 `reasoningEffort` that the model doesn't offer is lowered to the closest one it does, so `gpt-5.1` runs
-at `high` instead of `xhigh`.
+at `high` instead of `xhigh`. If your config gives a GPT or Claude model an ID that doesn't say which
+model it is, such as an Azure deployment, a proxy's alias or the ARN of a Bedrock inference profile,
+put the model's name and version in its key or `name`, for example `Claude Opus 4.8`. omsago can't
+recognize it otherwise.
 
 OmO also runs the command hooks of your Claude Code settings and plugins, with the environment your
 login shell sets up. omsago reads that environment once per directory, so an edit of your shell
