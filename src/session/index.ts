@@ -23,6 +23,7 @@ import { restrictOmoToolPrompt } from "./omo-tool-prompt.js";
 import { stripPromptMarkers } from "./markers.js";
 import { cleanInternalPrompts, transformMessages } from "./messages.js";
 import { transformPrompt } from "./prompt.js";
+import { dropRefusedOptions } from "./refused-options.js";
 import { finishFileProvenance } from "../prompt-files.js";
 import { promptImageNormalizer } from "./prompt-image.js";
 
@@ -162,7 +163,7 @@ export async function registerSessions(
   );
   const primary = async (event: SessionContext, turn?: Turn): Promise<void> => {
     const selection = await requestModel(context, event.model);
-    const { listed } = selection;
+    const { listed, model } = selection;
     if (listed !== undefined) seedAgentOptions(event, listed, tuning);
     state.apply(event, turn);
     await request(event, event.tools, selection);
@@ -198,6 +199,7 @@ export async function registerSessions(
       if (output.maxOutputTokens !== undefined) options.maxTokens = output.maxOutputTokens;
       event.options = options;
     }
+    if (listed !== undefined) dropRefusedOptions(event, model.api);
   };
   // Only a primary request's own `context` hook takes the turn its model resolution recorded.
   stack.defer(
