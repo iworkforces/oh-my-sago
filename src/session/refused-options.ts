@@ -90,7 +90,8 @@ function refusesBudget({ model: { variant }, options }: ModelRequest, model: Mod
 
 /**
  * The sampling options that a model refuses on this request.
- * - Neither GPT nor Claude takes any when the catalog says that the model takes no temperature.
+ * - GPT, Claude and Kimi take none when the catalog says that the model takes no temperature. The host
+ *   itself leaves out the temperature alone.
  * - GPT takes them at effort `none` alone. The open-weight models always do.
  * - Claude takes no `top_p` beside a temperature. While it thinks it takes only a `top_p` of 0.95 or
  *   more: https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
@@ -101,8 +102,10 @@ function refusedSampling(
   family: string,
 ): readonly string[] {
   const gpt = /^gpt(?!-oss)/.test(family);
-  if (!gpt && !family.startsWith("claude")) return [];
+  const kimi = family.startsWith("kimi");
+  if (!gpt && !kimi && !family.startsWith("claude")) return [];
   if (model.capabilities.temperature === false) return sampling;
+  if (kimi) return [];
   // Behind an OpenAI-compatible server, an effort is what makes Claude think.
   const keys = [...(gpt ? [] : ["thinking"]), "reasoningEffort", "reasoning_effort", "reasoning"];
   const { settings, body, variants } = model;
