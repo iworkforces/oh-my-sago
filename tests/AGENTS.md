@@ -15,6 +15,12 @@ Use [session-requests.test.ts](session-requests.test.ts) for what one request's 
 how often they read the history and which message each legacy hook gets. It registers the real
 session hooks on a small fake host and calls them in the host's order.
 
+## Hooks of the installed OmO
+
+Use [claude-hooks.test.ts](claude-hooks.test.ts) for how OmO runs the command hooks of Claude Code's
+settings and plugins, and [omo-files.test.ts](omo-files.test.ts) for what its other hooks report to
+the user or the model. Both call the hooks of the installed OmO as omsago loads it, without the CLI.
+
 ## TUI setup and sidebar rendering
 
 Use [tui.test.ts](tui.test.ts) for TUI plugin behavior. The fake host covers registration,
