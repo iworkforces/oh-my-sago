@@ -56,6 +56,9 @@ const efforts: readonly unknown[] = ["none", "minimal", "low", "medium", "high",
  */
 const chatgpt = "https://chatgpt.com/";
 
+/** GPT models that only take their default verbosity: before GPT-5, its chat model, Codex up to 5.2. */
+const oneVerbosity = /^gpt-(?:[34]|5-chat|5(?:\.[12])?-codex)/;
+
 /**
  * Claude's version in its maker's name: 4.8, or 4-8, or 48. A date can follow. A number below 3, or one
  * that goes on with a letter, is something else, such as the context size in `claude-opus-1m`.
@@ -185,13 +188,15 @@ export function dropRefusedOptions(
 ): void {
   const speaks = (name: string): boolean => npm === `@opencode/ai/providers/${name}`;
   const api = apis.find(({ packages }) => packages.some(speaks));
-  const model = identify(listed, makersName(id), api?.family);
+  const name = makersName(id);
+  const model = identify(listed, name, api?.family);
   const drop = (refused: readonly string[]): void => {
     request.options = Object.fromEntries(
       Object.entries(request.options).filter(([key]) => !refused.includes(key)),
     );
   };
   drop(api?.unknown ?? []);
+  if (oneVerbosity.test(name)) drop(["textVerbosity"]);
   // xAI ignores an option it doesn't know, but refuses an effort for a model that takes none.
   if (api?.family === "gpt" || speaks("xai"))
     request.options = withOfferedEffort(request.options, listed);
