@@ -248,7 +248,7 @@ test("a request leaves out the options of its agent that the API it goes to does
   expect(await sentOptions({ listed: {}, provider, options })).toEqual(openai);
 });
 
-test("a request has only the sampling options that its model takes", async () => {
+test("a request has only the sampling and thinking options that its model takes", async () => {
   const efforts = ["none", "high"].map((id) => ({ id, settings: { reasoningEffort: id } }));
   const thoughts = [
     { id: "none", settings: { thinking: { type: "disabled" } } },
@@ -260,6 +260,9 @@ test("a request has only the sampling options that its model takes", async () =>
   const claude = { family: "claude-sonnet", variants: thoughts };
   /** Claude at a variant that is set up in another way. */
   const claudeAt = (variant: object) => ({ ...claude, variants: [{ id: "high", ...variant }] });
+  /** Claude at a variant that is set up in the request body, as on Bedrock. */
+  const claudeWith = (additionalModelRequestFields: object) =>
+    claudeAt({ body: { additionalModelRequestFields } });
   const high = { variant: "high", options: sampling };
   const all = Object.keys(sampling);
   // Claude takes no top_p beside a temperature.
@@ -321,11 +324,9 @@ test("a request has only the sampling options that its model takes", async () =>
       variant: "high",
       options: { ...sampling, topP: 0.95 },
     },
-    "Claude whose variant says so in the body, as on Bedrock": {
+    "Claude whose variant says so in the body": {
       keeps: [],
-      listed: claudeAt({
-        body: { additionalModelRequestFields: { thinking: { type: "adaptive" } } },
-      }),
+      listed: claudeWith({ thinking: { type: "adaptive" } }),
       ...high,
     },
     "Claude whose variant says so in another setting, as on OpenRouter": {
@@ -364,6 +365,35 @@ test("a request has only the sampling options that its model takes", async () =>
       keeps: [],
       listed: { package: nativePackage("anthropic"), variants: thoughts },
       ...high,
+    },
+    // The models that take no temperature think without a budget of tokens.
+    "Claude that takes no temperature and no budget to think with": {
+      keeps: [],
+      listed: { family: "claude-sonnet", capabilities: fixed },
+      options: { thinking },
+    },
+    "Claude that takes no temperature, told not to think": {
+      keeps: ["thinking"],
+      listed: { family: "claude-sonnet", capabilities: fixed },
+      options: { thinking: { type: "disabled" } },
+    },
+    "Claude with a budget beside the thinking in its variant's body": {
+      keeps: [],
+      listed: claudeWith({ thinking: { type: "adaptive" } }),
+      variant: "high",
+      options: { ...sampling, thinking },
+    },
+    "Claude with a budget beside a body that turns thinking off": {
+      keeps: either,
+      listed: claudeWith({ thinking: { type: "disabled" } }),
+      variant: "high",
+      options: { ...sampling, thinking },
+    },
+    "Claude with a budget beside a body that only sets an effort": {
+      keeps: ["thinking"],
+      listed: claudeWith({ output_config: { effort: "high" } }),
+      variant: "high",
+      options: { ...sampling, thinking },
     },
     "Gemini at an effort": { keeps: all, listed: { ...gpt, family: "gemini-flash" }, ...high },
   };
