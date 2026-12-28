@@ -116,9 +116,9 @@ const probed = /omsago-shell:([^.]*)\.([^.]*)\.(.*)omsago-shell\./s;
 /**
  * The name in a listed line, but none for the value of the shell's own `$`, `-` and the like. It ends
  * in front of an `=`, where a program's path begins. A function's name can go on behind one, but a
- * command can write `a=b` as `a\=b` as well.
+ * command can write `a=b` as `a\=b` as well. Only an `=` at the start belongs to the name.
  */
-const listed = /^(?:[a-z]+:(?<name>[^=]*)|(?<name>\w+)=)/;
+const listed = /^(?:[a-z]+:(?<name>=*[^=]*)|(?<name>\w+)=)/;
 /** The option that keeps zsh from reading startup files. */
 const startOption = /^norcs\s.*$/m;
 /** What every shell sets for itself. */
