@@ -135,8 +135,8 @@ interface RequestCase {
   readonly hooks?: Hooks;
 }
 
-/** The names of the options a request has once its hooks are done with it. */
-async function sentOptions(request: RequestCase) {
+/** The options a request has once its hooks are done with it. */
+async function optionsAfter(request: RequestCase): Promise<Readonly<Record<string, unknown>>> {
   const { listed, provider, variant, options, kind, hooks } = request;
   const { run } = await sessionHooks([user("first", 2)], {
     listed,
@@ -154,7 +154,12 @@ async function sentOptions(request: RequestCase) {
     tools: {},
   };
   await run(kind ?? NativeSessionHook.Context, event);
-  return Object.keys(event.options).sort();
+  return event.options;
+}
+
+/** Their names. */
+async function sentOptions(request: RequestCase) {
+  return Object.keys(await optionsAfter(request)).sort();
 }
 
 const nativePackage = (name: string): string => `@opencode/ai/providers/${name}`;
