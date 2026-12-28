@@ -68,6 +68,8 @@ await runOmo(async ({ open, home }) => {
     ),
   );
   await Promise.all([".zprofile", ".bash_profile"].map((name) => writeFile(inHome(name), profile)));
+  // No login shell reads this, but `bash -c` can when its input is a socket, as a hook's is.
+  await writeFile(inHome(".bashrc"), `echo "An interactive shell says hello"`);
   await writeFile(inHome("current"), "before");
   await writeFile(
     inHome("functions/autoloaded_deny"),
@@ -149,6 +151,10 @@ if [ -r "$transcript" ]; then echo readable; else echo missing; fi > "$HOME/tran
               `registered-deny; if [ $? = 2 ]; then echo "the registered program refuses" >&2; exit 2; fi`,
             ),
             on("Exported", "exported_deny; exit 0"),
+            on(
+              "Login",
+              `if ${zsh ? "[[ -o login ]]" : "shopt -q login_shell"}; then echo "the login shell refuses" >&2; exit 2; fi`,
+            ),
             on("Source", `source "$HOME/guard.sh"`),
             on("Dot", `if true; then . ~/guard.sh; fi`),
             on("Eval", `eval "$(cat "$HOME/guard.sh")"`),
@@ -225,6 +231,7 @@ if [ -r "$transcript" ]; then echo readable; else echo missing; fi > "$HOME/tran
     "autoload",
     "typeset",
     "registered",
+    "login",
     "source",
     "dot",
     "eval",

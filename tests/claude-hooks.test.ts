@@ -53,6 +53,7 @@ test("a hook still refuses a call when only the login shell has what its command
     autoload: zsh ? "the autoloaded function refuses" : null,
     typeset: zsh ? "the autoloaded function refuses" : null,
     registered: zsh ? "the registered program refuses" : null,
+    login: "the login shell refuses",
     source: "the other file refuses",
     dot: "the other file refuses",
     eval: "the other file refuses",
