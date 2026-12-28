@@ -408,6 +408,16 @@ test("a request has only the sampling and thinking options that its model takes"
       variant: "high",
       options: { ...sampling, thinking },
     },
+    "Kimi that takes no temperature": {
+      keeps: [],
+      listed: { family: "kimi-pro", capabilities: fixed },
+      options: sampling,
+    },
+    "Kimi on a server that takes a temperature": {
+      keeps: all,
+      listed: { family: "kimi" },
+      options: sampling,
+    },
     "Gemini at an effort": { keeps: all, listed: { ...gpt, family: "gemini-flash" }, ...high },
   };
   const kept = Object.entries(cases).map(async ([name, request]) => [
