@@ -60,6 +60,9 @@ OpenCode engine settings under the literal `[opencode]` key. For example:
 }
 ```
 
+omsago leaves out an agent option that the model's API refuses, because one such option fails the
+whole request. For example, GPT and Claude models take no `temperature` while they reason.
+
 OmO also runs the command hooks of your Claude Code settings and plugins, with the environment your
 login shell sets up. omsago reads that environment once per directory, so an edit of your shell
 profile reaches the hooks within 10 minutes. A hook's `args` and `timeout` work as in Claude Code. A
