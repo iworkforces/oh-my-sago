@@ -58,6 +58,48 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   was on, raise `omo.tmux-panes`, a `drift` notice without any address or credential, and claim it
   like the notices above. Don't clear OmO's in-process server marker, give OmO another `serverUrl`
   (it would guess a local port) or edit the user's config instead.
+  Two hand Claude Code's command hooks to `runClaudeHook`, described below. One keeps a tool call
+  from deleting the transcript that the hook of a parallel call is reading. One stays silent about a
+  user's skill folder that isn't there; a folder that can't be read, a dangling link and a missing
+  folder of OmO's, a project's or the config's are still reported. One turns off OmO's order to send
+  a call again with valid JSON, which it gave whenever a result mentioned such an error: OpenCode
+  never runs a call whose arguments it can't parse, so OmO only sees calls that ran. An entry's
+  `imports` holds the import statement its replacement needs.
+- [claude-hooks.ts](./claude-hooks.ts) runs Claude Code's command hooks through OmO's own runner.
+  OmO starts a login shell for each, so every tool call waited for the user's profile once per hook.
+  `runClaudeHook` reads what the login shell sets up once per directory, hook options and host
+  environment, keeps it for 10 minutes and then starts hooks in that environment without startup
+  files. That shell is still a login shell (`zsh -flc`, `bash --noprofile -lc`): a hook can ask
+  whether it runs in one, and without `-l` bash reads `~/.bashrc` when its input is a socket, as a
+  hook's is. A hook that is there to refuse a call must not go missing, so `runClaudeHook` first
+  compares the login shell with a shell of that kind and keeps the login shell for a hook that could
+  tell the difference:
+  - A command that names a function, alias, builtin, program, named directory or variable that the
+    shells don't share. Names are compared with their kind, and zsh's programs with their path, so
+    an alias or function counts even when it has the name of a program that both shells know. In
+    bash every function of the profile counts: the environment brings along one that the profile
+    exports, but not what that function uses.
+  - A command with a builtin that brings in text the command doesn't show: `.`, `source`, `eval`,
+    `autoload`, `functions`, `typeset` or `declare`.
+  - A command that ended with 126 or 127, which mean that it can't start or isn't found. It runs
+    again in the login shell and stays there.
+  - Every hook, when the login shell can't be read, when OmO's runner doesn't take the environment
+    (the probe's own variable then goes missing), when part of it gets lost (OmO starts each shell
+    through `/bin/sh`, and Debian's drops a function that a bash profile exports), or when the
+    profile does what no command names: it sets shell options, a umask, limits, a trap, a function
+    that zsh calls by itself (`chpwd`, `zshexit`) or a `DYLD_` variable, which macOS keeps from
+    every shell.
+- That comparison can still miss something rare. A command can put a name together at run time or
+  write a function's name `ok?` as `ok\?`, and a bash profile can register a program with `hash`. Some
+  state shows in no list: a file descriptor, a hard limit, a variable that is read-only or changes
+  the case of its value (`typeset -xl`), a `zstyle`, a handler for unknown commands, a variable that
+  only the shell itself reads (`NULLCMD`, or an `LC_ALL` that isn't exported) or a math function of a
+  zsh module. Don't compare the loaded modules to close that last gap: setting up zsh's completion
+  loads some that no hook uses, and every hook would start a login shell again.
+- A hook's `args` arrive as written, but a `command` that is a whole shell line and no program runs
+  without them, as OmO has always run it. A `timeout` counts in seconds, but never less than OmO's
+  30 in a login shell, whose own start counts against it. Never put a value of that environment into
+  a log, a notice or a command line.
 - Give OmO `omoClient(bridge.input.client)` from [omo-client.ts](./omo-client.ts) as the input's
   `client`; the bridge's own client stays as it is. The legacy SDK resolves a refused prompt with its
   error response, and OmO's idle dispatcher counts a resolved send as sent, so a continuation for an

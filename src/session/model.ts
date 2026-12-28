@@ -1,5 +1,5 @@
 import { Model as NativeModel, type Plugin } from "@opencode/plugin";
-import type { SessionMessageInfo } from "@opencode/client";
+import type { ModelInfo, SessionMessageInfo } from "@opencode/client";
 import type { SessionContext } from "@opencode/plugin/promise/session";
 import type { Model, UserMessage } from "@opencode-ai/sdk";
 import type { Hooks, ProviderContext } from "@opencode-ai/plugin";
@@ -183,14 +183,21 @@ function requestedModel({ providerID, id, variant }: NativeModel.Ref): NativeMod
   };
 }
 
+/** What a request runs on: the legacy model and provider, and the model as the host lists it. */
+export interface RequestedModel {
+  readonly model: Model;
+  readonly provider: ProviderContext;
+  readonly listed: ModelInfo | undefined;
+}
+
 /**
- * The legacy model and provider a request runs on. A model the list omits is built from the
- * request, but its provider must be listed: any other request is an unknown model.
+ * The model and provider a request runs on. A model the list omits is built from the request, but
+ * its provider must be listed: any other request is an unknown model.
  */
 export async function requestModel(
   context: Plugin.Context,
   selection: NativeModel.Ref,
-): Promise<{ model: Model; provider: ProviderContext }> {
+): Promise<RequestedModel> {
   const location = { directory: context.location.directory };
   const [models, providers] = await Promise.all([
     context.model.list({ location }),
@@ -199,10 +206,10 @@ export async function requestModel(
   const owner = providers.data.find((provider) => provider.id === selection.providerID);
   if (owner === undefined)
     throw new BridgeError(404, `Unknown model ${selection.providerID}/${selection.id}`);
-  const selected =
-    models.data.find(
-      (model) => model.id === selection.id && model.providerID === selection.providerID,
-    ) ?? requestedModel(selection);
+  const listed = models.data.find(
+    (model) => model.id === selection.id && model.providerID === selection.providerID,
+  );
+  const selected = listed ?? requestedModel(selection);
   const cost = selected.cost.find((tier) => tier.tier === undefined);
   const options = metadata({
     ...owner.settings,
@@ -263,12 +270,12 @@ export async function requestModel(
       models: { [model.id]: model },
     },
   };
-  return { model, provider };
+  return { model, provider, listed };
 }
 
 const textVerbosity = "textVerbosity";
 const maxTokens = "maxTokens";
-const isSettings = (value: unknown): value is Readonly<Record<string, unknown>> =>
+export const isSettings = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null;
 
 /**
@@ -278,18 +285,13 @@ const isSettings = (value: unknown): value is Readonly<Record<string, unknown>> 
  * host's default unless the model or variant sets one. Its `maxTokens` stays within the output
  * limit the host already set for the request, or else the model's, when the model reports one.
  */
-export async function seedAgentOptions(
-  context: Plugin.Context,
+export function seedAgentOptions(
   request: Pick<SessionContext, "agent" | "model" | "options">,
+  model: ModelInfo,
   tuning: AgentTuning,
-): Promise<void> {
+): void {
   const options = tuning.get(request.agent);
   if (options === undefined) return;
-  const models = await context.model.list({ location: { directory: context.location.directory } });
-  const model = models.data.find(
-    (entry) => entry.providerID === request.model.providerID && entry.id === request.model.id,
-  );
-  if (model === undefined) return;
   const selected = model.variants.find((entry) => entry.id === request.model.variant);
   const sets = (settings: unknown, key: string) =>
     isSettings(settings) && settings[key] !== undefined;
@@ -341,7 +343,7 @@ export async function requestContext(
   context: Plugin.Context,
   request: Pick<SessionContext, "sessionID" | "model" | "agent">,
   known: {
-    readonly selection?: Awaited<ReturnType<typeof requestModel>> | undefined;
+    readonly selection?: RequestedModel | undefined;
     readonly message?: RequestHistory["message"] | undefined;
   } = {},
 ): Promise<RequestInput> {

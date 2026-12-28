@@ -78,12 +78,12 @@ const agentRestrictions = [
 // what triggers it and what the reviewer is handed, stays as OmO words it. These lines are template
 // source, hence the escaped backticks.
 const oracleTask = String.raw`\`task(subagent_type="oracle", ...)\``;
-const oracleOnly = String.raw`Do not send the review to a \`category\`, which runs Sisyphus-Junior; only if the oracle agent is unavailable, use \`category="unspecified-high"\` instead of \`subagent_type\`.`;
+const oracleOnly = String.raw`Do not send the review to a \`category\`, which runs Sisyphus-Junior; only if the oracle agent is unavailable, use \`category="deep"\` instead of \`subagent_type\`.`;
 const reviewerGates = [
   {
     family: "default",
     marker: "omsagoDefaultGateNamesOracle",
-    line: String.raw`1. Spawn a reviewer via \`task(category="unspecified-high", load_skills=[...], run_in_background=false, prompt="<goal + scenarios + evidence + diff + notepad path>")\` or choose a reviewer by \`subagent_type\` instead of \`category\`.`,
+    line: String.raw`1. Spawn a reviewer via \`task(category="deep", load_skills=[...], run_in_background=false, prompt="<goal + scenarios + evidence + diff + notepad path>")\` or choose a reviewer by \`subagent_type\` instead of \`category\`.`,
     replacement: String.raw`1. Spawn Oracle as the reviewer via \`task(subagent_type="oracle", load_skills=[...], run_in_background=false, prompt="<goal + scenarios + evidence + diff + notepad path>")\`. ${oracleOnly}`,
   },
   {
@@ -106,11 +106,57 @@ const reviewerGates = [
   },
 ] as const;
 
+// OmO runs each Claude Code hook in a login shell of its own and drops the hook's `args` and
+// `timeout`. All five of its hook events hand a command to its runner on the first of these lines,
+// which now hands it to `runClaudeHook`. The runner picks the hook's environment on the second: when
+// it is given one, it now takes that and leaves out the startup files. Both happen there, so the
+// files are never left out without the environment that stands in for them. The shell stays a login
+// shell, which a hook can ask for. It also keeps bash from reading `~/.bashrc`, as any other bash does
+// for a command whose input is a socket, and a hook's is one.
+const claudeHooks = [
+  {
+    marker: "omsagoRunsClaudeHooks",
+    line: "return executeHookCommand(hook.command, stdinJson, cwd, options);",
+    replacement: "return omsagoRunClaudeHook(executeHookCommand, hook, stdinJson, cwd, options);",
+    imports: `import { runClaudeHook as omsagoRunClaudeHook } from ${JSON.stringify(Bun.resolveSync("./claude-hooks.js", import.meta.dir))};`,
+    missing: "its dispatch of a hook command no longer has the expected line",
+  },
+  {
+    marker: "omsagoHooksTakeAnEnvironment",
+    line: "if (options?.allowedEnvVars) {",
+    replacement: String.raw`if (options?.omsagoEnvironment) { env = { ...options.omsagoEnvironment }; finalCommand = finalCommand.replace(/^(\S+\/zsh) -lc /, "$1 -flc ").replace(/^(\S+\/bash) -lc /, "$1 --noprofile -lc "); } else if (options?.allowedEnvVars) {`,
+    missing: "its choice of a hook's environment no longer has the expected line",
+  },
+] as const;
+
+// OmO writes a session's transcript to a file for the hooks after a tool call and deletes it once
+// they are done. On this line it also notes the file with the session, and the session's next call
+// deletes the noted file first, so of two calls at once the later one took away the transcript that
+// the other's hook was reading. Each call still deletes its own file.
+const transcriptNoted = "cacheEntry.tempPath = tempPath;";
+const transcriptLeft = "cacheEntry.tempPath = null;";
+
+// OmO looks for a user's skills in fixed folders, such as `~/.config/opencode/skills`, and shows an
+// error for each one that is not there, on every start. Nobody has to have them, so only a folder that
+// is there and cannot be read is an error, a dangling link included. OmO's own skills, the folders a
+// config names and a project's come through here too, and a missing one of those is still reported.
+const skillFolderFailed = "reportSkillLoadError(error, discovered, options.onDiagnostic);";
+const absentFolderIgnored = `if (error?.code !== "ENOENT" || !["user", "opencode"].includes(options.scope) || omsagoLstat(discovered, { throwIfNoEntry: false })) ${skillFolderFailed}`;
+
+// OmO tells the model to correct its JSON and send a call again when the call's result reads like a
+// JSON error. OpenCode never runs a call whose arguments it cannot parse and tells the model so
+// itself, so OmO only sees results of calls that did run, such as a script that prints a log. This
+// set holds the tools whose results OmO leaves alone, which now is every tool.
+const jsonReminderSkips = "var JSON_ERROR_EXCLUDED_TOOLS = new Set(JSON_ERROR_TOOL_EXCLUDE_LIST);";
+const jsonReminderOff = "var JSON_ERROR_EXCLUDED_TOOLS = { has: () => true };";
+
 /** One line of OmO's runtime that omsago replaces in memory. */
 interface Change {
   /** The line as OmO writes it, which has to be there exactly once. */
   readonly line: string;
   readonly replacement: string;
+  /** The import statement the replacement needs. */
+  readonly imports?: string;
   /** Exported by the runtime only once it carries the change, which the import below checks. */
   readonly marker: string;
   /** What `drifted` says when the line is not there. */
@@ -119,65 +165,113 @@ interface Change {
   readonly drifted: (why: string) => void;
 }
 
+/** Says once that a part of OmO is not what this build expects, and what can happen because of it. */
+function drift(
+  part: string,
+  mismatch: "does not match" | "do not match",
+  effect: string,
+): (why: string) => void {
+  return (why) => {
+    warnOnce(
+      "drift",
+      `contract\n${part}`,
+      `omsago: OmO's ${part} ${mismatch} what this build expects (${why}). ${effect}`,
+    );
+  };
+}
+
 const changes: readonly Change[] = [
   {
     line: queuedAges,
     replacement: waitingSkipped,
     marker: "omsagoWaitingTasksKeepWaiting",
     missing: "its poller no longer has the expected line",
-    drifted: (why) => {
-      warnOnce(
-        "drift",
-        "contract\nbackground task queue",
-        `omsago: OmO's background task queue does not match what this build expects (${why}). A task waiting for a concurrency slot can time out after the task TTL, 30 minutes by default.`,
-      );
-    },
+    drifted: drift(
+      "background task queue",
+      "does not match",
+      "A task waiting for a concurrency slot can time out after the task TTL, 30 minutes by default.",
+    ),
   },
   {
     line: tmuxConfigBuilt,
     replacement: tmuxConfigPassed,
     marker: "omsagoTmuxConfigPassesThrough",
     missing: "its tmux setup no longer has the expected line",
-    drifted: (why) => {
-      warnOnce(
-        "drift",
-        "contract\ntmux panes",
-        `omsago: OmO's tmux panes do not match what this build expects (${why}). With tmux enabled, OmO can open and replace panes that attach to an address omsago cannot serve.`,
-      );
-    },
+    drifted: drift(
+      "tmux panes",
+      "do not match",
+      "With tmux enabled, OmO can open and replace panes that attach to an address omsago cannot serve.",
+    ),
   },
   ...agentRestrictions.map((change) => ({
     ...change,
-    drifted: (why: string) => {
-      warnOnce(
-        "drift",
-        "contract\nagent restrictions",
-        `omsago: OmO's agent restrictions do not match what this build expects (${why}). With a rule that allows every edit, Metis, Momus or a renamed read-only agent can change project files.`,
-      );
-    },
+    drifted: drift(
+      "agent restrictions",
+      "do not match",
+      "With a rule that allows every edit, Metis, Momus or a renamed read-only agent can change project files.",
+    ),
   })),
   ...reviewerGates.map(({ family, marker, line, replacement }) => ({
     line,
     replacement,
     marker,
     missing: `its ${family} ultrawork text no longer has the expected line`,
-    drifted: (why: string) => {
-      warnOnce(
-        "drift",
-        "contract\nreviewer gate",
-        `omsago: OmO's reviewer gate does not match what this build expects (${why}). Sisyphus can send a review to a category, which runs Sisyphus-Junior, instead of Oracle.`,
-      );
-    },
+    drifted: drift(
+      "reviewer gate",
+      "does not match",
+      "Sisyphus can send a review to a category, which runs Sisyphus-Junior, instead of Oracle.",
+    ),
+  })),
+  {
+    line: transcriptNoted,
+    replacement: transcriptLeft,
+    marker: "omsagoTranscriptsStay",
+    missing: "its transcript cache no longer has the expected line",
+    drifted: drift(
+      "hook transcripts",
+      "do not match",
+      "Of two tool calls at once, one can delete the transcript that the other's PostToolUse hook is reading.",
+    ),
+  },
+  {
+    line: skillFolderFailed,
+    replacement: absentFolderIgnored,
+    imports: 'import { lstatSync as omsagoLstat } from "node:fs";',
+    marker: "omsagoAbsentSkillFoldersAreFine",
+    missing: "its report of a skill folder no longer has the expected line",
+    drifted: drift(
+      "skill folders",
+      "do not match",
+      "OmO can show an error for an optional skill folder that does not exist.",
+    ),
+  },
+  {
+    line: jsonReminderSkips,
+    replacement: jsonReminderOff,
+    marker: "omsagoNoJsonReminder",
+    missing: "its list of tools without a reminder no longer has the expected line",
+    drifted: drift(
+      "JSON reminder",
+      "does not match",
+      "OmO can tell the model to send a call again because its result mentions invalid JSON.",
+    ),
+  },
+  ...claudeHooks.map((change) => ({
+    ...change,
+    drifted: drift(
+      "Claude Code hooks",
+      "do not match",
+      "Every hook starts a login shell, which slows each tool call, and can lose its args and timeout.",
+    ),
   })),
 ];
 
 /**
- * Imports OmO and returns its plugin factory with waiting tasks exempt from its poller's timeout, its
- * tmux config open to omsago, its agent restrictions found under any name of an agent and its
- * reviewer gates naming Oracle. Bun hands the runtime's source to a loader that edits one line each,
- * so nothing outside the runtime file changes: not the TTL, the clock, the registry, cancellation or
- * the slot count. The loader is registered once per runtime path across every setup and reload, since
- * Bun's plugins and module cache are process-wide, and it holds no source afterwards.
+ * Imports OmO with each of `changes` made to it and returns its plugin factory. Bun hands the
+ * runtime's source to a loader that edits one line each, so nothing else of OmO changes: not the TTL,
+ * the clock, the registry, cancellation or the slot count. The loader is registered once per runtime
+ * path across every setup and reload, since Bun's plugins and module cache are process-wide, and it
+ * holds no source afterwards.
  */
 export async function loadOmo(): Promise<typeof omoPlugin> {
   const runtime = omoRuntime();
@@ -197,7 +291,7 @@ export async function loadOmo(): Promise<typeof omoPlugin> {
               continue;
             }
             source = `${source.slice(0, at)}${change.replacement}${source.slice(at + change.line.length)}`;
-            markers += `\nexport const ${change.marker} = true;`;
+            markers += `\n${change.imports ?? ""}\nexport const ${change.marker} = true;`;
           }
           return { contents: `${source}${markers}`, loader: "js" };
         });

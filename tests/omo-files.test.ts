@@ -711,6 +711,35 @@ test("omsago's module loads OmO, before OpenCode sets omsago up", async () => {
   expect(result.exitCode, result.stderr).toBe(0);
 });
 
+let noticeScenario: Promise<z.infer<typeof noticeReceipt>> | undefined;
+const noticeReceipt = z.strictObject({
+  absent: z.array(z.string()),
+  unreadable: z.array(z.boolean()),
+  others: z.array(z.string()),
+  result: z.string(),
+  execute: z.string(),
+  edit: z.string(),
+});
+const installedNotices = (): Promise<z.infer<typeof noticeReceipt>> =>
+  (noticeScenario ??= runScenario("./omo-notices-scenario.ts").then((result) => {
+    expect(result.exitCode, result.stderr).toBe(0);
+    return noticeReceipt.parse(JSON.parse(result.stdout));
+  }));
+
+test("OmO reports a skill folder it cannot read, and none that is simply not there", async () => {
+  const { absent, unreadable, others } = await installedNotices();
+  expect(absent).toEqual([]);
+  expect(unreadable).toEqual([true, true]);
+  expect(others).toEqual([]);
+}, 60_000);
+
+// OpenCode runs no call whose arguments it cannot parse, so a result that mentions invalid JSON is
+// never about the call.
+test("OmO doesn't tell the model to resend a call whose result mentions invalid JSON", async () => {
+  const { result, execute, edit } = await installedNotices();
+  expect({ execute, edit }).toEqual({ execute: result, edit: result });
+}, 60_000);
+
 test("OmO's continuation marker tells whether its guard stopped a session since a time", () => {
   using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-marker-"));
   const directory = realpathSync(fixture.path);

@@ -81,6 +81,65 @@
   variant's value, `maxTokens` stays within the request's output limit (the host's, else a
   positive model limit), and `textVerbosity` yields to one the model defines. Never pin the
   agent's model with `switchModel`.
+- `dropRefusedOptions` in [`refused-options.ts`](./refused-options.ts) ends `context`, `generate`
+  and `compaction`, after `chat.params`. OmO writes an agent's options for the model it configures,
+  and a category, a fallback or the user then runs the agent on another one. OpenCode v1's provider
+  packages left out what their API refuses. OpenCode 2 sends every option, and a refused one fails
+  the request. Five rules apply:
+  - An API refuses an option it has no parameter for, and the host sends such an option under its own
+    name: `thinking` on OpenAI's, `reasoningEffort` and `textVerbosity` on Anthropic's, all three on
+    Gemini's, and `thinking` and `textVerbosity` on Mistral's, Groq's and Cerebras'. Bedrock's own
+    API serves every maker's models and hands the option to the model. Most refuse it, Kimi ignores
+    it, and only Claude knows `thinking` there. So a model that nothing names, such as an inference
+    profile that is only an ARN in the config, goes without `thinking`. It keeps its sampling options,
+    even beside a `thinking` that its own variant sets. The table names exact host packages. Any other
+    package keeps every option, since its server may take it or, like xAI's, ignore it. Add one only
+    when its API is known to refuse what it has no parameter for.
+  - The API behind a ChatGPT sign-in refuses `temperature`, `topP` and `topK` on every request, and
+    gets no `maxTokens`, which the host itself leaves out for it. The host reaches it through
+    OpenAI's package, so only the address tells the two apart.
+  - A model refuses sampling options wherever it is served. GPT, Claude and Kimi take none when the
+    catalog says that the model takes no temperature, and the host then leaves out the temperature
+    alone. Otherwise GPT takes them at effort `none` alone; when nothing sets an effort, the host or
+    the API reasons at medium. The open-weight `gpt-oss` and the models before GPT-5 take them at
+    any effort. Claude takes no `topP` beside a temperature, and while it thinks only a `topP` of
+    0.95 or more. An effort counts as thinking for Claude, since that is how an OpenAI-compatible
+    server is told to turn it on. Whether a model reasons is read from the request's options, then
+    the variant, then the model, at any depth, since Bedrock's package keeps it in the body. See
+    [OpenAI's rule](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.1),
+    [Kimi's](https://platform.kimi.ai/docs/api/models-overview) and
+    [Anthropic's](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration#sampling-parameters).
+    The host speaks Anthropic's API version `2023-06-01`. Version `2026-10-21` takes no sampling
+    option at all, so check which one a new host speaks when you qualify it.
+  - Claude 4.7 and later, the ones that take no temperature, think adaptively and refuse a budget of
+    tokens (`thinking` of type `enabled`). OmO gives its agents one unless they are configured for
+    GPT or for a later Opus, Fable or Mythos model. Without it the host sets up thinking as for its
+    own agents. An older Claude refuses a budget beside another type of `thinking`, and Bedrock's
+    package merges the agent's into what a variant has in the request body.
+  - GPT and Grok refuse values too. On the packages in the table's first row and on xAI's, an agent's
+    effort steps down to the closest one that the catalog offers for the model, and goes when there is
+    none. `gpt-5.1` takes no `xhigh` and Grok 4.20 no effort at all, while OmO only knows what all
+    models of a generation take together. Other packages keep the effort, since their catalog entries
+    leave out efforts that a model has. So do other makers' models, such as DeepSeek on Azure, and a
+    model that only a config names: the host lists the same efforts for each of them. `textVerbosity`
+    goes for a GPT that takes `medium` alone, which is one before GPT-5, GPT-5's chat model and Codex
+    before 5.3. The host itself asks Codex 5.1 and 5.2 for `low`.
+- A model that only a config names, such as Claude behind a proxy, has no family in the host's list,
+  and the `temperature: false` of a v1 config doesn't reach that list. `identify` reads both from
+  the maker's name for the model: `claude-` or `gpt-` at the start, after a `/`, `.` or `:`, or behind
+  `anthropic-` or `openai-`, and Claude's version, also without a point (`claude-opus-46`).
+  `makersName` looks for it in the id that goes to the API, then in the config's key and in the name
+  on screen, and takes the first that says which model it is. The id alone isn't enough: an Azure
+  deployment, a proxy's alias or the ARN of an inference profile says nothing about the model, and
+  OpenCode's docs ([Azure](https://opencode.ai/docs/providers/#deployments),
+  [Bedrock](https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/v1/content/providers.mdx))
+  name the model in the key. A key or a name on screen without a version (`claude-opus`, or
+  `claude-opus-1m` with its context size) doesn't count. Otherwise a Claude behind an ARN would get
+  OmO's budget, and it may be one that refuses it.
+  With any other name in front (`databricks-claude-opus-4-8`) it stays unknown, since other makers
+  name a model after the Claude it was trained on. A Claude whose id has no version
+  (`claude-opus-latest`) counts as one that takes a temperature. Don't read Kimi's version from its
+  id: providers disagree about the same version.
 - Strip OmO markers after the prompt hook, before the host stores the prompt. Keep them
   in `omsago.markers` metadata via [`markers.ts`](./markers.ts) so legacy readers can
   reconstruct the tagged text without exposing the markers in native history or to the model.
