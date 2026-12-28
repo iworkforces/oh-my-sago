@@ -65,9 +65,10 @@ whole request. For example, GPT and Claude models take no `temperature` while th
 
 OmO also runs the command hooks of your Claude Code settings and plugins, with the environment your
 login shell sets up. omsago reads that environment once per directory, so an edit of your shell
-profile reaches the hooks within 10 minutes. A hook's `args` and `timeout` work as in Claude Code. A
-hook that uses functions or aliases of your profile starts a login shell each time and gets at least
-30 seconds.
+profile, or of a file it reads, reaches the hooks within 10 minutes. A hook's `args` and `timeout`
+work as in Claude Code. A hook that uses functions or aliases of your profile, or sources a script,
+starts a login shell each time and gets at least 30 seconds. So does every hook if your profile sets
+shell options, a umask or a `DYLD_` variable.
 
 ## Compatibility
 
