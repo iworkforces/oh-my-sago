@@ -434,6 +434,57 @@ test("a request has only the sampling and thinking options that its model takes"
   );
 });
 
+test("GPT and Grok get the closest effort below their agent's that the catalog offers", async () => {
+  const gpt = { family: "gpt", package: nativePackage("azure/responses") };
+  const azure = nativePackage("azure/chat");
+  const grok = { family: "grok", package: nativePackage("xai") };
+  const cases = [
+    { asks: "xhigh", offers: ["low", "medium", "high", "xhigh"], gets: "xhigh" },
+    { asks: "xhigh", offers: ["low", "medium", "high"], gets: "high" },
+    { asks: "max", offers: ["none", "low", "medium", "high", "xhigh"], gets: "xhigh" },
+    { asks: "minimal", offers: ["none", "low", "medium", "high"], gets: "none" },
+    // It runs at its default.
+    { asks: "medium", offers: ["high"], gets: undefined },
+    // What GPT-6.3 Astra's variant `persistent` sets.
+    { asks: "disabled", offers: ["low", "disabled"], gets: "disabled" },
+    { asks: "disabled", offers: ["low", "high"], gets: undefined },
+    // The catalog offers none for a model that refuses every effort, such as Grok 4.20.
+    { asks: "low", offers: [], gets: undefined },
+    { asks: "high", offers: [], gets: undefined, listed: grok },
+    { asks: "high", offers: [], gets: undefined, listed: { ...grok, package: azure } },
+    { asks: "high", offers: ["low", "medium", "high"], gets: "high", listed: grok },
+    // DeepSeek on Azure takes one that the catalog doesn't offer.
+    { asks: "high", offers: [], gets: "high", listed: { family: "deepseek", package: azure } },
+    // The host gives a model that only a config names the efforts of any such model.
+    {
+      asks: "xhigh",
+      offers: ["low", "medium", "high"],
+      gets: "xhigh",
+      listed: { family: undefined },
+    },
+    // Its servers may take any effort.
+    {
+      asks: "xhigh",
+      offers: ["low", "medium", "high"],
+      gets: "xhigh",
+      listed: { package: nativePackage("openai-compatible") },
+    },
+  ];
+  const sent = cases.map(async (request) => {
+    const { asks, offers, listed } = request;
+    const variants = offers.map((effort) => ({
+      id: `at ${effort}`,
+      settings: { reasoningEffort: effort },
+    }));
+    const { reasoningEffort } = await optionsAfter({
+      listed: { ...gpt, ...listed, variants },
+      options: { reasoningEffort: asks },
+    });
+    return { ...request, gets: reasoningEffort };
+  });
+  expect(await Promise.all(sent)).toEqual(cases);
+});
+
 test("no kind of request sends an option its API refuses, whether its agent or a hook sets it", async () => {
   // OpenAI's own API takes an output limit, but not the API of a ChatGPT plan.
   const sent = {
