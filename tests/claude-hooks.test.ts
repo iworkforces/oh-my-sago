@@ -48,11 +48,14 @@ test("a hook still refuses a call when only the login shell has what its command
     function: "the function refuses",
     condition: "the condition refuses",
     variable: "the variable refuses",
-    // Bash expands no alias in a command it is given. The three after it are zsh's own.
+    // Bash expands no alias in a command it is given. The three after these two are zsh's own.
     alias: zsh ? "the alias refuses" : null,
+    aliased: zsh ? "the alias of a program refuses" : null,
     autoload: zsh ? "the autoloaded function refuses" : null,
     typeset: zsh ? "the autoloaded function refuses" : null,
     registered: zsh ? "the registered program refuses" : null,
+    replaced: "the function in place of a program refuses",
+    builtin: "the function in place of a builtin refuses",
     login: "the login shell refuses",
     source: "the other file refuses",
     dot: "the other file refuses",
