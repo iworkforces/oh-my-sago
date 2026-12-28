@@ -209,14 +209,15 @@ test("a request that never reached its provider leaves nothing for the next one"
 });
 
 test("a request leaves out the options of its agent that the API it goes to doesn't know", async () => {
-  const options = { other: true, textVerbosity: "high", thinking };
+  const options = { other: true, reasoningEffort: "high", textVerbosity: "high", thinking };
+  const openai = ["other", "reasoningEffort", "textVerbosity"];
   const known: Record<string, readonly string[]> = {
-    openai: ["other", "textVerbosity"],
-    "openai/responses": ["other", "textVerbosity"],
-    "openai/chat": ["other", "textVerbosity"],
-    "azure/responses": ["other", "textVerbosity"],
-    "azure/chat": ["other", "textVerbosity"],
-    "openai-compatible-responses": ["other", "textVerbosity"],
+    openai,
+    "openai/responses": openai,
+    "openai/chat": openai,
+    "azure/responses": openai,
+    "azure/chat": openai,
+    "openai-compatible-responses": openai,
     anthropic: ["other", "thinking"],
     "anthropic-compatible": ["other", "thinking"],
     google: ["other"],
@@ -236,7 +237,7 @@ test("a request leaves out the options of its agent that the API it goes to does
   );
   // A model that names no package goes through its provider's.
   const provider = { package: nativePackage("openai") };
-  expect(await sentOptions({ listed: {}, provider, options })).toEqual(["other", "textVerbosity"]);
+  expect(await sentOptions({ listed: {}, provider, options })).toEqual(openai);
 });
 
 test("a request has only the sampling options that its model takes", async () => {
