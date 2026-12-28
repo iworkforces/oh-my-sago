@@ -5,7 +5,7 @@ import { ReasoningEffort } from "../enums.js";
 import { isSettings } from "./model.js";
 
 // OmO sets an agent's options for the model it configures, and then a category, a fallback or the
-// user runs that agent on another maker's. OpenCode v1's provider packages left out what their API
+// user runs that agent on another one. OpenCode v1's provider packages left out what their API
 // refuses. OpenCode 2 sends every option it is given, and one refused option fails the request.
 
 type ModelRequest = Pick<SessionContext, "model" | "options">;
@@ -77,6 +77,18 @@ function first(places: readonly unknown[], keys: readonly string[]): boolean | u
 }
 
 /**
+ * Whether Claude refuses the token budget that OmO gives its agents to think with. Claude 4.7 and later,
+ * the models that take no temperature either, only think adaptively. An older one takes no budget beside
+ * another kind of thinking, and Bedrock's package adds it to what a variant has in the request body.
+ */
+function refusesBudget({ model: { variant }, options }: ModelRequest, model: ModelInfo): boolean {
+  const { thinking } = options;
+  if (!isSettings(thinking) || thinking["type"] !== "enabled") return false;
+  const body = model.variants.find(({ id }) => id === variant)?.body;
+  return model.capabilities.temperature === false || reasoning(body, ["thinking"]) !== undefined;
+}
+
+/**
  * The sampling options that a model refuses on this request.
  * - Neither GPT nor Claude takes any when the catalog says that the model takes no temperature.
  * - GPT takes them at effort `none` alone. The open-weight models always do.
@@ -114,16 +126,16 @@ export function dropRefusedOptions(
   const api = apis.find(({ packages }) =>
     packages.some((name) => npm === `@opencode/ai/providers/${name}`),
   );
+  const family = model.family ?? api?.family ?? "";
   const drop = (refused: readonly string[]): void => {
     request.options = Object.fromEntries(
       Object.entries(request.options).filter(([key]) => !refused.includes(key)),
     );
   };
   drop(api?.unknown ?? []);
+  if (family.startsWith("claude") && refusesBudget(request, model)) drop(["thinking"]);
   // The options that are left say whether the model reasons.
   drop(
-    url.startsWith(chatgpt)
-      ? ["maxTokens", ...sampling]
-      : refusedSampling(request, model, model.family ?? api?.family ?? ""),
+    url.startsWith(chatgpt) ? ["maxTokens", ...sampling] : refusedSampling(request, model, family),
   );
 }
