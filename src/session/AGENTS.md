@@ -85,7 +85,7 @@
   and `compaction`, after `chat.params`. OmO writes an agent's options for the model it configures,
   and a category, a fallback or the user then runs the agent on another one. OpenCode v1's provider
   packages left out what their API refuses. OpenCode 2 sends every option, and a refused one fails
-  the request. Four rules apply:
+  the request. Five rules apply:
   - An API refuses an option it has no parameter for, and the host sends such an option under its own
     name: `thinking` on OpenAI's, `reasoningEffort` and `textVerbosity` on Anthropic's, all three on
     Gemini's, and `thinking` and `textVerbosity` on Mistral's, Groq's and Cerebras'. Bedrock's own
@@ -116,6 +116,14 @@
     GPT or for a later Opus, Fable or Mythos model. Without it the host sets up thinking as for its
     own agents. An older Claude refuses a budget beside another type of `thinking`, and Bedrock's
     package merges the agent's into what a variant has in the request body.
+  - GPT and Grok refuse values too. On the packages in the table's first row and on xAI's, an agent's
+    effort steps down to the closest one that the catalog offers for the model, and goes when there is
+    none. `gpt-5.1` takes no `xhigh` and Grok 4.20 no effort at all, while OmO only knows what all
+    models of a generation take together. Other packages keep the effort, since their catalog entries
+    leave out efforts that a model has. So do other makers' models, such as DeepSeek on Azure, and a
+    model that only a config names: the host lists the same efforts for each of them. `textVerbosity`
+    goes for a GPT that takes `medium` alone, which is one before GPT-5, GPT-5's chat model and Codex
+    before 5.3. The host itself asks Codex 5.1 and 5.2 for `low`.
 - Strip OmO markers after the prompt hook, before the host stores the prompt. Keep them
   in `omsago.markers` metadata via [`markers.ts`](./markers.ts) so legacy readers can
   reconstruct the tagged text without exposing the markers in native history or to the model.
