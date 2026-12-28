@@ -8,6 +8,7 @@ const receipt = z.strictObject({
   logins: z.strictObject({ sequential: z.number(), parallel: z.number(), elsewhere: z.number() }),
   runs: z.number(),
   refusals: z.record(z.string(), said),
+  arguments: z.strictObject({ sent: z.array(z.string()), received: z.array(z.string()) }),
   environments: z.record(
     z.string(),
     z.strictObject({ direct: z.array(z.string()), login: z.array(z.string()) }),
@@ -49,9 +50,17 @@ test("a hook still refuses a call when only the login shell has what its command
     dot: "the other file refuses",
     eval: "the other file refuses",
     host: "the host refuses",
+    line: "the whole line refuses",
+    short: zsh ? "the alias refuses" : null,
+    spaced: "the program with a space refuses",
     moving: "the moved program refuses",
     moved: "the moved program refuses",
   });
+}, 110_000);
+
+test("a hook with args gets each of them as written", async () => {
+  const { sent, received } = (await hooks()).arguments;
+  expect(received).toEqual(sent);
 }, 110_000);
 
 test("a hook has the login shell's variables, and a plugin's hook none of the host's", async () => {

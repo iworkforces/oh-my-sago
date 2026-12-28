@@ -30,6 +30,8 @@ case "$PWD" in
 esac
 `;
 const zsh = ["/bin/zsh", "/usr/bin/zsh", "/usr/local/bin/zsh"].some((path) => existsSync(path));
+/** Arguments a shell would change: spaces, quotes, expansions, a line break, nothing, tildes. */
+const plainArguments = ["two words", `"it's"`, "$HOME $(id)", "a\nb", "", "~/a ~/b", "\\"];
 
 await runOmo(async ({ open, home }) => {
   const inHome = (...path: readonly string[]): string => join(home, ...path);
@@ -46,9 +48,9 @@ await runOmo(async ({ open, home }) => {
   /** The variables a hook saw, without the two every shell counts and sets for itself. */
   const variables = async (name: string): Promise<string[]> =>
     (await entries(name)).filter((entry) => !/^(?:_|SHLVL)=/.test(entry)).sort();
-  const on = (matcher: string, command: string) => ({
+  const on = (matcher: string, command: string, more: object = {}) => ({
     matcher,
-    hooks: [{ type: "command", command }],
+    hooks: [{ type: "command", command, ...more }],
   });
 
   await Promise.all(
@@ -78,8 +80,10 @@ await runOmo(async ({ open, home }) => {
       `cat > /dev/null
 echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"the JSON refuses"}}'`,
     ),
+    program("bin/args-hook", `cat > /dev/null; printf '%s\\0' "$@" > "$HOME/args"`),
     program("bin/env-hook", `cat > /dev/null; env -0 > "$HOME/$1"`),
     program("before/moving-hook", `echo "the moved program refuses" >&2; exit 2`),
+    program("bin/spaced hook", `echo "the program with a space refuses" >&2; exit 2`),
     program("unlisted/deny", "exit 2"),
     writeFile(
       inHome("plugin/hooks/hooks.json"),
@@ -130,8 +134,14 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
               "Host",
               `case "$${zsh ? "HOST" : "HOSTNAME"}" in omsago-*) echo "the host refuses" >&2; exit 2 ;; esac`,
             ),
+            on("Line", `echo "the whole line refuses" >&2; exit 2`, { args: [] }),
+            on("Short", "alias_deny", { args: [] }),
+            on("Spaced", "~/bin/spaced hook", { args: [] }),
             on("Libraries", `"${process.execPath}" "$HOME/libraries.js"`),
             on("Moving", "moving-hook"),
+            on("Args", "~/bin/args-hook", {
+              args: [...plainArguments, "in ${CLAUDE_PROJECT_DIR}/src"],
+            }),
             // The second command names a function of the profile, so it runs in the login shell.
             on("Settings", "env-hook settings-direct"),
             on("Settings", "profile_check && env-hook settings-login"),
@@ -191,6 +201,9 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
     "dot",
     "eval",
     "host",
+    "line",
+    "short",
+    "spaced",
     "moving",
   ])
     refusals[tool] = await main.before(tool);
@@ -198,6 +211,8 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
   await rename(inHome("before/moving-hook"), inHome("after/moving-hook"));
   await writeFile(inHome("current"), "after");
   refusals["moved"] = await main.before("moving");
+
+  assert.equal(await quoted.before("args"), null);
 
   const profiles: Record<string, string | null> = {};
   for (const [name, tool] of [
@@ -218,6 +233,10 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
     logins: { sequential, parallel, elsewhere },
     runs,
     refusals,
+    arguments: {
+      sent: [...plainArguments, `in ${quoted.directory}/src`],
+      received: await entries("args"),
+    },
     environments,
     profiles,
     umask: Number.parseInt((await lines("umask")).join(""), 8),
