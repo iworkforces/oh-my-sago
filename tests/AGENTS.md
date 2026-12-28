@@ -12,8 +12,9 @@ native media, reasoning, tool results, attachments, or metadata.
 ## Session request hooks
 
 Use [session-requests.test.ts](session-requests.test.ts) for what one request's hooks share, such as
-how often they read the history and which message each legacy hook gets. It registers the real
-session hooks on a small fake host and calls them in the host's order.
+how often they read the history, which message each legacy hook gets and which options a request
+still has once all of them ran. It registers the real session hooks on a small fake host and calls
+them in the host's order.
 
 ## Hooks of the installed OmO
 
