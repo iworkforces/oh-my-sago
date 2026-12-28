@@ -69,16 +69,30 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   OmO starts a login shell for each, so every tool call waited for the user's profile once per hook.
   `runClaudeHook` reads what the login shell sets up once per directory, hook options and host
   environment, keeps it for 10 minutes and then starts hooks in that environment without startup
-  files. It first compares the login shell with a shell of that kind. A command that names a
-  function, alias, builtin, named directory or variable only one of them has keeps its login shell,
-  and so does one that names `autoload` or `fpath`, which a profile changes without exporting it.
-  The same goes for every hook when the login shell can't be read or does what no command names,
-  such as setting shell options, a umask, limits or a trap. A command that ends with 126 or 127,
-  which mean that it can't start or isn't found, runs again in the login shell and stays there,
-  since a hook that is there to refuse a call must not go missing. A hook's `args` arrive as written
-  and its `timeout` counts in seconds, but never less than OmO's 30 in a login shell, whose own
-  start counts against it. Never put a value of that environment into a log, a notice or a command
-  line.
+  files. That shell is still a login shell (`zsh -flc`, `bash --noprofile -lc`): a hook can ask
+  whether it runs in one, and without `-l` bash reads `~/.bashrc` when its input is a socket, as a
+  hook's is. A hook that is there to refuse a call must not go missing, so `runClaudeHook` first
+  compares the login shell with a shell of that kind and keeps the login shell for a hook that could
+  tell the difference:
+  - A command that names a function, alias, builtin, program, named directory or variable that the
+    shells don't share. Names are compared with their kind, and zsh's programs with their path, so
+    an alias or function counts even when it has the name of a program that both shells know. In
+    bash every function of the profile counts: the environment brings along one that the profile
+    exports, but not what that function uses.
+  - A command with a builtin that brings in text the command doesn't show: `.`, `source`, `eval`,
+    `autoload`, `functions`, `typeset` or `declare`.
+  - A command that ended with 126 or 127, which mean that it can't start or isn't found. It runs
+    again in the login shell and stays there.
+  - Every hook, when the login shell can't be read, when OmO's runner doesn't take the environment
+    (the probe's own variable then goes missing), when part of it gets lost (OmO starts each shell
+    through `/bin/sh`, and Debian's drops a function that a bash profile exports), or when the
+    profile does what no command names: it sets shell options, a umask, limits, a trap, a function
+    that zsh calls by itself (`chpwd`, `zshexit`) or a `DYLD_` variable, which macOS keeps from
+    every shell.
+- A hook's `args` arrive as written, but a `command` that is a whole shell line and no program runs
+  without them, as OmO has always run it. A `timeout` counts in seconds, but never less than OmO's
+  30 in a login shell, whose own start counts against it. Never put a value of that environment into
+  a log, a notice or a command line.
 - Give OmO `omoClient(bridge.input.client)` from [omo-client.ts](./omo-client.ts) as the input's
   `client`; the bridge's own client stays as it is. The legacy SDK resolves a refused prompt with its
   error response, and OmO's idle dispatcher counts a resolved send as sent, so a continuation for an
