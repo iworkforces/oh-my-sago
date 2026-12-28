@@ -249,6 +249,20 @@ test("a request leaves out the options of its agent that the API it goes to does
   expect(await sentOptions({ listed: { package: "aisdk:@acme/openai" }, options })).toEqual(
     Object.keys(options),
   );
+  // Bedrock hands all of them to the model. Only Claude knows `thinking`, and none knows the others.
+  const claude = ["other", "thinking"];
+  const makers = [
+    { family: "claude-opus", kept: claude },
+    { family: "gpt-sol", kept: ["other"] },
+    { family: "nova", kept: ["other"] },
+    // The host knows no maker of a model that only a config names, but its id does.
+    { modelID: "eu.anthropic.claude-sonnet-4-5-20250929-v1:0", kept: claude },
+    { modelID: "eu.zai.glm-5.4", kept: ["other"] },
+  ];
+  for (const { kept, ...maker } of makers) {
+    const listed = { ...maker, package: nativePackage("amazon-bedrock") };
+    expect(await sentOptions({ listed, options }), JSON.stringify(maker)).toEqual(kept);
+  }
   // A model that names no package goes through its provider's.
   const provider = { package: nativePackage("openai") };
   expect(await sentOptions({ listed: {}, provider, options })).toEqual(openai);
