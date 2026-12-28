@@ -60,6 +60,12 @@ OpenCode engine settings under the literal `[opencode]` key. For example:
 }
 ```
 
+OmO also runs the command hooks of your Claude Code settings and plugins, with the environment your
+login shell sets up. omsago reads that environment once per directory, so an edit of your shell
+profile reaches the hooks within 10 minutes. A hook's `args` and `timeout` work as in Claude Code. A
+hook that uses functions or aliases of your profile starts a login shell each time and gets at least
+30 seconds.
+
 ## Compatibility
 
 **Compaction.** On OpenCode 2.6.4, omsago routes `experimental.session.compacting` so OmO can
