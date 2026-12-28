@@ -288,6 +288,7 @@ export const OmoAgentName: {
 export type OmoAgentName = (typeof OmoAgentName)[keyof typeof OmoAgentName];
 
 export const ReasoningEffort = {
+  None: "none",
   Low: "low",
   High: "high",
   ExtraHigh: "xhigh",
