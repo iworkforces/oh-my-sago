@@ -119,55 +119,62 @@ interface Change {
   readonly drifted: (why: string) => void;
 }
 
+/** Says once that a part of OmO is not what this build expects, and what can happen because of it. */
+function drift(
+  part: string,
+  mismatch: "does not match" | "do not match",
+  effect: string,
+): (why: string) => void {
+  return (why) => {
+    warnOnce(
+      "drift",
+      `contract\n${part}`,
+      `omsago: OmO's ${part} ${mismatch} what this build expects (${why}). ${effect}`,
+    );
+  };
+}
+
 const changes: readonly Change[] = [
   {
     line: queuedAges,
     replacement: waitingSkipped,
     marker: "omsagoWaitingTasksKeepWaiting",
     missing: "its poller no longer has the expected line",
-    drifted: (why) => {
-      warnOnce(
-        "drift",
-        "contract\nbackground task queue",
-        `omsago: OmO's background task queue does not match what this build expects (${why}). A task waiting for a concurrency slot can time out after the task TTL, 30 minutes by default.`,
-      );
-    },
+    drifted: drift(
+      "background task queue",
+      "does not match",
+      "A task waiting for a concurrency slot can time out after the task TTL, 30 minutes by default.",
+    ),
   },
   {
     line: tmuxConfigBuilt,
     replacement: tmuxConfigPassed,
     marker: "omsagoTmuxConfigPassesThrough",
     missing: "its tmux setup no longer has the expected line",
-    drifted: (why) => {
-      warnOnce(
-        "drift",
-        "contract\ntmux panes",
-        `omsago: OmO's tmux panes do not match what this build expects (${why}). With tmux enabled, OmO can open and replace panes that attach to an address omsago cannot serve.`,
-      );
-    },
+    drifted: drift(
+      "tmux panes",
+      "do not match",
+      "With tmux enabled, OmO can open and replace panes that attach to an address omsago cannot serve.",
+    ),
   },
   ...agentRestrictions.map((change) => ({
     ...change,
-    drifted: (why: string) => {
-      warnOnce(
-        "drift",
-        "contract\nagent restrictions",
-        `omsago: OmO's agent restrictions do not match what this build expects (${why}). With a rule that allows every edit, Metis, Momus or a renamed read-only agent can change project files.`,
-      );
-    },
+    drifted: drift(
+      "agent restrictions",
+      "do not match",
+      "With a rule that allows every edit, Metis, Momus or a renamed read-only agent can change project files.",
+    ),
   })),
   ...reviewerGates.map(({ family, marker, line, replacement }) => ({
     line,
     replacement,
     marker,
     missing: `its ${family} ultrawork text no longer has the expected line`,
-    drifted: (why: string) => {
-      warnOnce(
-        "drift",
-        "contract\nreviewer gate",
-        `omsago: OmO's reviewer gate does not match what this build expects (${why}). Sisyphus can send a review to a category, which runs Sisyphus-Junior, instead of Oracle.`,
-      );
-    },
+    drifted: drift(
+      "reviewer gate",
+      "does not match",
+      "Sisyphus can send a review to a category, which runs Sisyphus-Junior, instead of Oracle.",
+    ),
   })),
 ];
 
