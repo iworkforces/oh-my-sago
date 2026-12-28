@@ -218,8 +218,10 @@ test("a request leaves out the options of its agent that the API it goes to does
     "azure/responses": openai,
     "azure/chat": openai,
     "openai-compatible-responses": openai,
+    "amazon-bedrock/mantle/responses": openai,
     anthropic: ["other", "thinking"],
     "anthropic-compatible": ["other", "thinking"],
+    "amazon-bedrock/mantle/messages": ["other", "thinking"],
     google: ["other"],
     "google-vertex/gemini": ["other"],
     // One package for the APIs of two makers, and servers that may take anything.
