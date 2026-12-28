@@ -61,7 +61,8 @@ OpenCode engine settings under the literal `[opencode]` key. For example:
 ```
 
 omsago leaves out an agent option that the model's API refuses, because one such option fails the
-whole request. For example, GPT and Claude models take no `temperature` while they reason.
+whole request. For example, GPT and Claude models take no `temperature` while they reason, and
+Claude 4.7 and later takes no `budgetTokens` to think with.
 
 OmO also runs the command hooks of your Claude Code settings and plugins, with the environment your
 login shell sets up. omsago reads that environment once per directory, so an edit of your shell
