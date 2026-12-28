@@ -42,6 +42,10 @@ const apis = [
     family: "gemini",
     unknown: ["reasoningEffort", "textVerbosity", "thinking"],
   },
+  {
+    packages: ["mistral", "google-vertex/mistral", "groq", "cerebras"],
+    unknown: ["textVerbosity", "thinking"],
+  },
 ];
 const sampling = ["temperature", "topP", "topK"];
 /**
