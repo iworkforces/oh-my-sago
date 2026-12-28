@@ -413,6 +413,36 @@ test("a request has only the sampling and thinking options that its model takes"
       variant: "high",
       options: { ...sampling, thinking },
     },
+    // A model that only a config names has no family and says nothing about a temperature.
+    "GPT by its id": {
+      keeps: [],
+      listed: { modelID: "openai/gpt-6-luna", variants: efforts },
+      options: sampling,
+    },
+    "GPT-4 by its id, at the efforts that the host gives every such model": {
+      keeps: all,
+      listed: { modelID: "gpt-4.1", package: nativePackage("openai"), variants: efforts },
+      options: sampling,
+    },
+    "a fine-tuned GPT-4 by its id": {
+      keeps: all,
+      listed: {
+        modelID: "ft:gpt-4.1-mini-2025-04-14:acme::x1",
+        package: nativePackage("openai"),
+        variants: efforts,
+      },
+      options: sampling,
+    },
+    "open-weight GPT by its id": {
+      keeps: all,
+      listed: { modelID: "openai/gpt-oss-120b", variants: efforts },
+      ...high,
+    },
+    "another maker's model that is named after Claude": {
+      keeps: ["temperature", "thinking", "topK", "topP"],
+      listed: { modelID: "qwen3.5-27b-claude-4.8-opus-distilled" },
+      options: { ...sampling, thinking },
+    },
     "Kimi that takes no temperature": {
       keeps: [],
       listed: { family: "kimi-pro", capabilities: fixed },
