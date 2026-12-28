@@ -111,6 +111,8 @@ interface Change {
   /** The line as OmO writes it, which has to be there exactly once. */
   readonly line: string;
   readonly replacement: string;
+  /** The import statement the replacement needs. */
+  readonly imports?: string;
   /** Exported by the runtime only once it carries the change, which the import below checks. */
   readonly marker: string;
   /** What `drifted` says when the line is not there. */
@@ -203,7 +205,7 @@ export async function loadOmo(): Promise<typeof omoPlugin> {
               continue;
             }
             source = `${source.slice(0, at)}${change.replacement}${source.slice(at + change.line.length)}`;
-            markers += `\nexport const ${change.marker} = true;`;
+            markers += `\n${change.imports ?? ""}\nexport const ${change.marker} = true;`;
           }
           return { contents: `${source}${markers}`, loader: "js" };
         });
