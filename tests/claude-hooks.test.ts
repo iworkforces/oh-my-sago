@@ -12,6 +12,8 @@ const receipt = z.strictObject({
     z.string(),
     z.strictObject({ direct: z.array(z.string()), login: z.array(z.string()) }),
   ),
+  profiles: z.record(z.string(), said),
+  umask: z.number(),
   leaks: z.array(z.string()),
 });
 type Receipt = z.infer<typeof receipt>;
@@ -65,4 +67,17 @@ test("a hook has the login shell's variables, and a plugin's hook none of the ho
   ]);
   expect(named(plugin?.direct)).toEqual(["FROM_PROFILE=omsago-profile-value"]);
   expect(leaks).toEqual([]);
+}, 110_000);
+
+test("no hook's result changes when a profile prints, exits, clears PATH, or sets a umask or DYLD_", async () => {
+  const { profiles, umask } = await hooks();
+  expect(profiles).toEqual({
+    noisy: "the JSON refuses",
+    // This profile ends the login shell before it gets to the command.
+    exits: null,
+    pathless: "the exit code refuses",
+    private: "the JSON refuses",
+    libraries: "the program refuses",
+  });
+  expect(umask).toBe(0o077);
 }, 110_000);

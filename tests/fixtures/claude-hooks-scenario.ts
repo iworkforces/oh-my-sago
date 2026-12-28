@@ -8,7 +8,7 @@ import { type OmoLocation, runOmo } from "./omo-location.js";
 // Runs the Claude Code hooks of a user's settings and of a Claude Code plugin through the installed
 // OmO, with real shells and a login profile that counts how often a login shell starts.
 
-// Only a login shell reads this.
+// Only a login shell reads this. The directory it starts in picks the odd profiles.
 const profile = `
 echo "$PWD" >> "$HOME/logins"
 export PATH="$HOME/bin:$HOME/$(cat "$HOME/current"):$PATH"
@@ -21,6 +21,13 @@ profile_check() { true; }
 alias alias_deny='echo "the alias refuses" >&2; exit 2'
 fpath=("$HOME/functions" $fpath)
 hash -- registered-deny="$HOME/unlisted/deny" 2>/dev/null
+case "$PWD" in
+  */noisy) echo "Welcome back" ;;
+  */exits) exit 0 ;;
+  */pathless) export PATH=/omsago-nothing-here ;;
+  */private) umask 077 ;;
+  */libraries) export DYLD_LIBRARY_PATH=/omsago-nothing-here ;;
+esac
 `;
 const zsh = ["/bin/zsh", "/usr/bin/zsh", "/usr/local/bin/zsh"].some((path) => existsSync(path));
 
@@ -58,6 +65,11 @@ await runOmo(async ({ open, home }) => {
   await writeFile(
     inHome("guard.sh"),
     `if [ "$UNEXPORTED" = yes ]; then echo "the other file refuses" >&2; exit 2; fi; exit 0`,
+  );
+  // macOS takes such a variable from the programs it protects, but not from this one.
+  await writeFile(
+    inHome("libraries.js"),
+    `if (process.env.DYLD_LIBRARY_PATH) { console.error("the program refuses"); process.exit(2); }`,
   );
   await Promise.all([
     program("bin/count-hook", `cat > /dev/null; echo "$1" >> "$HOME/runs"`),
@@ -118,10 +130,12 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
               "Host",
               `case "$${zsh ? "HOST" : "HOSTNAME"}" in omsago-*) echo "the host refuses" >&2; exit 2 ;; esac`,
             ),
+            on("Libraries", `"${process.execPath}" "$HOME/libraries.js"`),
             on("Moving", "moving-hook"),
             // The second command names a function of the profile, so it runs in the login shell.
             on("Settings", "env-hook settings-direct"),
             on("Settings", "profile_check && env-hook settings-login"),
+            on("Umask", `umask > "$HOME/umask"`),
           ],
           PostToolUse: [on("Counted", "count-hook after")],
         },
@@ -185,6 +199,19 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
   await writeFile(inHome("current"), "after");
   refusals["moved"] = await main.before("moving");
 
+  const profiles: Record<string, string | null> = {};
+  for (const [name, tool] of [
+    ["noisy", "json"],
+    ["exits", "exit"],
+    ["pathless", "exit"],
+    ["private", "json"],
+    ["libraries", "libraries"],
+  ] as const) {
+    const odd = await open(name);
+    profiles[name] = await odd.before(tool);
+    if (name === "private") assert.equal(await odd.before("umask"), null);
+  }
+
   const log = await readFile(join(tmpdir(), "oh-my-opencode.log"), "utf8");
   return {
     zsh,
@@ -192,6 +219,8 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
     runs,
     refusals,
     environments,
+    profiles,
+    umask: Number.parseInt((await lines("umask")).join(""), 8),
     leaks: ["omsago-profile-value", "omsago-host-value"].filter((value) => log.includes(value)),
   };
 });
