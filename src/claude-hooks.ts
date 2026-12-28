@@ -91,7 +91,8 @@ function withArguments(
 const plainShell = randomUUID();
 // Prints what a command of this shell can see: its environment, the names it knows, the ones of
 // variables with their values, and then what acts without being named, which is only ever compared.
-// The backslashes keep aliases out of it.
+// The backslashes keep aliases out of it. Bash hands on a function that the profile exports, but not
+// what that function uses, so the shell without startup files lists no functions.
 const probe = `
 \\printf omsago-shell:
 \\command env -0 | \\command base64
@@ -100,7 +101,8 @@ if [ -n "$ZSH_VERSION" ]; then
   eval '\\builtin print -rl -- \${(k)functions} \${(k)aliases} \${(k)galiases} \${(k)saliases} \${(k)nameddirs} \${(k)builtins} \${(k)parameters} \${(k)commands}'
   \\builtin set
 else
-  compgen -av -A function -A enabled
+  [ "$OMSAGO_PROBE" = ${plainShell} ] || compgen -A function
+  compgen -av -A enabled
   (set -o posix; \\builtin set)
 fi | \\command base64
 \\printf .
@@ -181,7 +183,7 @@ async function readLoginShell(
 ): Promise<LoginShell | undefined> {
   const login = await inspect(run, cwd, options);
   if (login === undefined) return undefined;
-  // Only a runner that knows of `omsagoEnvironment` hands this variable on.
+  // Tells the probe which shell this is. Only a runner that knows of `omsagoEnvironment` hands it on.
   const given = { ...login.environment, OMSAGO_PROBE: plainShell };
   const plain = await inspect(run, cwd, { ...options, omsagoEnvironment: given });
   if (
