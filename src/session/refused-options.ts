@@ -26,11 +26,15 @@ const apis = [
     family: "gpt",
     unknown: ["thinking"],
   },
-  { packages: ["anthropic", "anthropic-compatible"], family: "claude", unknown: ["textVerbosity"] },
+  {
+    packages: ["anthropic", "anthropic-compatible"],
+    family: "claude",
+    unknown: ["reasoningEffort", "textVerbosity"],
+  },
   {
     packages: ["google", "google-vertex/gemini"],
     family: "gemini",
-    unknown: ["thinking", "textVerbosity"],
+    unknown: ["reasoningEffort", "textVerbosity", "thinking"],
   },
 ];
 const sampling = ["temperature", "topP", "topK"];
