@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 // OmO runs every Claude Code hook in a login shell of its own, one after another, so each tool call
@@ -86,6 +87,8 @@ function withArguments(
   return `if \\command -v ${program} >/dev/null; then ${start}; else eval ${word(line)}; fi`;
 }
 
+/** What `OMSAGO_PROBE` is in the shell without startup files, and in no environment of a user's. */
+const plainShell = randomUUID();
 // Prints what a command of this shell can see: its environment, the names it knows, the ones of
 // variables with their values, and then what acts without being named, which is only ever compared.
 // The backslashes keep aliases out of it.
@@ -178,13 +181,13 @@ async function readLoginShell(
 ): Promise<LoginShell | undefined> {
   const login = await inspect(run, cwd, options);
   if (login === undefined) return undefined;
-  const plain = await inspect(run, cwd, { ...options, omsagoEnvironment: login.environment });
+  // Only a runner that knows of `omsagoEnvironment` hands this variable on.
+  const given = { ...login.environment, OMSAGO_PROBE: plainShell };
+  const plain = await inspect(run, cwd, { ...options, omsagoEnvironment: given });
   if (
     plain === undefined ||
-    // A login shell again: this runner knows nothing of `omsagoEnvironment`.
-    plain.state === login.state ||
     plain.state.replaceAll(startOptions, "") !== login.state.replaceAll(startOptions, "") ||
-    !isDeepStrictEqual(plain.environment, login.environment)
+    !isDeepStrictEqual(plain.environment, given)
   )
     return undefined;
   // Only the shell's own parameters, such as `$` and `-`, still have their value after this.
