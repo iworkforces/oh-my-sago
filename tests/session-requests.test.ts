@@ -123,6 +123,43 @@ async function sessionHooks(
   return { state, reads, params, headers, run, resolve, context, send };
 }
 
+interface RequestCase {
+  /** What the host lists of the model the request runs on. */
+  readonly listed: object;
+  /** What it lists of the model's provider. */
+  readonly provider?: object;
+  readonly variant?: string;
+  /** The options of the request's agent. */
+  readonly options: object;
+  readonly kind?: string;
+  readonly hooks?: Hooks;
+}
+
+/** The names of the options a request has once its hooks are done with it. */
+async function sentOptions(request: RequestCase) {
+  const { listed, provider, variant, options, kind, hooks } = request;
+  const { run } = await sessionHooks([user("first", 2)], {
+    listed,
+    provider,
+    tuning: new Map([["build", options]]),
+    ...(hooks === undefined ? {} : { hooks }),
+  });
+  const event = {
+    sessionID,
+    agent: "build",
+    model: { ...model, variant },
+    system: [],
+    messages: [],
+    options: {},
+    tools: {},
+  };
+  await run(kind ?? NativeSessionHook.Context, event);
+  return Object.keys(event.options).sort();
+}
+
+const nativePackage = (name: string): string => `@opencode/ai/providers/${name}`;
+const thinking = { type: "enabled", budgetTokens: 2048 };
+
 test("a primary request reads the history once, as its model resolves, for its params and headers", async () => {
   const records = [user("first", 2)];
   const { reads, params, headers, resolve, context, send } = await sessionHooks(records);
@@ -168,4 +205,35 @@ test("a request that never reached its provider leaves nothing for the next one"
   records.push(user("third", 4));
   state.delete(sessionID);
   expect(await send()).toEqual({ "x-user": "third" });
+});
+
+test("a request leaves out the options of its agent that the API it goes to doesn't know", async () => {
+  const options = { other: true, textVerbosity: "high", thinking };
+  const known: Record<string, readonly string[]> = {
+    openai: ["other", "textVerbosity"],
+    "openai/responses": ["other", "textVerbosity"],
+    "openai/chat": ["other", "textVerbosity"],
+    "azure/responses": ["other", "textVerbosity"],
+    "azure/chat": ["other", "textVerbosity"],
+    "openai-compatible-responses": ["other", "textVerbosity"],
+    anthropic: ["other", "thinking"],
+    "anthropic-compatible": ["other", "thinking"],
+    google: ["other"],
+    "google-vertex/gemini": ["other"],
+    // One package for the APIs of two makers, and servers that may take anything.
+    "google-vertex": Object.keys(options),
+    "amazon-bedrock": Object.keys(options),
+    "openai-compatible": Object.keys(options),
+  };
+  const sent = Object.keys(known).map(async (name) => [
+    name,
+    await sentOptions({ listed: { package: nativePackage(name) }, options }),
+  ]);
+  expect(Object.fromEntries(await Promise.all(sent))).toEqual(known);
+  expect(await sentOptions({ listed: { package: "aisdk:@acme/openai" }, options })).toEqual(
+    Object.keys(options),
+  );
+  // A model that names no package goes through its provider's.
+  const provider = { package: nativePackage("openai") };
+  expect(await sentOptions({ listed: {}, provider, options })).toEqual(["other", "textVerbosity"]);
 });
