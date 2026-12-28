@@ -458,6 +458,21 @@ test("a request has only the sampling and thinking options that its model takes"
       },
       options: sampling,
     },
+    "GPT-4, which takes one verbosity": {
+      keeps: [],
+      listed: { modelID: "openai/gpt-4.1" },
+      options: { textVerbosity: "high" },
+    },
+    "Codex before 5.3, which takes one verbosity": {
+      keeps: [],
+      listed: { family: "gpt-codex", modelID: "gpt-5.2-codex" },
+      options: { textVerbosity: "low" },
+    },
+    "Codex from 5.3 on": {
+      keeps: ["textVerbosity"],
+      listed: { family: "gpt-codex", modelID: "gpt-5.3-codex" },
+      options: { textVerbosity: "low" },
+    },
     "open-weight GPT by its id": {
       keeps: all,
       listed: { modelID: "openai/gpt-oss-120b", variants: efforts },
