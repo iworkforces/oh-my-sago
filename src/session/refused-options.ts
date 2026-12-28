@@ -48,6 +48,8 @@ const apis = [
   },
 ];
 const sampling = ["temperature", "topP", "topK"];
+/** OpenAI's efforts, from the lowest up. */
+const efforts: readonly unknown[] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 /**
  * The API of a ChatGPT plan. Unlike OpenAI's own, it takes no sampling options at any effort and no
  * output limit, so the host sends it none.
@@ -89,6 +91,23 @@ function refusesBudget({ model: { variant }, options }: ModelRequest, model: Mod
 }
 
 /**
+ * An agent's options with the closest effort that the catalog offers for this GPT or Grok, its own or one
+ * below, or without any when there is none. OmO steps an effort down too, but by what all models of a
+ * generation take together: `gpt-5.1` for one refuses `xhigh`, and Grok 4.20 refuses every effort.
+ */
+function withOfferedEffort(
+  options: ModelRequest["options"],
+  { family = "", variants }: ModelInfo,
+): ModelRequest["options"] {
+  const { reasoningEffort: asked, ...others } = options;
+  const offers = (effort: unknown): boolean =>
+    variants.some(({ settings }) => settings?.["reasoningEffort"] === effort);
+  if (asked === undefined || offers(asked) || !/^(?:gpt|grok)/.test(family)) return options;
+  const lower = efforts.slice(0, Math.max(0, efforts.indexOf(asked))).findLast(offers);
+  return lower === undefined ? others : { ...others, reasoningEffort: lower };
+}
+
+/**
  * The sampling options that a model refuses on this request.
  * - GPT, Claude and Kimi take none when the catalog says that the model takes no temperature. The host
  *   itself leaves out the temperature alone.
@@ -121,15 +140,17 @@ function refusedSampling(
   return topP !== undefined && topP >= 0.95 ? ["temperature", "topK"] : sampling;
 }
 
-/** Takes the options that its model, or the API its model is served by, refuses out of a request. */
+/**
+ * Takes the options that its model, or the API its model is served by, refuses out of a request, and
+ * steps an effort down to one that is offered.
+ */
 export function dropRefusedOptions(
   request: ModelRequest,
   model: ModelInfo,
   { npm, url }: Model["api"],
 ): void {
-  const api = apis.find(({ packages }) =>
-    packages.some((name) => npm === `@opencode/ai/providers/${name}`),
-  );
+  const speaks = (name: string): boolean => npm === `@opencode/ai/providers/${name}`;
+  const api = apis.find(({ packages }) => packages.some(speaks));
   const family = model.family ?? api?.family ?? "";
   const drop = (refused: readonly string[]): void => {
     request.options = Object.fromEntries(
@@ -137,6 +158,9 @@ export function dropRefusedOptions(
     );
   };
   drop(api?.unknown ?? []);
+  // xAI ignores an option it doesn't know, but refuses an effort for a model that takes none.
+  if (api?.family === "gpt" || speaks("xai"))
+    request.options = withOfferedEffort(request.options, model);
   if (family.startsWith("claude") && refusesBudget(request, model)) drop(["thinking"]);
   // The options that are left say whether the model reasons.
   drop(
