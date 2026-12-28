@@ -32,6 +32,11 @@ const apis = [
   },
 ];
 const sampling = ["temperature", "topP", "topK"];
+/**
+ * The API of a ChatGPT plan. Unlike OpenAI's own, it takes no sampling options at any effort and no
+ * output limit, so the host sends it none.
+ */
+const chatgpt = "https://chatgpt.com/";
 
 /**
  * Whether settings turn reasoning on, or undefined when they say nothing about it under `keys`. Some
@@ -88,14 +93,16 @@ function refusedSampling(
 export function dropRefusedOptions(
   request: Pick<SessionContext, "model" | "options">,
   model: ModelInfo,
-  { npm }: Model["api"],
+  { npm, url }: Model["api"],
 ): void {
   const api = apis.find(({ packages }) =>
     packages.some((name) => npm === `@opencode/ai/providers/${name}`),
   );
   const refused = new Set([
     ...(api?.unknown ?? []),
-    ...refusedSampling(request, model, model.family ?? api?.family ?? ""),
+    ...(url.startsWith(chatgpt)
+      ? ["maxTokens", ...sampling]
+      : refusedSampling(request, model, model.family ?? api?.family ?? "")),
   ]);
   request.options = Object.fromEntries(
     Object.entries(request.options).filter(([key]) => !refused.has(key)),
