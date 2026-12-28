@@ -129,12 +129,14 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   [omo-location.ts](omo-location.ts): it loads OmO as omsago does, sets it up for directories of the
   workspace with a client that answers nothing but keeps the toasts, and calls the tool hooks OmO
   returns. OmO swallows uncaught errors, so `runOmo` reports a failure itself. The
-  [hook scenario](claude-hooks-scenario.ts) writes the Claude Code settings, a Claude Code plugin and
-  the login profile of its temporary home and runs the hooks with real shells: zsh where there is
-  one, else bash. The profile counts how often a login shell starts, and the directory it starts in
-  picks a profile that prints, exits, clears `PATH` or sets a umask. A held hook waits at a named
-  pipe while a second call of its session runs. The [notices scenario](omo-notices-scenario.ts), run
-  by [omo-files.test.ts](../omo-files.test.ts), checks which skill folders OmO reports as errors and
+  [hook scenario](claude-hooks-scenario.ts) writes the Claude Code settings, a Claude Code plugin
+  and the login profile of its temporary home and runs the hooks with real shells: zsh where there
+  is one, else bash. The profile counts how often a login shell starts, and gives an alias, two
+  functions and a hashed path the names of programs and a builtin that exist without it. The
+  directory it starts in picks a profile that prints, exits, clears `PATH`, sets a umask or exports
+  a `DYLD_` variable or a function. A held hook waits at a named pipe while a second call of its
+  session runs. The [notices scenario](omo-notices-scenario.ts), run by
+  [omo-files.test.ts](../omo-files.test.ts), checks which skill folders OmO reports as errors and
   that a result which mentions invalid JSON comes back as it was.
 - [OmO's host lookup](../omo-lookup.test.ts) runs the [lookup scenario](omo-lookup-scenario.ts)
   with [omo-lookup-plugin](omo-lookup-plugin/), which calls the installed OmO's own
