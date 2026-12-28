@@ -279,6 +279,14 @@ test("a request has only the sampling and thinking options that its model takes"
       listed: { family: "gpt", settings: { reasoningEffort: "medium" } },
       options: sampling,
     },
+    "GPT at an effort that its variant names as OpenAI does, as on SAP AI Core": {
+      keeps: [],
+      listed: {
+        family: "gpt",
+        variants: [{ id: "high", settings: { modelParams: { reasoning_effort: "high" } } }],
+      },
+      ...high,
+    },
     "GPT at its API's default effort": { keeps: [], listed: gpt, options: sampling },
     "GPT without reasoning": { keeps: all, listed: gpt, variant: "none", options: sampling },
     "GPT without reasoning on a ChatGPT plan": {
