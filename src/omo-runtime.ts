@@ -127,6 +127,13 @@ const claudeHooks = [
   },
 ] as const;
 
+// OmO writes a session's transcript to a file for the hooks after a tool call and deletes it once
+// they are done. On this line it also notes the file with the session, and the session's next call
+// deletes the noted file first, so of two calls at once the later one took away the transcript that
+// the other's hook was reading. Each call still deletes its own file.
+const transcriptNoted = "cacheEntry.tempPath = tempPath;";
+const transcriptLeft = "cacheEntry.tempPath = null;";
+
 // OmO looks for a user's skills in fixed folders, such as `~/.config/opencode/skills`, and shows an
 // error for each one that is not there, on every start. Nobody has to have them, so only a folder that
 // is there and cannot be read is an error, a dangling link included. OmO's own skills, the folders a
@@ -213,6 +220,17 @@ const changes: readonly Change[] = [
       "Sisyphus can send a review to a category, which runs Sisyphus-Junior, instead of Oracle.",
     ),
   })),
+  {
+    line: transcriptNoted,
+    replacement: transcriptLeft,
+    marker: "omsagoTranscriptsStay",
+    missing: "its transcript cache no longer has the expected line",
+    drifted: drift(
+      "hook transcripts",
+      "do not match",
+      "Of two tool calls at once, one can delete the transcript that the other's PostToolUse hook is reading.",
+    ),
+  },
   {
     line: skillFolderFailed,
     replacement: absentFolderIgnored,
