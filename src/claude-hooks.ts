@@ -14,6 +14,7 @@ interface HookOptions {
   /** Runs the command in a login shell; OmO sets it everywhere but on Windows. */
   readonly forceZsh?: boolean;
   readonly allowedEnvVars?: readonly string[];
+  readonly pluginRoot?: string;
   /** Added by omsago's edit of the runner: the shell gets this environment and no startup file. */
   readonly omsagoEnvironment?: Environment;
 }
@@ -32,9 +33,43 @@ type RunCommand = (
   options: HookOptions,
 ) => Promise<HookResult>;
 
-/** A hook as the user or a plugin wrote it. */
+/** A hook as the user or a plugin wrote it. OmO passes on what it does not know, unchecked. */
 interface CommandHook {
   readonly command: string;
+  readonly args?: unknown;
+}
+
+/**
+ * One word of a shell command that stands for `text` as it is. OmO still replaces a `~/` after a
+ * space anywhere in the command, so the tilde gets quotes of its own.
+ */
+function word(text: string): string {
+  return `'${text.replaceAll("'", `'"'"'`).replaceAll(/(?<=\s)~/g, `'"~"'`)}'`;
+}
+
+/**
+ * The command of a hook with `args`, which Claude Code starts without a shell: each argument arrives
+ * as written. OmO's placeholders are filled in before the quoting, so a quote in a path ends nothing.
+ * A `command` that names no program is a whole shell line, and OmO has always run it as one.
+ */
+function withArguments(
+  command: string,
+  args: readonly string[],
+  cwd: string,
+  pluginRoot: string | undefined,
+): string {
+  const [line = "", ...rest] = [command, ...args].map((text) =>
+    text
+      .replaceAll(/\$(?:CLAUDE_PROJECT_DIR|\{CLAUDE_PROJECT_DIR\})/g, () => cwd)
+      .replaceAll(
+        /\$(?:CLAUDE_PLUGIN_ROOT|\{CLAUDE_PLUGIN_ROOT\})/g,
+        (placeholder) => pluginRoot ?? placeholder,
+      ),
+  );
+  // Quotes would keep a plain name from being an alias of the profile.
+  const program = /^[\w./-]+$/.test(line) ? line : word(line).replace(/^'~\//, `"$HOME"'/`);
+  const start = [program, ...rest.map(word)].join(" ");
+  return `if \\command -v ${program} >/dev/null; then ${start}; else eval ${word(line)}; fi`;
 }
 
 // Prints what a command of this shell can see: its environment, the names it knows, the ones of
@@ -180,7 +215,7 @@ function loginShell(
 
 /**
  * Runs one Claude Code hook through OmO's own runner. omsago's edit of `dispatchHook` calls it in
- * place of that runner.
+ * place of that runner, with the hook's `args`, which OmO drops.
  */
 export async function runClaudeHook(
   run: RunCommand,
@@ -189,10 +224,12 @@ export async function runClaudeHook(
   cwd: string,
   options: HookOptions,
 ): Promise<HookResult> {
-  const { command } = hook;
-  if (options.forceZsh !== true) return run(command, stdin, cwd, options);
+  if (options.forceZsh !== true) return run(hook.command, stdin, cwd, options);
+  const args = Array.isArray(hook.args) ? hook.args.map(String) : undefined;
+  const command =
+    args === undefined ? hook.command : withArguments(hook.command, args, cwd, options.pluginRoot);
   const shell = await loginShell(run, cwd, options);
-  if (shell !== undefined && !shell.needed.has(command) && !shell.differing.test(command)) {
+  if (shell !== undefined && !shell.needed.has(command) && !shell.differing.test(hook.command)) {
     const result = await run(command, stdin, cwd, {
       ...options,
       omsagoEnvironment: shell.environment,
