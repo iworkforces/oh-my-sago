@@ -72,12 +72,19 @@ const oneVerbosity = /^gpt-(?:[34]|5-chat|5(?:\.[12])?-codex)/;
 const claudeVersion = /^claude-(?:[a-z]+-)?([3-9])(?:[.-]?(\d{1,2}))?(?![a-z\d])/;
 
 /**
- * The maker's name for a Claude or GPT, from the id that its API knows it by. A gateway, a cloud or
- * fine-tuning puts something in front.
+ * The maker's name for a Claude or GPT, from all that a model is called: by its API, in the config and
+ * on screen. A gateway, a cloud or fine-tuning puts something in front. A name of the user's own, such
+ * as an Azure deployment's or a proxy's alias, may not say which model it is, but another one can. The
+ * last two only count with a version: a Claude of any age can be behind `claude-opus`.
  */
-function makersName(id: string): string {
-  const name = /(?:^|[./:]|anthropic-+|openai-)((?:claude|gpt)-.*)$/.exec(id.toLowerCase());
-  return name?.[1] ?? "";
+function makersName(...called: readonly string[]): string {
+  const names = called.map((name) => {
+    const plain = name.toLowerCase().replaceAll(" ", "-");
+    return /(?:^|[./:]-?|anthropic-+|openai-)((?:claude|gpt)-.*)$/.exec(plain)?.[1] ?? "";
+  });
+  const gptVersion = /^gpt-(?:oss|[3-9])/;
+  const telling = names.find((name) => gptVersion.test(name) || claudeVersion.test(name));
+  return telling ?? names[0] ?? "";
 }
 
 /**
@@ -194,7 +201,7 @@ export function dropRefusedOptions(
 ): void {
   const speaks = (name: string): boolean => npm === `@opencode/ai/providers/${name}`;
   const api = apis.find(({ packages }) => packages.some(speaks));
-  const name = makersName(id);
+  const name = makersName(id, listed.id, listed.name);
   const model = identify(listed, name, api?.family);
   const drop = (refused: readonly string[]): void => {
     request.options = Object.fromEntries(
