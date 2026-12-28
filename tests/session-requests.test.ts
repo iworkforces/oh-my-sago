@@ -227,6 +227,10 @@ test("a request leaves out the options of its agent that the API it goes to does
     "google/interactions": ["other"],
     "google-vertex": ["other"],
     "google-vertex/gemini": ["other"],
+    mistral: ["other", "reasoningEffort"],
+    "google-vertex/mistral": ["other", "reasoningEffort"],
+    groq: ["other", "reasoningEffort"],
+    cerebras: ["other", "reasoningEffort"],
     // Their servers may take anything.
     "amazon-bedrock": Object.keys(options),
     "openai-compatible": Object.keys(options),
