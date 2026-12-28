@@ -106,6 +106,13 @@ const reviewerGates = [
   },
 ] as const;
 
+// OmO looks for a user's skills in fixed folders, such as `~/.config/opencode/skills`, and shows an
+// error for each one that is not there, on every start. Nobody has to have them, so only a folder that
+// is there and cannot be read is an error, a dangling link included. OmO's own skills, the folders a
+// config names and a project's come through here too, and a missing one of those is still reported.
+const skillFolderFailed = "reportSkillLoadError(error, discovered, options.onDiagnostic);";
+const absentFolderIgnored = `if (error?.code !== "ENOENT" || !["user", "opencode"].includes(options.scope) || omsagoLstat(discovered, { throwIfNoEntry: false })) ${skillFolderFailed}`;
+
 /** One line of OmO's runtime that omsago replaces in memory. */
 interface Change {
   /** The line as OmO writes it, which has to be there exactly once. */
@@ -178,6 +185,18 @@ const changes: readonly Change[] = [
       "Sisyphus can send a review to a category, which runs Sisyphus-Junior, instead of Oracle.",
     ),
   })),
+  {
+    line: skillFolderFailed,
+    replacement: absentFolderIgnored,
+    imports: 'import { lstatSync as omsagoLstat } from "node:fs";',
+    marker: "omsagoAbsentSkillFoldersAreFine",
+    missing: "its report of a skill folder no longer has the expected line",
+    drifted: drift(
+      "skill folders",
+      "do not match",
+      "OmO can show an error for an optional skill folder that does not exist.",
+    ),
+  },
 ];
 
 /**
