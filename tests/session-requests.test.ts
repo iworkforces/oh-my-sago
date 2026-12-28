@@ -258,7 +258,7 @@ test("a request has only the sampling options that its model takes", async () =>
   const cases: Record<string, { readonly keeps: readonly string[] } & RequestCase> = {
     "GPT at its variant's effort": { keeps: [], listed: gpt, ...high },
     "GPT at its agent's effort": {
-      keeps: [],
+      keeps: ["reasoningEffort"],
       listed: { family: "gpt" },
       options: { ...sampling, reasoningEffort: "low" },
     },
@@ -277,7 +277,7 @@ test("a request has only the sampling options that its model takes", async () =>
       options: sampling,
     },
     "GPT without reasoning whose agent is set up for Claude": {
-      keeps: all,
+      keeps: ["temperature", "thinking", "topK", "topP"],
       listed: gpt,
       variant: "none",
       options: { ...sampling, thinking },
@@ -302,7 +302,7 @@ test("a request has only the sampling options that its model takes", async () =>
     "an unknown model on another API": { keeps: all, listed: { variants: efforts }, ...high },
     "Claude that thinks by its variant": { keeps: [], listed: claude, ...high },
     "Claude that thinks by its agent": {
-      keeps: [],
+      keeps: ["thinking"],
       listed: claude,
       options: { ...sampling, thinking },
     },
@@ -337,7 +337,7 @@ test("a request has only the sampling options that its model takes", async () =>
       options: sampling,
     },
     "Claude whose agent is set up for GPT": {
-      keeps: either,
+      keeps: ["reasoningEffort", ...either],
       listed: claude,
       options: { ...sampling, reasoningEffort: "high" },
     },
@@ -360,7 +360,7 @@ test("a request has only the sampling options that its model takes", async () =>
   };
   const kept = Object.entries(cases).map(async ([name, request]) => [
     name,
-    (await sentOptions(request)).filter((key) => key in sampling),
+    await sentOptions(request),
   ]);
   expect(Object.fromEntries(await Promise.all(kept))).toEqual(
     Object.fromEntries(Object.entries(cases).map(([name, { keeps }]) => [name, keeps])),
