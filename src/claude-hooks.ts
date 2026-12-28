@@ -15,6 +15,7 @@ interface HookOptions {
   readonly forceZsh?: boolean;
   readonly allowedEnvVars?: readonly string[];
   readonly pluginRoot?: string;
+  readonly timeoutMs?: number | undefined;
   /** Added by omsago's edit of the runner: the shell gets this environment and no startup file. */
   readonly omsagoEnvironment?: Environment;
 }
@@ -37,6 +38,19 @@ type RunCommand = (
 interface CommandHook {
   readonly command: string;
   readonly args?: unknown;
+  readonly timeout?: unknown;
+}
+
+/** What OmO gives a hook command, in milliseconds. */
+const omoTimeoutMs = 30_000;
+/** JavaScript's longest timer; a longer one would fire at once. */
+const longestTimeoutMs = 2 ** 31 - 1;
+
+/** The hook's own timeout, which Claude Code reads in seconds. */
+function timeLimit(timeout: unknown): number | undefined {
+  return typeof timeout === "number" && timeout > 0
+    ? Math.min(timeout * 1000, longestTimeoutMs)
+    : undefined;
 }
 
 /**
@@ -215,7 +229,7 @@ function loginShell(
 
 /**
  * Runs one Claude Code hook through OmO's own runner. omsago's edit of `dispatchHook` calls it in
- * place of that runner, with the hook's `args`, which OmO drops.
+ * place of that runner, with the hook's `args` and `timeout`, which OmO drops.
  */
 export async function runClaudeHook(
   run: RunCommand,
@@ -224,7 +238,8 @@ export async function runClaudeHook(
   cwd: string,
   options: HookOptions,
 ): Promise<HookResult> {
-  if (options.forceZsh !== true) return run(hook.command, stdin, cwd, options);
+  const timeoutMs = timeLimit(hook.timeout);
+  if (options.forceZsh !== true) return run(hook.command, stdin, cwd, { ...options, timeoutMs });
   const args = Array.isArray(hook.args) ? hook.args.map(String) : undefined;
   const command =
     args === undefined ? hook.command : withArguments(hook.command, args, cwd, options.pluginRoot);
@@ -233,11 +248,16 @@ export async function runClaudeHook(
     const result = await run(command, stdin, cwd, {
       ...options,
       omsagoEnvironment: shell.environment,
+      timeoutMs,
     });
     // The shell could not find or start something. The login shell may know better by now, as when a
     // tool moved with its upgrade, and a hook that is there to refuse a call must not go missing.
     if (result.exitCode !== 126 && result.exitCode !== 127) return result;
     shell.needed.add(command);
   }
-  return run(command, stdin, cwd, options);
+  // The login shell's own start counts against this limit, so it is never below OmO's.
+  return run(command, stdin, cwd, {
+    ...options,
+    timeoutMs: timeoutMs === undefined ? undefined : Math.max(timeoutMs, omoTimeoutMs),
+  });
 }
