@@ -41,12 +41,20 @@ const listedModel = {
 };
 
 /** Registers the session hooks on a host that counts its history reads. */
-async function sessionHooks(records: SessionMessageInfo[]) {
+async function sessionHooks(
+  records: SessionMessageInfo[],
+  setup: {
+    readonly listed?: object;
+    readonly provider?: object | undefined;
+    readonly tuning?: ReadonlyMap<string, object>;
+    readonly hooks?: Hooks;
+  } = {},
+) {
   const handlers = new Map<string, Handler>();
   const reads: string[] = [];
   const params: Params[] = [];
   const headers: Headers[] = [];
-  const hooks: Hooks = {
+  const hooks: Hooks = setup.hooks ?? {
     [LegacyHook.ChatParams]: async (input) => {
       params.push(structuredClone(input));
       // A hook may change its own input; the headers hook must not see it.
@@ -60,8 +68,10 @@ async function sessionHooks(records: SessionMessageInfo[]) {
   const host = {
     app: { version: "fixture" },
     location: { directory: "/project", project: { directory: "/project" } },
-    model: { list: async () => ({ data: [listedModel] }) },
-    provider: { list: async () => ({ data: [{ id: "p", name: "P", package: "p" }] }) },
+    model: { list: async () => ({ data: [{ ...listedModel, ...setup.listed }] }) },
+    provider: {
+      list: async () => ({ data: [{ id: "p", name: "P", package: "p", ...setup.provider }] }),
+    },
     session: {
       hook: async (name: string, handler: Handler) => {
         handlers.set(name, handler);
@@ -80,7 +90,7 @@ async function sessionHooks(records: SessionMessageInfo[]) {
     hooks,
     state,
     { toolMetadata() {}, toolCall() {}, toolResult() {}, command() {} },
-    new Map(),
+    setup.tuning ?? new Map(),
     new Set(),
   ]);
   const run = async (name: string, event: object): Promise<void> => {
@@ -110,7 +120,7 @@ async function sessionHooks(records: SessionMessageInfo[]) {
     await run(NativeSessionHook.ModelRequest, event);
     return event.headers;
   };
-  return { state, reads, params, headers, resolve, context, send };
+  return { state, reads, params, headers, run, resolve, context, send };
 }
 
 test("a primary request reads the history once, as its model resolves, for its params and headers", async () => {
