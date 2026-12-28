@@ -179,12 +179,11 @@ const changes: readonly Change[] = [
 ];
 
 /**
- * Imports OmO and returns its plugin factory with waiting tasks exempt from its poller's timeout, its
- * tmux config open to omsago, its agent restrictions found under any name of an agent and its
- * reviewer gates naming Oracle. Bun hands the runtime's source to a loader that edits one line each,
- * so nothing outside the runtime file changes: not the TTL, the clock, the registry, cancellation or
- * the slot count. The loader is registered once per runtime path across every setup and reload, since
- * Bun's plugins and module cache are process-wide, and it holds no source afterwards.
+ * Imports OmO with each of `changes` made to it and returns its plugin factory. Bun hands the
+ * runtime's source to a loader that edits one line each, so nothing else of OmO changes: not the TTL,
+ * the clock, the registry, cancellation or the slot count. The loader is registered once per runtime
+ * path across every setup and reload, since Bun's plugins and module cache are process-wide, and it
+ * holds no source afterwards.
  */
 export async function loadOmo(): Promise<typeof omoPlugin> {
   const runtime = omoRuntime();
