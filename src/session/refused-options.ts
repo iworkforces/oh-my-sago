@@ -23,7 +23,7 @@ const apis = [
       "openai-compatible-responses",
       "amazon-bedrock/mantle/responses",
     ],
-    /** What a model on this API is taken for when the catalog names no family for it. */
+    /** What a model on this API is taken for when neither the catalog nor its id names its maker. */
     family: "gpt",
     unknown: ["thinking"],
   },
@@ -55,6 +55,27 @@ const efforts: readonly unknown[] = ["none", "minimal", "low", "medium", "high",
  * output limit, so the host sends it none.
  */
 const chatgpt = "https://chatgpt.com/";
+
+/**
+ * The maker's name for a Claude or GPT, from the id that its API knows it by. A gateway, a cloud or
+ * fine-tuning puts something in front.
+ */
+function makersName(id: string): string {
+  const name = /(?:^|[./:]|anthropic-+|openai-)((?:claude|gpt)-.*)$/.exec(id.toLowerCase());
+  return name?.[1] ?? "";
+}
+
+/**
+ * Fills in the family of a model that only a config names. Its name tells, or else the API that
+ * serves it.
+ */
+function identify(
+  model: ModelInfo,
+  name: string,
+  family = "",
+): ModelInfo & { readonly family: string } {
+  return { ...model, family: model.family ?? (name || family) };
+}
 
 /**
  * Whether settings turn reasoning on, or undefined when they say nothing about it under `keys`. Some
@@ -111,16 +132,16 @@ function withOfferedEffort(
  * The sampling options that a model refuses on this request.
  * - GPT, Claude and Kimi take none when the catalog says that the model takes no temperature. The host
  *   itself leaves out the temperature alone.
- * - GPT takes them at effort `none` alone. The open-weight models always do.
+ * - GPT takes them at effort `none` alone. The open-weight models and those before GPT-5 always do.
  * - Claude takes no `top_p` beside a temperature. While it thinks it takes only a `top_p` of 0.95 or
  *   more: https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
  */
 function refusedSampling(
   request: ModelRequest,
-  model: ModelInfo,
-  family: string,
+  model: ReturnType<typeof identify>,
 ): readonly string[] {
-  const gpt = /^gpt(?!-oss)/.test(family);
+  const { family } = model;
+  const gpt = /^gpt(?!-(?:oss|[34]))/.test(family);
   const kimi = family.startsWith("kimi");
   if (!gpt && !kimi && !family.startsWith("claude")) return [];
   if (model.capabilities.temperature === false) return sampling;
@@ -146,12 +167,12 @@ function refusedSampling(
  */
 export function dropRefusedOptions(
   request: ModelRequest,
-  model: ModelInfo,
-  { npm, url }: Model["api"],
+  listed: ModelInfo,
+  { id, npm, url }: Model["api"],
 ): void {
   const speaks = (name: string): boolean => npm === `@opencode/ai/providers/${name}`;
   const api = apis.find(({ packages }) => packages.some(speaks));
-  const family = model.family ?? api?.family ?? "";
+  const model = identify(listed, makersName(id), api?.family);
   const drop = (refused: readonly string[]): void => {
     request.options = Object.fromEntries(
       Object.entries(request.options).filter(([key]) => !refused.includes(key)),
@@ -160,10 +181,8 @@ export function dropRefusedOptions(
   drop(api?.unknown ?? []);
   // xAI ignores an option it doesn't know, but refuses an effort for a model that takes none.
   if (api?.family === "gpt" || speaks("xai"))
-    request.options = withOfferedEffort(request.options, model);
-  if (family.startsWith("claude") && refusesBudget(request, model)) drop(["thinking"]);
+    request.options = withOfferedEffort(request.options, listed);
+  if (model.family.startsWith("claude") && refusesBudget(request, model)) drop(["thinking"]);
   // The options that are left say whether the model reasons.
-  drop(
-    url.startsWith(chatgpt) ? ["maxTokens", ...sampling] : refusedSampling(request, model, family),
-  );
+  drop(url.startsWith(chatgpt) ? ["maxTokens", ...sampling] : refusedSampling(request, model));
 }
