@@ -78,12 +78,12 @@ const agentRestrictions = [
 // what triggers it and what the reviewer is handed, stays as OmO words it. These lines are template
 // source, hence the escaped backticks.
 const oracleTask = String.raw`\`task(subagent_type="oracle", ...)\``;
-const oracleOnly = String.raw`Do not send the review to a \`category\`, which runs Sisyphus-Junior; only if the oracle agent is unavailable, use \`category="unspecified-high"\` instead of \`subagent_type\`.`;
+const oracleOnly = String.raw`Do not send the review to a \`category\`, which runs Sisyphus-Junior; only if the oracle agent is unavailable, use \`category="deep"\` instead of \`subagent_type\`.`;
 const reviewerGates = [
   {
     family: "default",
     marker: "omsagoDefaultGateNamesOracle",
-    line: String.raw`1. Spawn a reviewer via \`task(category="unspecified-high", load_skills=[...], run_in_background=false, prompt="<goal + scenarios + evidence + diff + notepad path>")\` or choose a reviewer by \`subagent_type\` instead of \`category\`.`,
+    line: String.raw`1. Spawn a reviewer via \`task(category="deep", load_skills=[...], run_in_background=false, prompt="<goal + scenarios + evidence + diff + notepad path>")\` or choose a reviewer by \`subagent_type\` instead of \`category\`.`,
     replacement: String.raw`1. Spawn Oracle as the reviewer via \`task(subagent_type="oracle", load_skills=[...], run_in_background=false, prompt="<goal + scenarios + evidence + diff + notepad path>")\`. ${oracleOnly}`,
   },
   {
