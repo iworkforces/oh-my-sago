@@ -57,6 +57,12 @@ const efforts: readonly unknown[] = ["none", "minimal", "low", "medium", "high",
 const chatgpt = "https://chatgpt.com/";
 
 /**
+ * Claude's version in its maker's name: 4.8, or 4-8, or 48. A date can follow. A number below 3, or one
+ * that goes on with a letter, is something else, such as the context size in `claude-opus-1m`.
+ */
+const claudeVersion = /^claude-(?:[a-z]+-)?([3-9])(?:[.-]?(\d{1,2}))?(?![a-z\d])/;
+
+/**
  * The maker's name for a Claude or GPT, from the id that its API knows it by. A gateway, a cloud or
  * fine-tuning puts something in front.
  */
@@ -66,15 +72,22 @@ function makersName(id: string): string {
 }
 
 /**
- * Fills in the family of a model that only a config names. Its name tells, or else the API that
- * serves it.
+ * Fills in what the catalog does not say of a model that only a config names: its family, and that a
+ * Claude from 4.7 on takes no temperature. Its name tells, or else the API that serves it.
  */
 function identify(
   model: ModelInfo,
   name: string,
   family = "",
 ): ModelInfo & { readonly family: string } {
-  return { ...model, family: model.family ?? (name || family) };
+  const version = claudeVersion.exec(name);
+  const [major, minor] = [Number(version?.[1]), Number(version?.[2])];
+  const adaptive = major > 4 || (major === 4 && minor >= 7);
+  return {
+    ...model,
+    family: model.family ?? (name || family),
+    capabilities: { ...model.capabilities, ...(adaptive ? { temperature: false } : {}) },
+  };
 }
 
 /**
