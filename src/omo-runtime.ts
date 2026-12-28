@@ -110,7 +110,9 @@ const reviewerGates = [
 // `timeout`. All five of its hook events hand a command to its runner on the first of these lines,
 // which now hands it to `runClaudeHook`. The runner picks the hook's environment on the second: when
 // it is given one, it now takes that and leaves out the startup files. Both happen there, so the
-// files are never left out without the environment that stands in for them.
+// files are never left out without the environment that stands in for them. The shell stays a login
+// shell, which a hook can ask for. It also keeps bash from reading `~/.bashrc`, as any other bash does
+// for a command whose input is a socket, and a hook's is one.
 const claudeHooks = [
   {
     marker: "omsagoRunsClaudeHooks",
@@ -122,7 +124,7 @@ const claudeHooks = [
   {
     marker: "omsagoHooksTakeAnEnvironment",
     line: "if (options?.allowedEnvVars) {",
-    replacement: String.raw`if (options?.omsagoEnvironment) { env = { ...options.omsagoEnvironment }; finalCommand = finalCommand.replace(/^(\S+\/zsh) -lc /, "$1 -fc ").replace(/^(\S+\/bash) -lc /, "$1 -c "); } else if (options?.allowedEnvVars) {`,
+    replacement: String.raw`if (options?.omsagoEnvironment) { env = { ...options.omsagoEnvironment }; finalCommand = finalCommand.replace(/^(\S+\/zsh) -lc /, "$1 -flc ").replace(/^(\S+\/bash) -lc /, "$1 --noprofile -lc "); } else if (options?.allowedEnvVars) {`,
     missing: "its choice of a hook's environment no longer has the expected line",
   },
 ] as const;

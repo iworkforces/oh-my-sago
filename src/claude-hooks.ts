@@ -112,8 +112,8 @@ umask; ulimit -a; trap; pwd; \\printf '%s\\n' "$IFS" "$CDPATH"
 \\printf omsago-shell.
 `;
 const probed = /omsago-shell:([^.]*)\.([^.]*)\.(.*)omsago-shell\./s;
-/** The options that say how the shell was started. */
-const startOptions = /^(?:login|norcs|login_shell)\s.*$/gm;
+/** The option that keeps zsh from reading startup files. */
+const startOption = /^norcs\s.*$/m;
 /** What every shell sets for itself. */
 const ownVariables = new Set(["_", "SHLVL", "PPID", "RANDOM", "SECONDS"]);
 /**
@@ -188,7 +188,7 @@ async function readLoginShell(
   const plain = await inspect(run, cwd, { ...options, omsagoEnvironment: given });
   if (
     plain === undefined ||
-    plain.state.replaceAll(startOptions, "") !== login.state.replaceAll(startOptions, "") ||
+    plain.state.replace(startOption, "") !== login.state.replace(startOption, "") ||
     !isDeepStrictEqual(plain.environment, given)
   )
     return undefined;
