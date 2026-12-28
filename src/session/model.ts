@@ -285,18 +285,13 @@ const isSettings = (value: unknown): value is Readonly<Record<string, unknown>> 
  * host's default unless the model or variant sets one. Its `maxTokens` stays within the output
  * limit the host already set for the request, or else the model's, when the model reports one.
  */
-export async function seedAgentOptions(
-  context: Plugin.Context,
+export function seedAgentOptions(
   request: Pick<SessionContext, "agent" | "model" | "options">,
+  model: ModelInfo,
   tuning: AgentTuning,
-): Promise<void> {
+): void {
   const options = tuning.get(request.agent);
   if (options === undefined) return;
-  const models = await context.model.list({ location: { directory: context.location.directory } });
-  const model = models.data.find(
-    (entry) => entry.providerID === request.model.providerID && entry.id === request.model.id,
-  );
-  if (model === undefined) return;
   const selected = model.variants.find((entry) => entry.id === request.model.variant);
   const sets = (settings: unknown, key: string) =>
     isSettings(settings) && settings[key] !== undefined;

@@ -15,6 +15,7 @@ import {
   requestContext,
   requestHistory,
   requestModel,
+  type RequestedModel,
   seedAgentOptions,
   selectsVariant,
 } from "./model.js";
@@ -85,15 +86,18 @@ export async function registerSessions(
   // A passage missing from OmO's own description means OmO changed it; nothing replaced it otherwise.
   const pinnedTodo = !disabledHooks.has(todoDescriptionHook);
   await using stack = new AsyncDisposableStack();
-  const request = async (event: SessionRequest, tools?: SessionContext["tools"]) => {
-    let selection: Awaited<ReturnType<typeof requestModel>> | undefined;
+  const request = async (
+    event: SessionRequest,
+    tools?: SessionContext["tools"],
+    selection?: RequestedModel,
+  ): Promise<void> => {
     let system = event.system;
     const systemTransformKey = LegacyHook.SystemTransform;
     if (hooks[systemTransformKey] !== undefined) {
       const output = { system: event.system.map((part) => part.text) };
-      selection = await requestModel(context, event.model);
+      const { model } = selection ?? (await requestModel(context, event.model));
       await hooks[systemTransformKey](
-        { sessionID: event.sessionID, model: structuredClone(selection.model) },
+        { sessionID: event.sessionID, model: structuredClone(model) },
         output,
       );
       const offered = new Set(Object.keys(tools ?? {}));
@@ -107,7 +111,6 @@ export async function registerSessions(
     await transformMessages(event, hooks);
     event.messages = cleanInternalPrompts(event.sessionID, event.messages);
     event.system = system;
-    return selection;
   };
   stack.defer(
     (
@@ -158,9 +161,11 @@ export async function registerSessions(
     ).dispose,
   );
   const primary = async (event: SessionContext, turn?: Turn): Promise<void> => {
-    await seedAgentOptions(context, event, tuning);
+    const selection = await requestModel(context, event.model);
+    const { listed } = selection;
+    if (listed !== undefined) seedAgentOptions(event, listed, tuning);
     state.apply(event, turn);
-    const selection = await request(event, event.tools);
+    await request(event, event.tools, selection);
     const chatParamsKey = LegacyHook.ChatParams;
     if (hooks[chatParamsKey] !== undefined) {
       const input = await requestContext(context, event, { selection, message: turn?.message });
