@@ -85,7 +85,7 @@
   and `compaction`, after `chat.params`. OmO writes an agent's options for the model it configures,
   and a category, a fallback or the user then runs the agent on another one. OpenCode v1's provider
   packages left out what their API refuses. OpenCode 2 sends every option, and a refused one fails
-  the request. Three rules apply:
+  the request. Four rules apply:
   - An API refuses an option it has no parameter for, and the host sends such an option under its own
     name: `thinking` on OpenAI's, `reasoningEffort` and `textVerbosity` on Anthropic's, all three on
     Gemini's, and `thinking` and `textVerbosity` on Mistral's, Groq's and Cerebras'. Bedrock's own
@@ -111,6 +111,11 @@
     [Anthropic's](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration#sampling-parameters).
     The host speaks Anthropic's API version `2023-06-01`. Version `2026-10-21` takes no sampling
     option at all, so check which one a new host speaks when you qualify it.
+  - Claude 4.7 and later, the ones that take no temperature, think adaptively and refuse a budget of
+    tokens (`thinking` of type `enabled`). OmO gives its agents one unless they are configured for
+    GPT or for a later Opus, Fable or Mythos model. Without it the host sets up thinking as for its
+    own agents. An older Claude refuses a budget beside another type of `thinking`, and Bedrock's
+    package merges the agent's into what a variant has in the request body.
 - Strip OmO markers after the prompt hook, before the host stores the prompt. Keep them
   in `omsago.markers` metadata via [`markers.ts`](./markers.ts) so legacy readers can
   reconstruct the tagged text without exposing the markers in native history or to the model.
