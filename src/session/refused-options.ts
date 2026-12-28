@@ -100,13 +100,16 @@ export function dropRefusedOptions(
   const api = apis.find(({ packages }) =>
     packages.some((name) => npm === `@opencode/ai/providers/${name}`),
   );
-  const refused = new Set([
-    ...(api?.unknown ?? []),
-    ...(url.startsWith(chatgpt)
+  const drop = (refused: readonly string[]): void => {
+    request.options = Object.fromEntries(
+      Object.entries(request.options).filter(([key]) => !refused.includes(key)),
+    );
+  };
+  drop(api?.unknown ?? []);
+  // The options that are left say whether the model reasons.
+  drop(
+    url.startsWith(chatgpt)
       ? ["maxTokens", ...sampling]
-      : refusedSampling(request, model, model.family ?? api?.family ?? "")),
-  ]);
-  request.options = Object.fromEntries(
-    Object.entries(request.options).filter(([key]) => !refused.has(key)),
+      : refusedSampling(request, model, model.family ?? api?.family ?? ""),
   );
 }
