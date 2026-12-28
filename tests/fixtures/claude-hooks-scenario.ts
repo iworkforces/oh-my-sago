@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type OmoLocation, runOmo } from "./omo-location.js";
 
-// Runs the Claude Code hooks of a user's settings through the installed OmO, with real shells and a
-// login profile that counts how often a login shell starts.
+// Runs the Claude Code hooks of a user's settings and of a Claude Code plugin through the installed
+// OmO, with real shells and a login profile that counts how often a login shell starts.
 
 // Only a login shell reads this.
 const profile = `
 echo "$PWD" >> "$HOME/logins"
 export PATH="$HOME/bin:$HOME/$(cat "$HOME/current"):$PATH"
+export FROM_PROFILE=omsago-profile-value
+unset HOST_REMOVED
 UNEXPORTED=yes
 HOST=omsago-host HOSTNAME=omsago-host
 profile_deny() { echo "the function refuses" >&2; exit 2; }
@@ -31,14 +34,19 @@ await runOmo(async ({ open, home }) => {
     await writeFile(inHome(path), `#!/bin/sh\n${script}\n`);
     await chmod(inHome(path), 0o755);
   };
+  const entries = async (name: string): Promise<string[]> =>
+    (await readFile(inHome(name), "utf8")).split("\0").slice(0, -1);
+  /** The variables a hook saw, without the two every shell counts and sets for itself. */
+  const variables = async (name: string): Promise<string[]> =>
+    (await entries(name)).filter((entry) => !/^(?:_|SHLVL)=/.test(entry)).sort();
   const on = (matcher: string, command: string) => ({
     matcher,
     hooks: [{ type: "command", command }],
   });
 
   await Promise.all(
-    ["bin", "before", "after", "functions", "unlisted", ".claude"].map((name) =>
-      mkdir(inHome(name), { recursive: true }),
+    ["bin", "before", "after", "functions", "unlisted", ".claude/plugins", "plugin/hooks"].map(
+      (name) => mkdir(inHome(name), { recursive: true }),
     ),
   );
   await Promise.all([".zprofile", ".bash_profile"].map((name) => writeFile(inHome(name), profile)));
@@ -58,8 +66,29 @@ await runOmo(async ({ open, home }) => {
       `cat > /dev/null
 echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"the JSON refuses"}}'`,
     ),
+    program("bin/env-hook", `cat > /dev/null; env -0 > "$HOME/$1"`),
     program("before/moving-hook", `echo "the moved program refuses" >&2; exit 2`),
     program("unlisted/deny", "exit 2"),
+    writeFile(
+      inHome("plugin/hooks/hooks.json"),
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            on("Plugin", "env-hook plugin-direct"),
+            on("Plugin", "profile_check && env-hook plugin-login"),
+          ],
+        },
+      }),
+    ),
+    writeFile(
+      inHome(".claude/plugins/installed_plugins.json"),
+      JSON.stringify({
+        version: 2,
+        plugins: {
+          "fixture@omsago": [{ scope: "user", installPath: inHome("plugin"), version: "1.0.0" }],
+        },
+      }),
+    ),
     writeFile(
       inHome(".claude/settings.json"),
       JSON.stringify({
@@ -90,6 +119,9 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
               `case "$${zsh ? "HOST" : "HOSTNAME"}" in omsago-*) echo "the host refuses" >&2; exit 2 ;; esac`,
             ),
             on("Moving", "moving-hook"),
+            // The second command names a function of the profile, so it runs in the login shell.
+            on("Settings", "env-hook settings-direct"),
+            on("Settings", "profile_check && env-hook settings-login"),
           ],
           PostToolUse: [on("Counted", "count-hook after")],
         },
@@ -110,6 +142,8 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
   const atOnce = (location: OmoLocation) =>
     Promise.all(Array.from({ length: 4 }, () => call(location)));
 
+  process.env["HOST_REMOVED"] = "omsago-host-value";
+  process.env["HOST_KEPT"] = "omsago-host-value";
   const main = await open("main");
   const quoted = await open("it's here");
   const sequential = await logins(async () => {
@@ -118,6 +152,15 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
   const parallel = await logins(() => atOnce(main));
   const elsewhere = await logins(() => atOnce(quoted));
   const runs = (await lines("runs")).length;
+
+  const environments: Record<string, { direct: string[]; login: string[] }> = {};
+  for (const source of ["settings", "plugin"]) {
+    assert.equal(await main.before(source), null);
+    const [direct = [], login = []] = await Promise.all(
+      [`${source}-direct`, `${source}-login`].map((name) => variables(name)),
+    );
+    environments[source] = { direct, login };
+  }
 
   const refusals: Record<string, string | null> = {};
   for (const tool of [
@@ -142,10 +185,13 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
   await writeFile(inHome("current"), "after");
   refusals["moved"] = await main.before("moving");
 
+  const log = await readFile(join(tmpdir(), "oh-my-opencode.log"), "utf8");
   return {
     zsh,
     logins: { sequential, parallel, elsewhere },
     runs,
     refusals,
+    environments,
+    leaks: ["omsago-profile-value", "omsago-host-value"].filter((value) => log.includes(value)),
   };
 });

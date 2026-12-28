@@ -8,6 +8,11 @@ const receipt = z.strictObject({
   logins: z.strictObject({ sequential: z.number(), parallel: z.number(), elsewhere: z.number() }),
   runs: z.number(),
   refusals: z.record(z.string(), said),
+  environments: z.record(
+    z.string(),
+    z.strictObject({ direct: z.array(z.string()), login: z.array(z.string()) }),
+  ),
+  leaks: z.array(z.string()),
 });
 type Receipt = z.infer<typeof receipt>;
 
@@ -45,4 +50,19 @@ test("a hook still refuses a call when only the login shell has what its command
     moving: "the moved program refuses",
     moved: "the moved program refuses",
   });
+}, 110_000);
+
+test("a hook has the login shell's variables, and a plugin's hook none of the host's", async () => {
+  const { environments, leaks } = await hooks();
+  const { settings, plugin } = environments;
+  expect(settings?.direct).toEqual(settings?.login);
+  expect(plugin?.direct).toEqual(plugin?.login);
+  const named = (entries: readonly string[] = []) =>
+    entries.filter((entry) => entry.startsWith("HOST_") || entry.startsWith("FROM_"));
+  expect(named(settings?.direct)).toEqual([
+    "FROM_PROFILE=omsago-profile-value",
+    "HOST_KEPT=omsago-host-value",
+  ]);
+  expect(named(plugin?.direct)).toEqual(["FROM_PROFILE=omsago-profile-value"]);
+  expect(leaks).toEqual([]);
 }, 110_000);
