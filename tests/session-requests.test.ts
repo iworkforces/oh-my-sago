@@ -126,6 +126,8 @@ async function sessionHooks(
 interface RequestCase {
   /** What the host lists of the model the request runs on. */
   readonly listed: object;
+  /** The model's key in the config, by which the host lists it. */
+  readonly key?: string;
   /** What it lists of the model's provider. */
   readonly provider?: object;
   readonly variant?: string;
@@ -137,9 +139,9 @@ interface RequestCase {
 
 /** The options a request has once its hooks are done with it. */
 async function optionsAfter(request: RequestCase): Promise<Readonly<Record<string, unknown>>> {
-  const { listed, provider, variant, options, kind, hooks } = request;
+  const { listed, key: id = model.id, provider, variant, options, kind, hooks } = request;
   const { run } = await sessionHooks([user("first", 2)], {
-    listed,
+    listed: { ...listed, id },
     provider,
     tuning: new Map([["build", options]]),
     ...(hooks === undefined ? {} : { hooks }),
@@ -147,7 +149,7 @@ async function optionsAfter(request: RequestCase): Promise<Readonly<Record<strin
   const event = {
     sessionID,
     agent: "build",
-    model: { ...model, variant },
+    model: { ...model, id, variant },
     system: [],
     messages: [],
     options: {},
@@ -280,6 +282,10 @@ test("a request has only the sampling and thinking options that its model takes"
   const claude = { family: "claude-sonnet", variants: thoughts };
   /** Claude at a variant that is set up in another way. */
   const claudeAt = (variant: object) => ({ ...claude, variants: [{ id: "high", ...variant }] });
+  const inferenceProfile = {
+    modelID: "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123",
+    package: nativePackage("amazon-bedrock"),
+  };
   /** Claude at a variant that is set up in the request body, as on Bedrock. */
   const claudeWith = (additionalModelRequestFields: object) =>
     claudeAt({ body: { additionalModelRequestFields } });
@@ -454,6 +460,48 @@ test("a request has only the sampling and thinking options that its model takes"
       listed: { modelID: "claude-opus-48" },
       options: { ...sampling, thinking },
     },
+    // An API can know a model by a name of the user's own. The config's key or the name on screen then
+    // says which model it is.
+    "Claude 4.8 behind an inference profile, by its key": {
+      keeps: [],
+      key: "anthropic-claude-opus-4.8",
+      listed: inferenceProfile,
+      options: { ...sampling, thinking },
+    },
+    "Claude 4.5 behind an inference profile, by its key": {
+      keeps: ["thinking"],
+      key: "anthropic-claude-sonnet-4.5",
+      listed: inferenceProfile,
+      options: { ...sampling, thinking },
+    },
+    // It may be one that refuses the budget, so it stays as unknown as its ARN leaves it.
+    "Claude behind an inference profile, by a key without a version": {
+      keeps: all,
+      key: "claude-opus",
+      listed: inferenceProfile,
+      options: { ...sampling, thinking },
+    },
+    "Claude 4.8 behind an inference profile, by its name, as its key only has a context size": {
+      keeps: [],
+      key: "claude-opus-1m",
+      listed: { ...inferenceProfile, name: "Claude Opus 4.8 (1M)" },
+      options: { ...sampling, thinking },
+    },
+    "Claude 4.8 behind an alias, by its name": {
+      keeps: [],
+      listed: { modelID: "opus", name: "Claude Opus 4.8", package: nativePackage("anthropic") },
+      options: { ...sampling, thinking },
+    },
+    "GPT-4 behind a deployment, by its key": {
+      keeps: all,
+      key: "gpt-4.1",
+      listed: {
+        modelID: "gpt-production",
+        package: nativePackage("azure/responses"),
+        variants: efforts,
+      },
+      options: { ...sampling, textVerbosity: "high" },
+    },
     "GPT by its id": {
       keeps: [],
       listed: { modelID: "openai/gpt-6-luna", variants: efforts },
@@ -495,7 +543,10 @@ test("a request has only the sampling and thinking options that its model takes"
     },
     "another maker's model that is named after Claude": {
       keeps: ["temperature", "thinking", "topK", "topP"],
-      listed: { modelID: "qwen3.5-27b-claude-4.8-opus-distilled" },
+      listed: {
+        modelID: "qwen3.5-27b-claude-4.8-opus-distilled",
+        name: "Qwen3.5 27B Claude 4.8 Opus Distilled",
+      },
       options: { ...sampling, thinking },
     },
     "Kimi that takes no temperature": {
