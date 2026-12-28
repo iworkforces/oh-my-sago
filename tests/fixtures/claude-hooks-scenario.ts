@@ -23,7 +23,7 @@ profile_deny() { echo "the function refuses" >&2; exit 2; }
 profile_check() { true; }
 alias alias_deny='echo "the alias refuses" >&2; exit 2'
 fpath=("$HOME/functions" $fpath)
-hash -- registered-deny="$HOME/unlisted/deny" 2>/dev/null
+hash -- registered-deny="$HOME/unlisted/deny" registered-again="$HOME/unlisted/deny" 2>/dev/null
 # A program or a builtin has the same name as each of these three.
 alias aliased-program='echo "the alias of a program refuses" >&2; exit 2'
 replaced-program() { echo "the function in place of a program refuses" >&2; exit 2; }
@@ -104,8 +104,10 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
     ),
     program("before/moving-hook", `echo "the moved program refuses" >&2; exit 2`),
     program("bin/spaced hook", `echo "the program with a space refuses" >&2; exit 2`),
-    program("unlisted/deny", "exit 2"),
-    ...["aliased-program", "replaced-program"].map((name) => program(`bin/${name}`, "exit 0")),
+    program("unlisted/deny", `echo "the registered program refuses" >&2; exit 2`),
+    ...["aliased-program", "replaced-program", "registered-again"].map((name) =>
+      program(`bin/${name}`, "exit 0"),
+    ),
     // Announces itself, waits to be released and only then looks at the transcript it was given.
     program(
       "bin/held-hook",
@@ -151,10 +153,8 @@ if [ -r "$transcript" ]; then echo readable; else echo missing; fi > "$HOME/tran
             on("Alias", "alias_deny"),
             on("Autoload", "autoload -Uz autoloaded_deny && autoloaded_deny"),
             on("Typeset", "typeset -fu autoloaded_deny && autoloaded_deny"),
-            on(
-              "Registered",
-              `registered-deny; if [ $? = 2 ]; then echo "the registered program refuses" >&2; exit 2; fi`,
-            ),
+            on("Registered", "registered-deny; if [ $? = 2 ]; then exit 2; fi"),
+            on("Again", "registered-again"),
             on("Aliased", "aliased-program"),
             on("Replaced", "replaced-program"),
             on("Builtin", "kill -0 $$"),
@@ -239,6 +239,7 @@ if [ -r "$transcript" ]; then echo readable; else echo missing; fi > "$HOME/tran
     "autoload",
     "typeset",
     "registered",
+    "again",
     "aliased",
     "replaced",
     "builtin",
