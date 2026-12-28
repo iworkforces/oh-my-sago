@@ -414,6 +414,31 @@ test("a request has only the sampling and thinking options that its model takes"
       options: { ...sampling, thinking },
     },
     // A model that only a config names has no family and says nothing about a temperature.
+    "Claude 4.8 by its id": {
+      keeps: [],
+      listed: { modelID: "us.anthropic.claude-opus-4-8-v1:0" },
+      options: { ...sampling, thinking },
+    },
+    "a later Claude by its id": {
+      keeps: [],
+      listed: { modelID: "anthropic/claude-sonnet-5.6" },
+      options: { ...sampling, thinking },
+    },
+    "Claude 4 by its id, with a date behind the version": {
+      keeps: ["thinking"],
+      listed: { modelID: "claude-opus-4-20250514" },
+      options: { ...sampling, thinking },
+    },
+    "Claude 4.6 by an id without a point in its version": {
+      keeps: ["thinking"],
+      listed: { modelID: "claude-opus-46" },
+      options: { ...sampling, thinking },
+    },
+    "Claude 4.8 by an id without a point in its version": {
+      keeps: [],
+      listed: { modelID: "claude-opus-48" },
+      options: { ...sampling, thinking },
+    },
     "GPT by its id": {
       keeps: [],
       listed: { modelID: "openai/gpt-6-luna", variants: efforts },
