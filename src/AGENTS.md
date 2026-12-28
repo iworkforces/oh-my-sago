@@ -89,6 +89,13 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
     profile does what no command names: it sets shell options, a umask, limits, a trap, a function
     that zsh calls by itself (`chpwd`, `zshexit`) or a `DYLD_` variable, which macOS keeps from
     every shell.
+- That comparison can still miss something rare. A command can put a name together at run time or
+  write a function's name `ok?` as `ok\?`, and a bash profile can register a program with `hash`. Some
+  state shows in no list: a file descriptor, a hard limit, a variable that is read-only or changes
+  the case of its value (`typeset -xl`), a `zstyle`, a handler for unknown commands, a variable that
+  only the shell itself reads (`NULLCMD`, or an `LC_ALL` that isn't exported) or a math function of a
+  zsh module. Don't compare the loaded modules to close that last gap: setting up zsh's completion
+  loads some that no hook uses, and every hook would start a login shell again.
 - A hook's `args` arrive as written, but a `command` that is a whole shell line and no program runs
   without them, as OmO has always run it. A `timeout` counts in seconds, but never less than OmO's
   30 in a login shell, whose own start counts against it. Never put a value of that environment into
