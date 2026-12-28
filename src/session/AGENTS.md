@@ -83,12 +83,18 @@
   agent's model with `switchModel`.
 - `dropRefusedOptions` in [`refused-options.ts`](./refused-options.ts) ends `context`, `generate`
   and `compaction`, after `chat.params`. OmO writes an agent's options for the model it configures,
-  and a category, a fallback or the user then runs the agent on another maker's. OpenCode v1's
-  provider packages left out what their API refuses. OpenCode 2 sends every option, and a refused
-  one fails the request. Three rules apply:
-  - An API refuses an option it has no parameter for: `thinking` on OpenAI's, `textVerbosity` on
-    Anthropic's and both on Gemini's. The table names exact host packages. Any other package keeps
-    every option, since its server may take it.
+  and a category, a fallback or the user then runs the agent on another one. OpenCode v1's provider
+  packages left out what their API refuses. OpenCode 2 sends every option, and a refused one fails
+  the request. Three rules apply:
+  - An API refuses an option it has no parameter for, and the host sends such an option under its own
+    name: `thinking` on OpenAI's, `reasoningEffort` and `textVerbosity` on Anthropic's, all three on
+    Gemini's, and `thinking` and `textVerbosity` on Mistral's, Groq's and Cerebras'. Bedrock's own
+    API serves every maker's models and hands the option to the model. Most refuse it, Kimi ignores
+    it, and only Claude knows `thinking` there. So a model that nothing names, such as an inference
+    profile that is only an ARN in the config, goes without `thinking`. It keeps its sampling options,
+    even beside a `thinking` that its own variant sets. The table names exact host packages. Any other
+    package keeps every option, since its server may take it or, like xAI's, ignore it. Add one only
+    when its API is known to refuse what it has no parameter for.
   - The API behind a ChatGPT sign-in refuses `temperature`, `topP` and `topK` on every request, and
     gets no `maxTokens`, which the host itself leaves out for it. The host reaches it through
     OpenAI's package, so only the address tells the two apart.
