@@ -28,12 +28,17 @@ const apis = [
     unknown: ["thinking"],
   },
   {
-    packages: ["anthropic", "anthropic-compatible", "amazon-bedrock/mantle/messages"],
+    packages: [
+      "anthropic",
+      "anthropic-compatible",
+      "google-vertex/messages",
+      "amazon-bedrock/mantle/messages",
+    ],
     family: "claude",
     unknown: ["reasoningEffort", "textVerbosity"],
   },
   {
-    packages: ["google", "google-vertex/gemini"],
+    packages: ["google", "google/interactions", "google-vertex", "google-vertex/gemini"],
     family: "gemini",
     unknown: ["reasoningEffort", "textVerbosity", "thinking"],
   },
