@@ -30,6 +30,12 @@ case "$PWD" in
   */pathless) export PATH=/omsago-nothing-here ;;
   */private) umask 077 ;;
   */libraries) export DYLD_LIBRARY_PATH=/omsago-nothing-here ;;
+  */exports)
+    # Bash hands the second of these on to the shells it starts, but not the first.
+    kept_deny() { echo "the function behind an exported one refuses" >&2; exit 2; }
+    exported_deny() { kept_deny; }
+    export -f exported_deny >/dev/null 2>&1
+    ;;
 esac
 `;
 const zsh = ["/bin/zsh", "/usr/bin/zsh", "/usr/local/bin/zsh"].some((path) => existsSync(path));
@@ -142,6 +148,7 @@ if [ -r "$transcript" ]; then echo readable; else echo missing; fi > "$HOME/tran
               "Registered",
               `registered-deny; if [ $? = 2 ]; then echo "the registered program refuses" >&2; exit 2; fi`,
             ),
+            on("Exported", "exported_deny; exit 0"),
             on("Source", `source "$HOME/guard.sh"`),
             on("Dot", `if true; then . ~/guard.sh; fi`),
             on("Eval", `eval "$(cat "$HOME/guard.sh")"`),
@@ -247,6 +254,7 @@ if [ -r "$transcript" ]; then echo readable; else echo missing; fi > "$HOME/tran
     ["pathless", "exit"],
     ["private", "json"],
     ["libraries", "libraries"],
+    ["exports", "exported"],
   ] as const) {
     const odd = await open(name);
     profiles[name] = await odd.before(tool);

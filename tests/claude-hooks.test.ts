@@ -93,7 +93,7 @@ test("a hook has the login shell's variables, and a plugin's hook none of the ho
   expect(leaks).toEqual([]);
 }, 110_000);
 
-test("no hook's result changes when a profile prints, exits, clears PATH, or sets a umask or DYLD_", async () => {
+test("no hook's result changes when a profile prints, exits, clears PATH, sets a umask or DYLD_, or exports a function", async () => {
   const { profiles, umask } = await hooks();
   expect(profiles).toEqual({
     noisy: "the JSON refuses",
@@ -102,6 +102,7 @@ test("no hook's result changes when a profile prints, exits, clears PATH, or set
     pathless: "the exit code refuses",
     private: "the JSON refuses",
     libraries: "the program refuses",
+    exports: "the function behind an exported one refuses",
   });
   expect(umask).toBe(0o077);
 }, 110_000);
