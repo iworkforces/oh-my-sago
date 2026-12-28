@@ -89,17 +89,17 @@ function withArguments(
 
 /** What `OMSAGO_PROBE` is in the shell without startup files, and in no environment of a user's. */
 const plainShell = randomUUID();
-// Prints what a command of this shell can see: its environment, the names it knows, the ones of
-// variables with their values, and then what acts without being named, which is only ever compared.
-// A name comes with its kind, because a function of the profile can have the name of a program. The
-// backslashes keep aliases out of it. Bash hands on a function that the profile exports, but not what
-// that function uses, so the shell without startup files lists no functions.
+// Prints what a command of this shell can see: its environment, the names it knows, and then what
+// acts without being named, which is only ever compared. A name comes with its kind, because a
+// function of the profile can have the name of a program, and with its value or path if the shell
+// lists one. The backslashes keep aliases out of it. Bash hands on a function that the profile
+// exports, but not what that function uses, so the shell without startup files lists no functions.
 const probe = `
 \\printf omsago-shell:
 \\command env -0 | \\command base64
 \\printf .
 if [ -n "$ZSH_VERSION" ]; then
-  eval '\\builtin print -rl -- function:\${(k)^functions} alias:\${(k)^aliases} alias:\${(k)^galiases} alias:\${(k)^saliases} directory:\${(k)^nameddirs} builtin:\${(k)^builtins} variable:\${(k)^parameters} program:\${(k)^commands}'
+  eval '\\builtin print -rl -- function:\${(k)^functions} alias:\${(k)^aliases} alias:\${(k)^galiases} alias:\${(k)^saliases} directory:\${(k)^nameddirs} builtin:\${(k)^builtins} variable:\${(k)^parameters} program:\${(f)^"$(\\builtin hash -f; \\builtin hash)"}'
   \\builtin set
 else
   [ "$OMSAGO_PROBE" = ${plainShell} ] || compgen -P function: -A function
@@ -115,8 +115,8 @@ umask; ulimit -a; trap; pwd; \\printf '%s\\n' "$IFS" "$CDPATH"
 const probed = /omsago-shell:([^.]*)\.([^.]*)\.(.*)omsago-shell\./s;
 /**
  * The name in a listed line, but none for the value of the shell's own `$`, `-` and the like. It ends
- * in front of an `=`. A function's name can go on behind one, but a command can write `a=b` as `a\=b`
- * as well.
+ * in front of an `=`, where a program's path begins. A function's name can go on behind one, but a
+ * command can write `a=b` as `a\=b` as well.
  */
 const listed = /^(?:[a-z]+:(?<name>[^=]*)|(?<name>\w+)=)/;
 /** The option that keeps zsh from reading startup files. */
@@ -136,7 +136,7 @@ const loginOnly = /^(?:(?:chpwd|zshexit)(?:_functions)?|DYLD_.*)$/;
 
 interface Shell {
   readonly environment: Environment;
-  /** What a command can name: `kind:name`, and a variable's `name=value`. */
+  /** What a command can name: `kind:name`, `program:name=path`, and a variable's `name=value`. */
   readonly names: ReadonlySet<string>;
   readonly state: string;
 }
