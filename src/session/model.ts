@@ -275,7 +275,7 @@ export async function requestModel(
 
 const textVerbosity = "textVerbosity";
 const maxTokens = "maxTokens";
-const isSettings = (value: unknown): value is Readonly<Record<string, unknown>> =>
+export const isSettings = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null;
 
 /**

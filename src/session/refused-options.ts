@@ -1,5 +1,8 @@
+import type { ModelInfo } from "@opencode/client";
 import type { SessionContext } from "@opencode/plugin/promise/session";
 import type { Model } from "@opencode-ai/sdk";
+import { ReasoningEffort } from "../enums.js";
+import { isSettings } from "./model.js";
 
 // OmO sets an agent's options for the model it configures, and then a category, a fallback or the
 // user runs that agent on another maker's. OpenCode v1's provider packages left out what their API
@@ -17,24 +20,83 @@ const apis = [
       // GitHub Copilot.
       "openai-compatible-responses",
     ],
+    /** What a model on this API is taken for when the catalog names no family for it. */
+    family: "gpt",
     unknown: ["thinking"],
   },
-  { packages: ["anthropic", "anthropic-compatible"], unknown: ["textVerbosity"] },
+  { packages: ["anthropic", "anthropic-compatible"], family: "claude", unknown: ["textVerbosity"] },
   {
     packages: ["google", "google-vertex/gemini"],
+    family: "gemini",
     unknown: ["thinking", "textVerbosity"],
   },
 ];
+const sampling = ["temperature", "topP", "topK"];
 
-/** Takes the options that the API of its model refuses out of a request. */
+/**
+ * Whether settings turn reasoning on, or undefined when they say nothing about it under `keys`. Some
+ * packages, such as Bedrock's, keep that further down.
+ */
+function reasoning(settings: unknown, keys: readonly string[]): boolean | undefined {
+  if (!isSettings(settings)) return undefined;
+  const said = keys.map((key) => settings[key]).find((value) => value !== undefined);
+  if (isSettings(said))
+    return (
+      said["type"] !== "disabled" &&
+      said["enabled"] !== false &&
+      said["effort"] !== ReasoningEffort.None
+    );
+  if (said !== undefined) return said !== ReasoningEffort.None;
+  return first(Object.values(settings), keys);
+}
+
+/** What the first of these settings to say something about reasoning says. */
+function first(places: readonly unknown[], keys: readonly string[]): boolean | undefined {
+  return places.map((place) => reasoning(place, keys)).find((on) => on !== undefined);
+}
+
+/**
+ * The sampling options that a model refuses on this request.
+ * - Neither GPT nor Claude takes any when the catalog says that the model takes no temperature.
+ * - GPT takes them at effort `none` alone. The open-weight models always do.
+ * - Claude takes no `top_p` beside a temperature. While it thinks it takes only a `top_p` of 0.95 or
+ *   more: https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
+ */
+function refusedSampling(
+  request: Pick<SessionContext, "model" | "options">,
+  model: ModelInfo,
+  family: string,
+): readonly string[] {
+  const gpt = /^gpt(?!-oss)/.test(family);
+  if (!gpt && !family.startsWith("claude")) return [];
+  if (model.capabilities.temperature === false) return sampling;
+  const keys = [gpt ? "reasoningEffort" : "thinking", "reasoning"];
+  const { settings, body, variants } = model;
+  const variant = variants.find(({ id }) => id === request.model.variant);
+  const reasons = first([request.options, variant?.settings, variant?.body, settings, body], keys);
+  if (gpt) {
+    // A model with efforts to choose from reasons unless it is told not to.
+    const byDefault = variants.some((entry) => first([entry.settings, entry.body], keys) === true);
+    return (reasons ?? byDefault) ? sampling : [];
+  }
+  const { temperature, topP } = request.options;
+  if (reasons !== true) return temperature === undefined ? [] : ["topP"];
+  return topP !== undefined && topP >= 0.95 ? ["temperature", "topK"] : sampling;
+}
+
+/** Takes the options that its model, or the API its model is served by, refuses out of a request. */
 export function dropRefusedOptions(
-  request: Pick<SessionContext, "options">,
+  request: Pick<SessionContext, "model" | "options">,
+  model: ModelInfo,
   { npm }: Model["api"],
 ): void {
   const api = apis.find(({ packages }) =>
     packages.some((name) => npm === `@opencode/ai/providers/${name}`),
   );
-  const refused = new Set(api?.unknown);
+  const refused = new Set([
+    ...(api?.unknown ?? []),
+    ...refusedSampling(request, model, model.family ?? api?.family ?? ""),
+  ]);
   request.options = Object.fromEntries(
     Object.entries(request.options).filter(([key]) => !refused.has(key)),
   );

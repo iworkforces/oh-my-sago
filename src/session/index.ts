@@ -199,7 +199,7 @@ export async function registerSessions(
       if (output.maxOutputTokens !== undefined) options.maxTokens = output.maxOutputTokens;
       event.options = options;
     }
-    if (listed !== undefined) dropRefusedOptions(event, model.api);
+    if (listed !== undefined) dropRefusedOptions(event, listed, model.api);
   };
   // Only a primary request's own `context` hook takes the turn its model resolution recorded.
   stack.defer(
