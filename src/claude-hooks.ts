@@ -1,0 +1,206 @@
+import { isDeepStrictEqual } from "node:util";
+
+// OmO runs every Claude Code hook in a login shell of its own, one after another, so each tool call
+// waits for the user's profile once per hook. Claude Code reads no startup file for a hook: it hands
+// on the environment it was started with. Here the first hook of a directory reads what the login
+// shell sets up, and the hooks after it get that environment from a shell that reads no startup file.
+// Exported variables are all that carries over, so a hook that could tell the difference, or that
+// does not run this way, keeps its login shell.
+
+type Environment = Readonly<Record<string, string>>;
+
+/** The options of OmO's `executeHookCommand`. */
+interface HookOptions {
+  /** Runs the command in a login shell; OmO sets it everywhere but on Windows. */
+  readonly forceZsh?: boolean;
+  readonly allowedEnvVars?: readonly string[];
+  /** Added by omsago's edit of the runner: the shell gets this environment and no startup file. */
+  readonly omsagoEnvironment?: Environment;
+}
+
+interface HookResult {
+  readonly exitCode: number;
+  readonly stdout?: string;
+  readonly stderr?: string;
+}
+
+/** OmO's `executeHookCommand`, which owns the process, its output and its timeout. */
+type RunCommand = (
+  command: string,
+  stdin: string,
+  cwd: string,
+  options: HookOptions,
+) => Promise<HookResult>;
+
+/** A hook as the user or a plugin wrote it. */
+interface CommandHook {
+  readonly command: string;
+}
+
+// Prints what a command of this shell can see: its environment, the names it knows, the ones of
+// variables with their values, and then what acts without being named, which is only ever compared.
+// The backslashes keep aliases out of it.
+const probe = `
+\\printf omsago-shell:
+\\command env -0 | \\command base64
+\\printf .
+if [ -n "$ZSH_VERSION" ]; then
+  eval '\\builtin print -rl -- \${(k)functions} \${(k)aliases} \${(k)galiases} \${(k)saliases} \${(k)nameddirs} \${(k)builtins} \${(k)parameters} \${(k)commands}'
+  \\builtin set
+else
+  compgen -av -A function -A enabled
+  (set -o posix; \\builtin set)
+fi | \\command base64
+\\printf .
+set -o
+if [ -n "$BASH_VERSION" ]; then shopt; fi
+umask; ulimit -a; trap; pwd; \\printf '%s\\n' "$IFS" "$CDPATH"
+\\printf omsago-shell.
+`;
+const probed = /omsago-shell:([^.]*)\.([^.]*)\.(.*)omsago-shell\./s;
+/** The options that say how the shell was started. */
+const startOptions = /^(?:login|norcs|login_shell)\s.*$/gm;
+/** What every shell sets for itself. */
+const ownVariables = new Set(["_", "SHLVL", "PPID", "RANDOM", "SECONDS"]);
+/**
+ * Builtins that bring in what the command does not show, such as a file whose text calls a function
+ * of the profile. The same word inside a path or an option is none of them.
+ */
+const bringsMore = /(?<![\w./-])(?:\.|source|eval|autoload|functions|typeset|declare)(?![\w./-])/;
+/**
+ * What only a login shell can give a hook. zsh calls these functions by itself, on `cd` and on exit.
+ * macOS takes these variables from every shell and from `env`, so none can be read or handed on.
+ */
+const loginOnly = /^(?:(?:chpwd|zshexit)(?:_functions)?|DYLD_.*)$/;
+
+interface Shell {
+  readonly environment: Environment;
+  /** What a command can name, a variable also as `NAME=value`. */
+  readonly names: ReadonlySet<string>;
+  readonly state: string;
+}
+
+function decode(base64: string): string {
+  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(base64, "base64"));
+}
+
+/** What the probe finds, or undefined when the shell did not get through all of it. */
+async function inspect(
+  run: RunCommand,
+  cwd: string,
+  options: HookOptions,
+): Promise<Shell | undefined> {
+  const { stdout = "" } = await run(probe, "", cwd, options);
+  const [, variables = "", names = "", state] = probed.exec(stdout) ?? [];
+  const listed = decode(variables);
+  // A shell that finds no `env` or `base64` leaves the lists empty.
+  if (state === undefined || names === "" || !listed.endsWith("\0")) return undefined;
+  const environment: Record<string, string> = {};
+  for (const entry of listed.slice(0, -1).split("\0")) {
+    const end = entry.indexOf("=");
+    const name = entry.slice(0, end);
+    if (!ownVariables.has(name)) environment[name] = entry.slice(end + 1);
+  }
+  return {
+    environment,
+    names: new Set(decode(names).split("\n").filter(Boolean)),
+    state,
+  };
+}
+
+/** What a hook needs from the login shell in order to run without one. */
+interface LoginShell {
+  readonly environment: Environment;
+  /** Finds in a command what is not the same in both shells, or may not be. */
+  readonly differing: RegExp;
+  /** The commands that turned out to need the login shell. */
+  readonly needed: Set<string>;
+}
+
+/**
+ * Reads the login shell, then a shell without startup files in the same environment, and compares
+ * them. Undefined when the login shell cannot be read or does more than a hook's command can name,
+ * such as setting a umask or a trap: every hook then keeps its login shell.
+ */
+async function readLoginShell(
+  run: RunCommand,
+  cwd: string,
+  options: HookOptions,
+): Promise<LoginShell | undefined> {
+  const login = await inspect(run, cwd, options);
+  if (login === undefined) return undefined;
+  const plain = await inspect(run, cwd, { ...options, omsagoEnvironment: login.environment });
+  if (
+    plain === undefined ||
+    // A login shell again: this runner knows nothing of `omsagoEnvironment`.
+    plain.state === login.state ||
+    plain.state.replaceAll(startOptions, "") !== login.state.replaceAll(startOptions, "") ||
+    !isDeepStrictEqual(plain.environment, login.environment)
+  )
+    return undefined;
+  // Only the shell's own parameters, such as `$` and `-`, still have their value after this.
+  const differing = [...login.names.symmetricDifference(plain.names)]
+    .map((name) => name.replace(/^(\w+)=.*$/, "$1"))
+    .filter((name) => !name.includes("=") && !ownVariables.has(name));
+  if (differing.some((name) => loginOnly.test(name))) return undefined;
+  const named = differing.map((name) => String.raw`(?<!\w)${RegExp.escape(name)}(?!\w)`);
+  return {
+    environment: login.environment,
+    differing: new RegExp([bringsMore.source, ...named].join("|")),
+    needed: new Set(),
+  };
+}
+
+/** An edit of the profile, or of a file it reads, reaches hooks within this time. */
+const lifetimeMs = 10 * 60_000;
+const mostShells = 64;
+// This module is imported by OmO's runtime, which every location of the process shares.
+const shells = new Map<
+  string,
+  { readonly until: number; readonly shell: Promise<LoginShell | undefined> }
+>();
+
+/** The login shell for all it is given, read once for the hooks that ask at the same time. */
+function loginShell(
+  run: RunCommand,
+  cwd: string,
+  options: HookOptions,
+): Promise<LoginShell | undefined> {
+  const key = JSON.stringify([cwd, options, process.env]);
+  const known = shells.get(key);
+  if (known !== undefined && Date.now() < known.until) return known.shell;
+  // What keeps a probe from starting is reported by the hook that then runs without its result.
+  const shell = readLoginShell(run, cwd, options).catch(() => undefined);
+  shells.delete(key);
+  shells.set(key, { until: Date.now() + lifetimeMs, shell });
+  const [oldest] = shells.keys();
+  if (shells.size > mostShells && oldest !== undefined) shells.delete(oldest);
+  return shell;
+}
+
+/**
+ * Runs one Claude Code hook through OmO's own runner. omsago's edit of `dispatchHook` calls it in
+ * place of that runner.
+ */
+export async function runClaudeHook(
+  run: RunCommand,
+  hook: CommandHook,
+  stdin: string,
+  cwd: string,
+  options: HookOptions,
+): Promise<HookResult> {
+  const { command } = hook;
+  if (options.forceZsh !== true) return run(command, stdin, cwd, options);
+  const shell = await loginShell(run, cwd, options);
+  if (shell !== undefined && !shell.needed.has(command) && !shell.differing.test(command)) {
+    const result = await run(command, stdin, cwd, {
+      ...options,
+      omsagoEnvironment: shell.environment,
+    });
+    // The shell could not find or start something. The login shell may know better by now, as when a
+    // tool moved with its upgrade, and a hook that is there to refuse a call must not go missing.
+    if (result.exitCode !== 126 && result.exitCode !== 127) return result;
+    shell.needed.add(command);
+  }
+  return run(command, stdin, cwd, options);
+}

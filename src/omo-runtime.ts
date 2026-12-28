@@ -106,6 +106,27 @@ const reviewerGates = [
   },
 ] as const;
 
+// OmO runs each Claude Code hook in a login shell of its own and drops the hook's `args` and
+// `timeout`. All five of its hook events hand a command to its runner on the first of these lines,
+// which now hands it to `runClaudeHook`. The runner picks the hook's environment on the second: when
+// it is given one, it now takes that and leaves out the startup files. Both happen there, so the
+// files are never left out without the environment that stands in for them.
+const claudeHooks = [
+  {
+    marker: "omsagoRunsClaudeHooks",
+    line: "return executeHookCommand(hook.command, stdinJson, cwd, options);",
+    replacement: "return omsagoRunClaudeHook(executeHookCommand, hook, stdinJson, cwd, options);",
+    imports: `import { runClaudeHook as omsagoRunClaudeHook } from ${JSON.stringify(Bun.resolveSync("./claude-hooks.js", import.meta.dir))};`,
+    missing: "its dispatch of a hook command no longer has the expected line",
+  },
+  {
+    marker: "omsagoHooksTakeAnEnvironment",
+    line: "if (options?.allowedEnvVars) {",
+    replacement: String.raw`if (options?.omsagoEnvironment) { env = { ...options.omsagoEnvironment }; finalCommand = finalCommand.replace(/^(\S+\/zsh) -lc /, "$1 -fc ").replace(/^(\S+\/bash) -lc /, "$1 -c "); } else if (options?.allowedEnvVars) {`,
+    missing: "its choice of a hook's environment no longer has the expected line",
+  },
+] as const;
+
 // OmO looks for a user's skills in fixed folders, such as `~/.config/opencode/skills`, and shows an
 // error for each one that is not there, on every start. Nobody has to have them, so only a folder that
 // is there and cannot be read is an error, a dangling link included. OmO's own skills, the folders a
@@ -215,6 +236,14 @@ const changes: readonly Change[] = [
       "OmO can tell the model to send a call again because its result mentions invalid JSON.",
     ),
   },
+  ...claudeHooks.map((change) => ({
+    ...change,
+    drifted: drift(
+      "Claude Code hooks",
+      "do not match",
+      "Every hook starts a login shell, which slows each tool call, and can lose its args and timeout.",
+    ),
+  })),
 ];
 
 /**
