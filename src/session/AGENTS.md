@@ -98,11 +98,19 @@
   - The API behind a ChatGPT sign-in refuses `temperature`, `topP` and `topK` on every request, and
     gets no `maxTokens`, which the host itself leaves out for it. The host reaches it through
     OpenAI's package, so only the address tells the two apart.
-  - A model refuses `temperature`, `topP` and `topK` while it reasons, wherever it is served: GPT at
-    any effort but `none`, Claude while it thinks, and both when the catalog says that the model
-    takes no temperature. The open-weight `gpt-oss` takes them at any effort. See
-    [OpenAI's rule](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.4) and
+  - A model refuses sampling options wherever it is served. GPT, Claude and Kimi take none when the
+    catalog says that the model takes no temperature, and the host then leaves out the temperature
+    alone. Otherwise GPT takes them at effort `none` alone; when nothing sets an effort, the host or
+    the API reasons at medium. The open-weight `gpt-oss` and the models before GPT-5 take them at
+    any effort. Claude takes no `topP` beside a temperature, and while it thinks only a `topP` of
+    0.95 or more. An effort counts as thinking for Claude, since that is how an OpenAI-compatible
+    server is told to turn it on. Whether a model reasons is read from the request's options, then
+    the variant, then the model, at any depth, since Bedrock's package keeps it in the body. See
+    [OpenAI's rule](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.1),
+    [Kimi's](https://platform.kimi.ai/docs/api/models-overview) and
     [Anthropic's](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration#sampling-parameters).
+    The host speaks Anthropic's API version `2023-06-01`. Version `2026-10-21` takes no sampling
+    option at all, so check which one a new host speaks when you qualify it.
 - Strip OmO markers after the prompt hook, before the host stores the prompt. Keep them
   in `omsago.markers` metadata via [`markers.ts`](./markers.ts) so legacy readers can
   reconstruct the tagged text without exposing the markers in native history or to the model.
