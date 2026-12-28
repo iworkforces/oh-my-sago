@@ -124,6 +124,22 @@
     model that only a config names: the host lists the same efforts for each of them. `textVerbosity`
     goes for a GPT that takes `medium` alone, which is one before GPT-5, GPT-5's chat model and Codex
     before 5.3. The host itself asks Codex 5.1 and 5.2 for `low`.
+- A model that only a config names, such as Claude behind a proxy, has no family in the host's list,
+  and the `temperature: false` of a v1 config doesn't reach that list. `identify` reads both from
+  the maker's name for the model: `claude-` or `gpt-` at the start, after a `/`, `.` or `:`, or behind
+  `anthropic-` or `openai-`, and Claude's version, also without a point (`claude-opus-46`).
+  `makersName` looks for it in the id that goes to the API, then in the config's key and in the name
+  on screen, and takes the first that says which model it is. The id alone isn't enough: an Azure
+  deployment, a proxy's alias or the ARN of an inference profile says nothing about the model, and
+  OpenCode's docs ([Azure](https://opencode.ai/docs/providers/#deployments),
+  [Bedrock](https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/v1/content/providers.mdx))
+  name the model in the key. A key or a name on screen without a version (`claude-opus`, or
+  `claude-opus-1m` with its context size) doesn't count. Otherwise a Claude behind an ARN would get
+  OmO's budget, and it may be one that refuses it.
+  With any other name in front (`databricks-claude-opus-4-8`) it stays unknown, since other makers
+  name a model after the Claude it was trained on. A Claude whose id has no version
+  (`claude-opus-latest`) counts as one that takes a temperature. Don't read Kimi's version from its
+  id: providers disagree about the same version.
 - Strip OmO markers after the prompt hook, before the host stores the prompt. Keep them
   in `omsago.markers` metadata via [`markers.ts`](./markers.ts) so legacy readers can
   reconstruct the tagged text without exposing the markers in native history or to the model.
