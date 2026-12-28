@@ -21,13 +21,14 @@ const apis = [
       "azure/chat",
       // GitHub Copilot.
       "openai-compatible-responses",
+      "amazon-bedrock/mantle/responses",
     ],
     /** What a model on this API is taken for when the catalog names no family for it. */
     family: "gpt",
     unknown: ["thinking"],
   },
   {
-    packages: ["anthropic", "anthropic-compatible"],
+    packages: ["anthropic", "anthropic-compatible", "amazon-bedrock/mantle/messages"],
     family: "claude",
     unknown: ["reasoningEffort", "textVerbosity"],
   },
