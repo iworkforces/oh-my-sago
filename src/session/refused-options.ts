@@ -10,6 +10,11 @@ import { isSettings } from "./model.js";
 
 type ModelRequest = Pick<SessionContext, "model" | "options">;
 
+/**
+ * Bedrock's own API serves every maker's models. It hands the model an option it has no parameter for,
+ * and the model refuses it.
+ */
+const bedrock = "amazon-bedrock";
 /** APIs that refuse an option they have no parameter for, by the host's packages that speak them. */
 const apis = [
   {
@@ -37,6 +42,7 @@ const apis = [
     family: "claude",
     unknown: ["reasoningEffort", "textVerbosity"],
   },
+  { packages: [bedrock], unknown: ["reasoningEffort", "textVerbosity"] },
   {
     packages: ["google", "google/interactions", "google-vertex", "google-vertex/gemini"],
     family: "gemini",
@@ -200,7 +206,9 @@ export function dropRefusedOptions(
   // xAI ignores an option it doesn't know, but refuses an effort for a model that takes none.
   if (api?.family === "gpt" || speaks("xai"))
     request.options = withOfferedEffort(request.options, listed);
-  if (model.family.startsWith("claude") && refusesBudget(request, model)) drop(["thinking"]);
+  // Of the models on Bedrock's own API, only Claude knows `thinking`.
+  if (model.family.startsWith("claude") ? refusesBudget(request, model) : speaks(bedrock))
+    drop(["thinking"]);
   // The options that are left say whether the model reasons.
   drop(url.startsWith(chatgpt) ? ["maxTokens", ...sampling] : refusedSampling(request, model));
 }

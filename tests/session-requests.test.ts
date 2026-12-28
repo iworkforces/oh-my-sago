@@ -227,6 +227,8 @@ test("a request leaves out the options of its agent that the API it goes to does
     anthropic: ["other", "thinking"],
     "anthropic-compatible": ["other", "thinking"],
     "google-vertex/messages": ["other", "thinking"],
+    // It serves every maker's models, and this one can be anyone's.
+    "amazon-bedrock": ["other"],
     "amazon-bedrock/mantle/messages": ["other", "thinking"],
     google: ["other"],
     "google/interactions": ["other"],
@@ -236,8 +238,7 @@ test("a request leaves out the options of its agent that the API it goes to does
     "google-vertex/mistral": ["other", "reasoningEffort"],
     groq: ["other", "reasoningEffort"],
     cerebras: ["other", "reasoningEffort"],
-    // Their servers may take anything.
-    "amazon-bedrock": Object.keys(options),
+    // Its servers may take anything.
     "openai-compatible": Object.keys(options),
   };
   const sent = Object.keys(known).map(async (name) => [
