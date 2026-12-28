@@ -269,6 +269,13 @@ test("a request has only the sampling options that its model takes", async () =>
     },
     "GPT at its API's default effort": { keeps: [], listed: gpt, options: sampling },
     "GPT without reasoning": { keeps: all, listed: gpt, variant: "none", options: sampling },
+    "GPT without reasoning on a ChatGPT plan": {
+      keeps: [],
+      listed: gpt,
+      provider: { settings: { baseURL: "https://chatgpt.com/backend-api/codex" } },
+      variant: "none",
+      options: sampling,
+    },
     "GPT without reasoning whose agent is set up for Claude": {
       keeps: all,
       listed: gpt,
@@ -358,4 +365,33 @@ test("a request has only the sampling options that its model takes", async () =>
   expect(Object.fromEntries(await Promise.all(kept))).toEqual(
     Object.fromEntries(Object.entries(cases).map(([name, { keeps }]) => [name, keeps])),
   );
+});
+
+test("no kind of request sends an option its API refuses, whether its agent or a hook sets it", async () => {
+  // OpenAI's own API takes an output limit, but not the API of a ChatGPT plan.
+  const sent = {
+    "https://api.openai.com/v1": ["maxTokens", "other"],
+    "https://chatgpt.com/backend-api/codex": ["other"],
+  };
+  const listed = {
+    family: "gpt-luna",
+    package: nativePackage("openai"),
+    variants: [{ id: "high", settings: { reasoningEffort: "high" } }],
+  };
+  const setting: Hooks = {
+    [LegacyHook.ChatParams]: async (_input, output) => {
+      output.temperature = 0.2;
+      output.maxOutputTokens = 1000;
+      output.options["thinking"] = thinking;
+      output.options["other"] = true;
+    },
+  };
+  const { Context, Generate, Compaction } = NativeSessionHook;
+  const options = { ...sampling, maxTokens: 1000, thinking, other: true };
+  for (const kind of [Context, Generate, Compaction])
+    for (const [baseURL, kept] of Object.entries(sent)) {
+      const request = { listed, provider: { settings: { baseURL } }, variant: "high", kind };
+      expect(await sentOptions({ ...request, options, hooks: {} }), kind).toEqual(kept);
+      expect(await sentOptions({ ...request, options: {}, hooks: setting }), kind).toEqual(kept);
+    }
 });
