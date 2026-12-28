@@ -113,6 +113,13 @@ const reviewerGates = [
 const skillFolderFailed = "reportSkillLoadError(error, discovered, options.onDiagnostic);";
 const absentFolderIgnored = `if (error?.code !== "ENOENT" || !["user", "opencode"].includes(options.scope) || omsagoLstat(discovered, { throwIfNoEntry: false })) ${skillFolderFailed}`;
 
+// OmO tells the model to correct its JSON and send a call again when the call's result reads like a
+// JSON error. OpenCode never runs a call whose arguments it cannot parse and tells the model so
+// itself, so OmO only sees results of calls that did run, such as a script that prints a log. This
+// set holds the tools whose results OmO leaves alone, which now is every tool.
+const jsonReminderSkips = "var JSON_ERROR_EXCLUDED_TOOLS = new Set(JSON_ERROR_TOOL_EXCLUDE_LIST);";
+const jsonReminderOff = "var JSON_ERROR_EXCLUDED_TOOLS = { has: () => true };";
+
 /** One line of OmO's runtime that omsago replaces in memory. */
 interface Change {
   /** The line as OmO writes it, which has to be there exactly once. */
@@ -195,6 +202,17 @@ const changes: readonly Change[] = [
       "skill folders",
       "do not match",
       "OmO can show an error for an optional skill folder that does not exist.",
+    ),
+  },
+  {
+    line: jsonReminderSkips,
+    replacement: jsonReminderOff,
+    marker: "omsagoNoJsonReminder",
+    missing: "its list of tools without a reminder no longer has the expected line",
+    drifted: drift(
+      "JSON reminder",
+      "does not match",
+      "OmO can tell the model to send a call again because its result mentions invalid JSON.",
     ),
   },
 ];
