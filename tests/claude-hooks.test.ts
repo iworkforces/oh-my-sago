@@ -9,6 +9,8 @@ const receipt = z.strictObject({
   runs: z.number(),
   refusals: z.record(z.string(), said),
   arguments: z.strictObject({ sent: z.array(z.string()), received: z.array(z.string()) }),
+  stuckSeconds: z.number(),
+  timeouts: z.record(z.string(), said),
   environments: z.record(
     z.string(),
     z.strictObject({ direct: z.array(z.string()), login: z.array(z.string()) }),
@@ -61,6 +63,14 @@ test("a hook still refuses a call when only the login shell has what its command
 test("a hook with args gets each of them as written", async () => {
   const { sent, received } = (await hooks()).arguments;
   expect(received).toEqual(sent);
+}, 110_000);
+
+test("a hook stops at its own timeout and at no value that is none", async () => {
+  const { stuckSeconds, timeouts } = await hooks();
+  // OmO's own limit is 30 s.
+  expect(stuckSeconds).toBeLessThan(15);
+  const refused = "the slow hook refuses";
+  expect(timeouts).toEqual({ huge: refused, zero: refused, negative: refused, text: refused });
 }, 110_000);
 
 test("a hook has the login shell's variables, and a plugin's hook none of the host's", async () => {

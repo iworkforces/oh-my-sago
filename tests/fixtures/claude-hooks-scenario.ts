@@ -82,6 +82,10 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
     ),
     program("bin/args-hook", `cat > /dev/null; printf '%s\\0' "$@" > "$HOME/args"`),
     program("bin/env-hook", `cat > /dev/null; env -0 > "$HOME/$1"`),
+    program(
+      "bin/slow-hook",
+      `cat > /dev/null; sleep 0.2; echo "the slow hook refuses" >&2; exit 2`,
+    ),
     program("before/moving-hook", `echo "the moved program refuses" >&2; exit 2`),
     program("bin/spaced hook", `echo "the program with a space refuses" >&2; exit 2`),
     program("unlisted/deny", "exit 2"),
@@ -142,6 +146,11 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
             on("Args", "~/bin/args-hook", {
               args: [...plainArguments, "in ${CLAUDE_PROJECT_DIR}/src"],
             }),
+            on("Stuck", "sleep 60", { timeout: 1 }),
+            on("Huge", "slow-hook", { timeout: 3_000_000 }),
+            on("Zero", "slow-hook", { timeout: 0 }),
+            on("Negative", "slow-hook", { timeout: -1 }),
+            on("Text", "slow-hook", { timeout: "1" }),
             // The second command names a function of the profile, so it runs in the login shell.
             on("Settings", "env-hook settings-direct"),
             on("Settings", "profile_check && env-hook settings-login"),
@@ -213,6 +222,11 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
   refusals["moved"] = await main.before("moving");
 
   assert.equal(await quoted.before("args"), null);
+  const since = performance.now();
+  assert.equal(await main.before("stuck"), null);
+  const stuckSeconds = (performance.now() - since) / 1000;
+  const timeouts: Record<string, string | null> = {};
+  for (const tool of ["huge", "zero", "negative", "text"]) timeouts[tool] = await main.before(tool);
 
   const profiles: Record<string, string | null> = {};
   for (const [name, tool] of [
@@ -237,6 +251,8 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
       sent: [...plainArguments, `in ${quoted.directory}/src`],
       received: await entries("args"),
     },
+    stuckSeconds,
+    timeouts,
     environments,
     profiles,
     umask: Number.parseInt((await lines("umask")).join(""), 8),
