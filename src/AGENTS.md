@@ -58,6 +58,13 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   was on, raise `omo.tmux-panes`, a `drift` notice without any address or credential, and claim it
   like the notices above. Don't clear OmO's in-process server marker, give OmO another `serverUrl`
   (it would guess a local port) or edit the user's config instead.
+  Two hand Claude Code's command hooks to `runClaudeHook`, described below. One keeps a tool call
+  from deleting the transcript that the hook of a parallel call is reading. One stays silent about a
+  user's skill folder that isn't there; a folder that can't be read, a dangling link and a missing
+  folder of OmO's, a project's or the config's are still reported. One turns off OmO's order to send
+  a call again with valid JSON, which it gave whenever a result mentioned such an error: OpenCode
+  never runs a call whose arguments it can't parse, so OmO only sees calls that ran. An entry's
+  `imports` holds the import statement its replacement needs.
 - [claude-hooks.ts](./claude-hooks.ts) runs Claude Code's command hooks through OmO's own runner.
   OmO starts a login shell for each, so every tool call waited for the user's profile once per hook.
   `runClaudeHook` reads what the login shell sets up once per directory, hook options and host
