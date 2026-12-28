@@ -28,6 +28,10 @@ hash -- registered-deny="$HOME/unlisted/deny" registered-again="$HOME/unlisted/d
 alias aliased-program='echo "the alias of a program refuses" >&2; exit 2'
 replaced-program() { echo "the function in place of a program refuses" >&2; exit 2; }
 kill() { echo "the function in place of a builtin refuses" >&2; exit 2; }
+function escaped=name { echo "the function with an escaped sign in its name refuses" >&2; exit 2; }
+# Only zsh takes this name.
+[ -z "$ZSH_VERSION" ] ||
+  eval 'function "=signed" { echo "the function with a sign in its name refuses" >&2; exit 2; }'
 case "$PWD" in
   */noisy) echo "Welcome back" ;;
   */exits) exit 0 ;;
@@ -158,6 +162,8 @@ if [ -r "$transcript" ]; then echo readable; else echo missing; fi > "$HOME/tran
             on("Aliased", "aliased-program"),
             on("Replaced", "replaced-program"),
             on("Builtin", "kill -0 $$"),
+            on("Escaped", String.raw`escaped\=name; exit 0`),
+            on("Signed", `"=signed"; exit 0`),
             on("Exported", "exported_deny; exit 0"),
             on(
               "Login",
@@ -243,6 +249,8 @@ if [ -r "$transcript" ]; then echo readable; else echo missing; fi > "$HOME/tran
     "aliased",
     "replaced",
     "builtin",
+    "escaped",
+    "signed",
     "login",
     "source",
     "dot",
