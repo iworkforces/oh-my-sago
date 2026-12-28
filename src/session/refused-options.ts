@@ -103,7 +103,7 @@ function refusedSampling(
   const gpt = /^gpt(?!-oss)/.test(family);
   if (!gpt && !family.startsWith("claude")) return [];
   if (model.capabilities.temperature === false) return sampling;
-  const keys = [gpt ? "reasoningEffort" : "thinking", "reasoning"];
+  const keys = [...(gpt ? ["reasoningEffort", "reasoning_effort"] : ["thinking"]), "reasoning"];
   const { settings, body, variants } = model;
   const variant = variants.find(({ id }) => id === request.model.variant);
   const reasons = first([request.options, variant?.settings, variant?.body, settings, body], keys);
