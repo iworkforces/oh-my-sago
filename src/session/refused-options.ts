@@ -8,6 +8,8 @@ import { isSettings } from "./model.js";
 // user runs that agent on another maker's. OpenCode v1's provider packages left out what their API
 // refuses. OpenCode 2 sends every option it is given, and one refused option fails the request.
 
+type ModelRequest = Pick<SessionContext, "model" | "options">;
+
 /** APIs that refuse an option they have no parameter for, by the host's packages that speak them. */
 const apis = [
   {
@@ -68,7 +70,7 @@ function first(places: readonly unknown[], keys: readonly string[]): boolean | u
  *   more: https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
  */
 function refusedSampling(
-  request: Pick<SessionContext, "model" | "options">,
+  request: ModelRequest,
   model: ModelInfo,
   family: string,
 ): readonly string[] {
@@ -91,7 +93,7 @@ function refusedSampling(
 
 /** Takes the options that its model, or the API its model is served by, refuses out of a request. */
 export function dropRefusedOptions(
-  request: Pick<SessionContext, "model" | "options">,
+  request: ModelRequest,
   model: ModelInfo,
   { npm, url }: Model["api"],
 ): void {
