@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type OmoLocation, runOmo } from "./omo-location.js";
@@ -73,6 +74,7 @@ await runOmo(async ({ open, home }) => {
     inHome("libraries.js"),
     `if (process.env.DYLD_LIBRARY_PATH) { console.error("the program refuses"); process.exit(2); }`,
   );
+  execFileSync("mkfifo", [inHome("ready"), inHome("release")]);
   await Promise.all([
     program("bin/count-hook", `cat > /dev/null; echo "$1" >> "$HOME/runs"`),
     program(
@@ -89,6 +91,14 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
     program("before/moving-hook", `echo "the moved program refuses" >&2; exit 2`),
     program("bin/spaced hook", `echo "the program with a space refuses" >&2; exit 2`),
     program("unlisted/deny", "exit 2"),
+    // Announces itself, waits to be released and only then looks at the transcript it was given.
+    program(
+      "bin/held-hook",
+      `transcript=$(sed -n 's/.*"transcript_path":"\\([^"]*\\)".*/\\1/p')
+echo ready > "$HOME/ready"
+read -r released < "$HOME/release"
+if [ -r "$transcript" ]; then echo readable; else echo missing; fi > "$HOME/transcript"`,
+    ),
     writeFile(
       inHome("plugin/hooks/hooks.json"),
       JSON.stringify({
@@ -156,7 +166,7 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
             on("Settings", "profile_check && env-hook settings-login"),
             on("Umask", `umask > "$HOME/umask"`),
           ],
-          PostToolUse: [on("Counted", "count-hook after")],
+          PostToolUse: [on("Counted", "count-hook after"), on("Held", "held-hook")],
         },
       }),
     ),
@@ -241,6 +251,13 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
     if (name === "private") assert.equal(await odd.before("umask"), null);
   }
 
+  // Another call of the session comes and goes while the first one's hook still runs.
+  const held = main.after("held");
+  await readFile(inHome("ready"));
+  await main.after("counted");
+  await writeFile(inHome("release"), "go\n");
+  await held;
+
   const log = await readFile(join(tmpdir(), "oh-my-opencode.log"), "utf8");
   return {
     zsh,
@@ -256,6 +273,11 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
     environments,
     profiles,
     umask: Number.parseInt((await lines("umask")).join(""), 8),
+    transcripts: {
+      held: (await lines("transcript")).join(""),
+      left: (await readdir(tmpdir())).filter((name) => name.startsWith("opencode-transcript")),
+      failures: log.split("[transcript] failed").length - 1,
+    },
     leaks: ["omsago-profile-value", "omsago-host-value"].filter((value) => log.includes(value)),
   };
 });

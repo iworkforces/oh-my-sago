@@ -17,6 +17,11 @@ const receipt = z.strictObject({
   ),
   profiles: z.record(z.string(), said),
   umask: z.number(),
+  transcripts: z.strictObject({
+    held: z.string(),
+    left: z.array(z.string()),
+    failures: z.number(),
+  }),
   leaks: z.array(z.string()),
 });
 type Receipt = z.infer<typeof receipt>;
@@ -99,4 +104,9 @@ test("no hook's result changes when a profile prints, exits, clears PATH, or set
     libraries: "the program refuses",
   });
   expect(umask).toBe(0o077);
+}, 110_000);
+
+test("a hook keeps its transcript while another call of the session runs", async () => {
+  const { transcripts } = await hooks();
+  expect(transcripts).toEqual({ held: "readable", left: [], failures: 0 });
 }, 110_000);
