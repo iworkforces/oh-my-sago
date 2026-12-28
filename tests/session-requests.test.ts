@@ -354,8 +354,13 @@ test("a request has only the sampling and thinking options that its model takes"
       variant: "none",
       options: sampling,
     },
-    "Claude whose agent is set up for GPT": {
-      keeps: ["reasoningEffort", ...either],
+    "Claude at an effort, which makes it think behind an OpenAI-compatible server": {
+      keeps: [],
+      listed: { ...claude, variants: efforts },
+      ...high,
+    },
+    "Claude at the effort of an agent that is set up for GPT": {
+      keeps: ["reasoningEffort"],
       listed: claude,
       options: { ...sampling, reasoningEffort: "high" },
     },
