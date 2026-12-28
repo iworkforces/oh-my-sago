@@ -14,6 +14,8 @@ const profile = `
 echo "$PWD" >> "$HOME/logins"
 export PATH="$HOME/bin:$HOME/$(cat "$HOME/current"):$PATH"
 export FROM_PROFILE=omsago-profile-value
+# The name of the probe's own variable.
+export OMSAGO_PROBE=1
 unset HOST_REMOVED
 UNEXPORTED=yes
 HOST=omsago-host HOSTNAME=omsago-host
