@@ -81,6 +81,22 @@
   variant's value, `maxTokens` stays within the request's output limit (the host's, else a
   positive model limit), and `textVerbosity` yields to one the model defines. Never pin the
   agent's model with `switchModel`.
+- `dropRefusedOptions` in [`refused-options.ts`](./refused-options.ts) ends `context`, `generate`
+  and `compaction`, after `chat.params`. OmO writes an agent's options for the model it configures,
+  and a category, a fallback or the user then runs the agent on another maker's. OpenCode v1's
+  provider packages left out what their API refuses. OpenCode 2 sends every option, and a refused
+  one fails the request. Three rules apply:
+  - An API refuses an option it has no parameter for: `thinking` on OpenAI's, `textVerbosity` on
+    Anthropic's and both on Gemini's. The table names exact host packages. Any other package keeps
+    every option, since its server may take it.
+  - The API behind a ChatGPT sign-in refuses `temperature`, `topP` and `topK` on every request, and
+    gets no `maxTokens`, which the host itself leaves out for it. The host reaches it through
+    OpenAI's package, so only the address tells the two apart.
+  - A model refuses `temperature`, `topP` and `topK` while it reasons, wherever it is served: GPT at
+    any effort but `none`, Claude while it thinks, and both when the catalog says that the model
+    takes no temperature. The open-weight `gpt-oss` takes them at any effort. See
+    [OpenAI's rule](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.4) and
+    [Anthropic's](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration#sampling-parameters).
 - Strip OmO markers after the prompt hook, before the host stores the prompt. Keep them
   in `omsago.markers` metadata via [`markers.ts`](./markers.ts) so legacy readers can
   reconstruct the tagged text without exposing the markers in native history or to the model.
