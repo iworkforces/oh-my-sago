@@ -108,7 +108,10 @@ function userConfigDir(home: string, env: NodeJS.ProcessEnv): string {
  * OmO's config files in the order it layers them: the user's, then each project's from the
  * outermost one below the home directory down to the directory's own.
  */
-function configFiles(directory: string, env: NodeJS.ProcessEnv): string[] {
+function configFiles(
+  directory: string,
+  env: NodeJS.ProcessEnv,
+): { readonly user: readonly string[]; readonly projects: readonly string[] } {
   const realpath = (path: string) => (existsSync(path) ? realpathSync(path) : path);
   const home = resolve(env["HOME"] ?? env["USERPROFILE"] ?? process.cwd());
   const homes = [home, resolve(userInfo().homedir)];
@@ -122,9 +125,12 @@ function configFiles(directory: string, env: NodeJS.ProcessEnv): string[] {
     if (parent === current) break;
     current = parent;
   }
-  return [configFile(userConfigDir(home, env), false), ...projects.reverse()].filter(
-    (file) => file !== undefined,
-  );
+  const found = (files: readonly (string | undefined)[]) =>
+    files.filter((file) => file !== undefined);
+  return {
+    user: found([configFile(userConfigDir(home, env), false)]),
+    projects: found(projects.reverse()),
+  };
 }
 
 function readConfig(path: string): Record<string, unknown> | undefined {
@@ -257,9 +263,11 @@ export function readOmoConfig(directory: string, env: NodeJS.ProcessEnv): OmoCon
     env["OCX_PROFILE"],
     profileDirectory.exec(env["OPENCODE_CONFIG_DIR"] ?? "")?.[1],
   ].find((name) => name !== undefined && name !== "");
-  const configs = configFiles(directory, env)
-    .map((path) => readConfig(path))
-    .filter((config) => config !== undefined);
+  const files = configFiles(directory, env);
+  const read = (paths: readonly string[]) =>
+    paths.map((path) => readConfig(path)).filter((config) => config !== undefined);
+  const own = read(files.user);
+  const configs = [...own, ...read(files.projects)];
   const selected = (config: Record<string, unknown>) =>
     profile === undefined || strippedKeys.has(profile)
       ? undefined
@@ -280,13 +288,16 @@ export function readOmoConfig(directory: string, env: NodeJS.ProcessEnv): OmoCon
     if (typeof ttl === "number") taskTtlMs = Math.max(taskTtlMs, ttl);
     tdd = sectionTdd(view?.[omoConfigKey.SisyphusAgent]) ?? tdd;
   }
-  // Unlike the settings above, agents also count outside those blocks, each time before them.
-  const editDenials = deniedEdits([
-    ...configs,
-    ...configs.map(block),
-    ...profiles,
-    ...profiles.map(block),
-  ]);
+  // Unlike the settings above, agents also count outside those blocks, each time before them. A
+  // project can add a denial, but OmO keeps those of the user's own file whatever a project sets.
+  const agentDenials = (layers: typeof configs) =>
+    deniedEdits([
+      ...layers,
+      ...layers.map(block),
+      ...layers.map(selected),
+      ...layers.map(selected).map(block),
+    ]);
+  const editDenials = agentDenials(own).union(agentDenials(configs));
   return { disabledHooks, taskTtlMs, tdd, editDenials };
 }
 

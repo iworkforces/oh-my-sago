@@ -260,7 +260,7 @@ function agentConfigs(root: string) {
       },
     }),
   );
-  // An entry outside the block follows the user's own, and still comes before every block.
+  // OmO keeps the user's denials, whichever level of its file a project allows the edits on.
   writeConfig(
     outer,
     "omo.json",
@@ -269,10 +269,17 @@ function agentConfigs(root: string) {
         oracle: { permission: { write: "allow" } },
         Momus: { permission: { "*": "allow" } },
       },
-      "[opencode]": { agents: { metis: { permission: { edit: "ask" } } } },
+      "[opencode]": {
+        agents: { metis: { permission: { edit: "ask" } }, hephaestus: deny, librarian: deny },
+      },
     }),
   );
-  writeConfig(inner, "omo.json", JSON.stringify({ "[opencode]": { agents: { metis: deny } } }));
+  const allow = { permission: { edit: "allow" } };
+  writeConfig(
+    inner,
+    "omo.json",
+    JSON.stringify({ "[opencode]": { agents: { metis: deny, librarian: allow } } }),
+  );
   return { home, outer, inner };
 }
 test("OmO's disabled hooks add up across its config files' opencode blocks and the profile's", () => {
@@ -341,9 +348,10 @@ test("an agent OmO's config denies edits is known from every place OmO reads age
 
   // The user's own entries: `ask` wins over the tool switched off, and OmO drops an unknown value.
   expect(denied(home)).toEqual(["explore", "metis", "momus", "oracle"]);
-  // A project's entry replaces the same one of the user's, and a permission outranks a tool.
-  expect(denied(outer)).toEqual(["explore", "momus"]);
-  expect(denied(inner)).toEqual(["explore", "metis", "momus"]);
+  // A project adds denials, and one nearer the directory can lift those, but never the user's.
+  const own = denied(home);
+  expect(denied(outer)).toEqual([...own, "hephaestus", "librarian"].sort());
+  expect(denied(inner)).toEqual([...own, "hephaestus"].sort());
   expect(denied(home, { OMO_PROFILE: "work" })).toContain("atlas");
   expect(denied(home, { OMO_PROFILE: "play" })).not.toContain("explore");
 });
