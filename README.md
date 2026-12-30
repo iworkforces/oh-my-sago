@@ -76,6 +76,12 @@ work as in Claude Code. A hook that uses functions or aliases of your profile, o
 starts a login shell each time and gets at least 30 seconds. So does every hook if your profile sets
 shell options, a umask or a `DYLD_` variable.
 
+OmO ends a background task whose agent has shown no activity for 45 minutes and tells the session
+that started it. Waiting counts as no activity, be it for a script or command the agent left running,
+for its own subagents or for your answer to a permission request. Time your computer spends asleep
+doesn't count. By default OmO removes the agent's session 10 minutes later or more, which stops what
+it left running. If your tasks need longer, raise `background_task.staleTimeoutMs`, in milliseconds.
+
 ## Compatibility
 
 **Compaction.** On OpenCode 2.6.4, omsago routes `experimental.session.compacting` so OmO can
