@@ -45,12 +45,12 @@ to native OpenCode v2 registrations.
   `agents.ts` can remove the invalid agent.
 - [scratch.ts](scratch.ts) lets the agents OmO keeps from editing, Explore, Oracle, Metis and Momus
   under every ID `roleIDs` finds, write scratch files. OmO denies them every edit, OpenCode checks
-  `Bun.write` in Code Mode as an edit too, and its instructions tell every agent to keep temporary
-  files in its own temp directory. `scratchRules` allows that directory and those `mktemp` makes
-  (`tmp.*`), which OmO's prompts ask for. Leave out the rest of the system's temp directory, where
-  projects and worktrees also live. OpenCode checks a file by the path it was given, so each place
-  has a rule for the real temp directory and one for its `TMPDIR` spelling where they differ, as on
-  macOS. It checks a file of the session's project by its relative path, so a project kept in the
+  a write through Code Mode's `file(path)` as an edit too, and its instructions tell every agent to
+  keep temporary files in its own temp directory. `scratchRules` allows that directory and those
+  `mktemp` makes (`tmp.*`), which OmO's prompts ask for. Leave out the rest of the system's temp
+  directory, where projects and worktrees also live. OpenCode checks a file by the path it was given,
+  so each place has a rule for the real temp directory and one for its `TMPDIR` spelling where they
+  differ, as on macOS. It checks a file of the session's project by its relative path, so a project kept in the
   temp directory stays protected. The rules end in `?*`, which nobody writes by habit: omsago has to
   tell them from a user's own rules for the same place, on the agent and on the session.
   Rules can't tell where a path leads, so on the permission hook `registerScratch` decides an edit by
