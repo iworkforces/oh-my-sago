@@ -45,6 +45,7 @@ const omoBundle = z.object({
   toolPrompt: z.string(),
   patchPrompt: z.string(),
   dispatches: z.record(z.string(), z.record(z.string(), dispatchOutcome)),
+  staleChecks: z.record(z.string(), z.record(z.string(), z.unknown())),
   hooks: z.array(z.string()),
 });
 
@@ -708,6 +709,31 @@ test("OmO's idle dispatcher fails a prompt the bridge refuses through the client
       admitted: dispatched(204),
       completed: dispatched(200, "msg_reply"),
       "refused reply": failed(missing, 404),
+    },
+  });
+}, 60_000);
+
+// OmO calls the SDK's `session.get` apart from its session, where the SDK's own method throws, and
+// takes the error for a session it cannot judge. So no busy session ever counted as stale.
+test("OmO ends a background task that went silent through the client omsago hands it", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-stale-"));
+  const { staleChecks } = await readWithOmo(realpathSync(fixture.path), []);
+  const kept = (...requests: string[]) => ({
+    status: "running",
+    requests,
+    released: 0,
+    notified: 0,
+  });
+  expect(staleChecks).toEqual({
+    ordinary: { silent: kept(), active: kept() },
+    omo: {
+      silent: {
+        status: "cancelled",
+        requests: ["GET /session/ses_omo_silent", "POST /session/ses_omo_silent/abort"],
+        released: 1,
+        notified: 1,
+      },
+      active: kept("GET /session/ses_omo_active"),
     },
   });
 }, 60_000);
