@@ -570,8 +570,10 @@ export async function verifySubagents(
   await log.until(idleOf(silent), "the silent retry's interrupted idle", dispatched);
   assert.deepEqual(bridge.subagents(silentParent), []);
 
-  // A child idle while its background shell runs waits, until the shell's notice runs it again.
-  // Its row names the kinds of work it owns, in a fixed order, and never a descendant's.
+  // A child idle while its background shell runs waits, until the shell's notice runs it again. So
+  // does its parent: OpenCode holds the report of a child that waits, and lists the child as the
+  // parent's running subagent until then. A row names the kinds of work its session owns, in a fixed
+  // order, and never a descendant's.
   const waitingParent = await create("subagents waiting parent");
   const waiting = await create("waiting child", waitingParent);
   const waitingGrandchild = await create("waiting grandchild", waiting);
@@ -637,28 +639,29 @@ export async function verifySubagents(
   await rm(release, { force: true });
   await turn(waitingGrandchild, "CLIENT_BACKGROUND");
   assert.deepEqual(bridge.subagents(waitingParent), [grandchildShell]);
-  // OpenCode lists the grandchild's shell as the child's turn ends, but the shell wakes the
-  // grandchild, so the child is done.
   await turn(waiting, "subagent turn");
   assert.deepEqual(
     idles.get(waiting)?.background.map((work) => [work.kind, work.sessionID]),
-    [["shell", waitingGrandchild]],
+    [
+      ["shell", waitingGrandchild],
+      ["subagent", waiting],
+    ],
   );
-  assert.deepEqual(bridge.subagents(waitingParent), [grandchildShell]);
+  assert.deepEqual(bridge.subagents(waitingParent), [child(["subagent"]), grandchildShell]);
   assert.deepEqual(bridge.subagents(waiting), [grandchildShell]);
   await turn(waiting, "CLIENT_BACKGROUND");
-  const shells = [child(["shell"]), grandchildShell];
-  assert.deepEqual(bridge.subagents(waitingParent), shells);
-  assert.deepEqual(await rpc.list({ sessionID: waitingParent }), shells);
-  const listedShells = await watch(waitingParent);
-  assert.deepEqual(listedShells.rows, shells);
+  const both = [child(["shell", "subagent"]), grandchildShell];
+  assert.deepEqual(bridge.subagents(waitingParent), both);
+  assert.deepEqual(await rpc.list({ sessionID: waitingParent }), both);
+  const listedBoth = await watch(waitingParent);
+  assert.deepEqual(listedBoth.rows, both);
 
   // A fresh bridge saw no idle, so it names no wait, even for the cursor of the bridge before it.
   const fresh = createClientBridge(context, { emit: () => Promise.resolve() });
   try {
     await fresh.start(new EventLog().sink);
     const reread = await fresh.watchSubagents(
-      { sessionID: waitingParent, cursor: listedShells.cursor },
+      { sessionID: waitingParent, cursor: listedBoth.cursor },
       AbortSignal.timeout(20_000),
     );
     assert.deepEqual(reread.rows, [], "a fresh bridge names no wait");
@@ -670,7 +673,7 @@ export async function verifySubagents(
   // A change of kinds alone publishes the row again.
   await replayIdle(waiting, [video(own), shell(descendant)]);
   await caughtUp(waiting);
-  const switched = await watch(waitingParent, listedShells.cursor);
+  const switched = await watch(waitingParent, listedBoth.cursor);
   assert.deepEqual(switched.rows, [child(["video"]), grandchildShell]);
   assert.deepEqual(bridge.subagents(waitingParent), switched.rows);
   // A subagent belongs to the parent that owns it, not to the child it runs in.
@@ -698,7 +701,10 @@ export async function verifySubagents(
   assert.deepEqual(await watch(waitingParent), listedMixed, "the same kinds are not a change");
   await replayIdle(waiting, [shell(own), shell(descendant)]);
   await caughtUp(waiting);
-  assert.deepEqual((await watch(waitingParent, listedMixed.cursor)).rows, shells);
+  assert.deepEqual((await watch(waitingParent, listedMixed.cursor)).rows, [
+    child(["shell"]),
+    grandchildShell,
+  ]);
 
   const released = log.mark();
   await Bun.write(release, "");

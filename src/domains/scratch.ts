@@ -140,11 +140,11 @@ export async function allowSessionScratch(
 
 /**
  * What the `execute` tool also tells a session whose only edits may be scratch files, with the
- * `directory` they belong in. With `full_codemode`, OpenCode's description offers `Bun.write` to
- * every agent, and none of its text says which paths it refuses.
+ * `directory` they belong in. With `full_codemode`, OpenCode's description offers `file(path)` to
+ * every agent, and none of its text says which paths it refuses to write.
  */
 function scratchGuidance(directory: string): string {
-  return `OmO keeps this session from changing files, except for scratch files. Put scripts, run directories and other temporary files under \`${directory}\`, also when the task names another directory for them, and report where they are. A directory from \`mktemp -d\` works too. For any other path, \`Bun.write\` and the file tools fail with \`Permission denied: edit\`.`;
+  return `OmO keeps this session from changing files, except for scratch files. Put scripts, run directories and other temporary files under \`${directory}\`, also when the task names another directory for them, and report where they are. A directory from \`mktemp -d\` works too. For any other path, a write through \`file(path)\` and the file tools fail with \`Permission denied: edit\`.`;
 }
 
 /**
@@ -187,7 +187,7 @@ export async function registerScratch(context: Plugin.Context): Promise<() => Pr
         matches(NativeAction.ExternalDirectory, action) && matches(join(directory, "*"), resource),
     );
     if (
-      execute?.description.includes("Bun.write") === true &&
+      execute?.description.includes("`file(path)`") === true &&
       outside &&
       external?.effect !== PermissionEffect.Deny &&
       // The scratch rules stand together, so with one of them last, no other rule follows any.

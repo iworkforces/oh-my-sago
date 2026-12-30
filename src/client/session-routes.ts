@@ -17,6 +17,7 @@ import {
   type IdleHolds,
   type SessionRetries,
   SessionLookupUnavailable,
+  isBusy,
   legacySession,
   listSessions,
 } from "./sessions.js";
@@ -35,6 +36,9 @@ type SessionRouteState = {
     readonly admissions?: readonly HandedAdmission[] | undefined;
   }>;
 };
+
+/** A gap between status polls that no busy host explains: OmO's own come every 3 s. */
+const pollGapMs = 60_000;
 
 export function sessionRoutes(
   context: Plugin.Context,
@@ -107,6 +111,18 @@ export function sessionRoutes(
     );
     return listed(request, location.directory);
   };
+  /**
+   * OmO polls the statuses every 3 s while a background task runs, and then ends each task that has
+   * been silent for its stale timeout. It measures that on the clock, which runs on while the
+   * computer sleeps, so closing the lid long enough ended every child still at work. A longer gap
+   * between two polls means the host was stopped or had no such task, and a busy session counts as
+   * active from its end.
+   */
+  let polled = Number.POSITIVE_INFINITY;
+  let resumed = 0;
+  const noteGap = (now: number): void => {
+    if (now - polled > pollGapMs) resumed = now;
+  };
   return async (request: Request, path: readonly string[]): Promise<Response> => {
     const options = { signal: request.signal };
     const sessionID = path[1];
@@ -153,6 +169,9 @@ export function sessionRoutes(
       }
     }
     if (sessionID === SessionOperation.Status && request.method === LegacyMethod.Get) {
+      const now = Date.now();
+      noteGap(now);
+      polled = now;
       let sessions: SessionInfo[];
       try {
         sessions = await listed(request);
@@ -185,10 +204,15 @@ export function sessionRoutes(
     if (sessionID === undefined) return unsupported(`${legacySessionSegment} ${request.method}`);
     if (operation === undefined && path.length === 2) {
       switch (request.method) {
-        case LegacyMethod.Get:
-          return Response.json(
-            legacySession(await context.session.get({ sessionID }, options), context.app.version),
-          );
+        case LegacyMethod.Get: {
+          const session = await context.session.get({ sessionID }, options);
+          const { time, ...legacy } = legacySession(session, context.app.version);
+          const working = isBusy(session) || waits.blocks(session);
+          // The sleep can fall between a poll and the check behind it, which then reads first.
+          noteGap(Date.now());
+          const updated = working ? Math.max(time.updated, resumed) : time.updated;
+          return Response.json({ ...legacy, time: { ...time, updated } });
+        }
         case LegacyMethod.Patch: {
           const input = await body(request, updateBody);
           const update = () =>

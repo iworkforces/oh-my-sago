@@ -45,6 +45,7 @@ const omoBundle = z.object({
   toolPrompt: z.string(),
   patchPrompt: z.string(),
   dispatches: z.record(z.string(), z.record(z.string(), dispatchOutcome)),
+  staleChecks: z.record(z.string(), z.record(z.string(), z.unknown())),
   hooks: z.array(z.string()),
 });
 
@@ -260,7 +261,7 @@ function agentConfigs(root: string) {
       },
     }),
   );
-  // An entry outside the block follows the user's own, and still comes before every block.
+  // OmO keeps the user's denials, whichever level of its file a project allows the edits on.
   writeConfig(
     outer,
     "omo.json",
@@ -269,10 +270,17 @@ function agentConfigs(root: string) {
         oracle: { permission: { write: "allow" } },
         Momus: { permission: { "*": "allow" } },
       },
-      "[opencode]": { agents: { metis: { permission: { edit: "ask" } } } },
+      "[opencode]": {
+        agents: { metis: { permission: { edit: "ask" } }, hephaestus: deny, librarian: deny },
+      },
     }),
   );
-  writeConfig(inner, "omo.json", JSON.stringify({ "[opencode]": { agents: { metis: deny } } }));
+  const allow = { permission: { edit: "allow" } };
+  writeConfig(
+    inner,
+    "omo.json",
+    JSON.stringify({ "[opencode]": { agents: { metis: deny, librarian: allow } } }),
+  );
   return { home, outer, inner };
 }
 test("OmO's disabled hooks add up across its config files' opencode blocks and the profile's", () => {
@@ -341,9 +349,10 @@ test("an agent OmO's config denies edits is known from every place OmO reads age
 
   // The user's own entries: `ask` wins over the tool switched off, and OmO drops an unknown value.
   expect(denied(home)).toEqual(["explore", "metis", "momus", "oracle"]);
-  // A project's entry replaces the same one of the user's, and a permission outranks a tool.
-  expect(denied(outer)).toEqual(["explore", "momus"]);
-  expect(denied(inner)).toEqual(["explore", "metis", "momus"]);
+  // A project adds denials, and one nearer the directory can lift those, but never the user's.
+  const own = denied(home);
+  expect(denied(outer)).toEqual([...own, "hephaestus", "librarian"].sort());
+  expect(denied(inner)).toEqual([...own, "hephaestus"].sort());
   expect(denied(home, { OMO_PROFILE: "work" })).toContain("atlas");
   expect(denied(home, { OMO_PROFILE: "play" })).not.toContain("explore");
 });
@@ -700,6 +709,31 @@ test("OmO's idle dispatcher fails a prompt the bridge refuses through the client
       admitted: dispatched(204),
       completed: dispatched(200, "msg_reply"),
       "refused reply": failed(missing, 404),
+    },
+  });
+}, 60_000);
+
+// OmO calls the SDK's `session.get` apart from its session, where the SDK's own method throws, and
+// takes the error for a session it cannot judge. So no busy session ever counted as stale.
+test("OmO ends a background task that went silent through the client omsago hands it", async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "omsago-omo-stale-"));
+  const { staleChecks } = await readWithOmo(realpathSync(fixture.path), []);
+  const kept = (...requests: string[]) => ({
+    status: "running",
+    requests,
+    released: 0,
+    notified: 0,
+  });
+  expect(staleChecks).toEqual({
+    ordinary: { silent: kept(), active: kept() },
+    omo: {
+      silent: {
+        status: "cancelled",
+        requests: ["GET /session/ses_omo_silent", "POST /session/ses_omo_silent/abort"],
+        released: 1,
+        notified: 1,
+      },
+      active: kept("GET /session/ses_omo_active"),
     },
   });
 }, 60_000);

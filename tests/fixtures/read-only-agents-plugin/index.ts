@@ -15,7 +15,7 @@ const write = async (path) => {
       await tools.opencode.worktree_remove({ directory: path, force: true });
       return "removed";
     }
-    await Bun.write(path, "probe");
+    await file(path).write("probe");
     return "written";
   } catch (error) {
     return error.message;

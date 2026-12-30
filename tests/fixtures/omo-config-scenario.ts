@@ -12,13 +12,13 @@ import { omoRuntime } from "./omo-install.js";
 const runtime = omoRuntime();
 
 // OmO's bundle keeps its config reader, its default task wait, its notice text, how long it
-// ignores a new task's idle to itself and its idle dispatcher, so the test exposes them as Bun loads
-// the bundle.
+// ignores a new task's idle to itself, its idle dispatcher and its check for stale tasks, so the
+// test exposes them as Bun loads the bundle.
 plugin({
   name: "omo-config-reader",
   setup(build) {
     build.onLoad({ filter: new RegExp(`^${RegExp.escape(runtime)}$`) }, async ({ path }) => ({
-      contents: `${await Bun.file(path).text()}\nexport { validatePluginConfig as omsagoReadConfig, TASK_TTL_MS as omsagoTaskTtlMs, buildBackgroundTaskNotificationText as omsagoNoticeText, MIN_IDLE_TIME_MS as omsagoMinIdleMs, buildNativeAgentPrompt as omsagoNativePrompt, dispatchInternalPrompt as omsagoDispatch };`,
+      contents: `${await Bun.file(path).text()}\nexport { validatePluginConfig as omsagoReadConfig, TASK_TTL_MS as omsagoTaskTtlMs, buildBackgroundTaskNotificationText as omsagoNoticeText, MIN_IDLE_TIME_MS as omsagoMinIdleMs, buildNativeAgentPrompt as omsagoNativePrompt, dispatchInternalPrompt as omsagoDispatch, checkAndInterruptStaleTasks as omsagoStaleTasks };`,
       loader: "js",
     }));
   },
@@ -43,6 +43,9 @@ if (typeof nativePrompt !== "function")
 const dispatchPrompt: unknown = Reflect.get(Object(omo), "omsagoDispatch");
 if (typeof dispatchPrompt !== "function")
   throw new Error("OmO's bundle has no dispatchInternalPrompt");
+const staleTasks: unknown = Reflect.get(Object(omo), "omsagoStaleTasks");
+if (typeof staleTasks !== "function")
+  throw new Error("OmO's bundle has no checkAndInterruptStaleTasks");
 const omoPlugin: unknown = Reflect.get(Object(omo), "omoPlugin");
 if (typeof omoPlugin !== "function") throw new Error("OmO's bundle has no omoPlugin");
 const nativeFrame = (toolSnippets: Readonly<Record<string, string>>) =>
@@ -220,6 +223,49 @@ for (const kind of ["ordinary", "omo"] as const) {
           };
   }
 }
+// What OmO's check for stale background tasks does with a task that reported nothing for an hour
+// while its session is busy, by when the bridge says the session last changed.
+const staleChecks: Record<string, Record<string, unknown>> = {};
+const now = Date.now();
+const hourAgo = now - 60 * 60_000;
+for (const kind of ["ordinary", "omo"] as const) {
+  const outcomes: Record<string, unknown> = {};
+  staleChecks[kind] = outcomes;
+  for (const [name, updated] of Object.entries({ silent: hourAgo, active: now })) {
+    const sessionID = `ses_${kind}_${name}`;
+    const requests: string[] = [];
+    const sdk = createOpencodeClient({
+      baseUrl: "http://omsago.invalid",
+      fetch: (request: Request) => {
+        requests.push(`${request.method} ${new URL(request.url).pathname}`);
+        return Promise.resolve(
+          Response.json(request.method === "GET" ? { id: sessionID, time: { updated } } : false),
+        );
+      },
+    });
+    const running = {
+      id: `bg_${name}`,
+      status: "running",
+      sessionId: sessionID,
+      startedAt: new Date(hourAgo),
+      progress: { toolCalls: 1, lastUpdate: new Date(hourAgo) },
+      concurrencyKey: "fixture",
+    };
+    let [released, notified] = [0, 0];
+    await Reflect.apply(staleTasks, undefined, [
+      {
+        tasks: [running],
+        client: kind === "omo" ? omoClient(sdk) : sdk,
+        directory: "/omsago",
+        concurrencyManager: { release: () => (released += 1) },
+        notifyParentSession: async () => (notified += 1),
+        sessionStatuses: { [sessionID]: { type: "busy" } },
+        onTaskInterrupted: () => undefined,
+      },
+    ]);
+    outcomes[name] = { status: running.status, requests, released, notified };
+  }
+}
 // The hooks OmO's factory returns for its default config. A client that answers nothing is enough:
 // setup shows one toast and reads no more of the host.
 const silent = (): object =>
@@ -253,6 +299,7 @@ console.log(
     toolPrompt,
     patchPrompt,
     dispatches,
+    staleChecks,
     hooks: Object.keys(hooks),
   }),
 );

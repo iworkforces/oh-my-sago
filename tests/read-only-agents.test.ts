@@ -73,7 +73,7 @@ async function offer(
   agent: Rules,
   session: Rules,
   {
-    execute = "Use `Bun.write` to write files.",
+    execute = "Use `file(path)` instead of Node's `fs`.",
     ...location
   }: { readonly execute?: string; readonly directory?: string; readonly project?: string } = {},
 ) {
@@ -135,7 +135,7 @@ test.each<[string, Rules, Rules, string[], boolean]>([
 test("only a request that can write scratch files is told about them", async () => {
   const rules = [anything, denial, ...scratch];
   const quiet = each({ tools: reading, guided: false });
-  // Without `full_codemode`, a script has no `Bun.write`.
+  // Without `full_codemode`, a script has no `file`.
   expect(await offer(rules, [], { execute: "Run JavaScript." })).toEqual(quiet);
   // OpenCode checks a file in the session's directory or project by its relative path.
   expect(await offer(rules, [], { directory: temporary })).toEqual(quiet);

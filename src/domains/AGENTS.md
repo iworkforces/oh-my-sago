@@ -45,12 +45,12 @@ to native OpenCode v2 registrations.
   `agents.ts` can remove the invalid agent.
 - [scratch.ts](scratch.ts) lets the agents OmO keeps from editing, Explore, Oracle, Metis and Momus
   under every ID `roleIDs` finds, write scratch files. OmO denies them every edit, OpenCode checks
-  `Bun.write` in Code Mode as an edit too, and its instructions tell every agent to keep temporary
-  files in its own temp directory. `scratchRules` allows that directory and those `mktemp` makes
-  (`tmp.*`), which OmO's prompts ask for. Leave out the rest of the system's temp directory, where
-  projects and worktrees also live. OpenCode checks a file by the path it was given, so each place
-  has a rule for the real temp directory and one for its `TMPDIR` spelling where they differ, as on
-  macOS. It checks a file of the session's project by its relative path, so a project kept in the
+  a write through Code Mode's `file(path)` as an edit too, and its instructions tell every agent to
+  keep temporary files in its own temp directory. `scratchRules` allows that directory and those
+  `mktemp` makes (`tmp.*`), which OmO's prompts ask for. Leave out the rest of the system's temp
+  directory, where projects and worktrees also live. OpenCode checks a file by the path it was given,
+  so each place has a rule for the real temp directory and one for its `TMPDIR` spelling where they
+  differ, as on macOS. It checks a file of the session's project by its relative path, so a project kept in the
   temp directory stays protected. The rules end in `?*`, which nobody writes by habit: omsago has to
   tell them from a user's own rules for the same place, on the agent and on the session.
   Rules can't tell where a path leads, so on the permission hook `registerScratch` decides an edit by
@@ -64,7 +64,8 @@ to native OpenCode v2 registrations.
   A user's rule against edits wins. `agents.ts` puts the exception right after such an agent's own
   rules, so native rules follow it, and `allowAgentScratch` leaves it out where `omo.json` asks
   about edits or denies some. A denial of every edit there looks like OmO's own once OmO has merged
-  the two, so `readOmoConfig` reports the agents it names and `readOnlyAgents` leaves them out.
+  the two, so `readOmoConfig` reports the agents it names and `readOnlyAgents` leaves them out. As
+  in OmO since 5.1.203, a project's file adds denials and lifts none of the user's own.
   Under the exception OpenCode would offer the edit tools again, so `registerScratch` hides them
   from each request and names the directory in the `execute` description. It decides from the
   agent's rules and then the session's, never from the prompt: a later prompt may carry no `tools`,

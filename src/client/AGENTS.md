@@ -74,7 +74,15 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   can report idle before the native turn ends; a session waiting on its own background
   work stays busy to OmO, unless it is a root parent awaiting OmO's notice: the status route
   applies `IdleHolds.status` last. Don't treat another session's work as a reason to keep
-  it busy.
+  it busy. OpenCode 2.7.0 holds the report of every child whose tree still runs background work and
+  lists that child as its parent's own running subagent, so the parent waits as well: the report
+  wakes it.
+- `GET /session/:id` gives a busy session a `time.updated` no earlier than the end of the last gap of
+  over a minute in OmO's status polls. OmO ends a background task that was silent for 45 minutes by
+  the clock, which runs on while the computer sleeps, so a child at work when the lid closed was
+  cancelled as it opened. OmO polls every 3 s while a task runs and reads the session after a poll, so
+  the poll or that read sees the gap, whichever comes first, without a timer. A child that hangs while
+  the computer is awake still ends.
 - OpenCode 2.4.4 publishes `session.step.started` and writes the assistant record only once the
   provider streams its first content part. Until then a child's row has no model, which is
   expected: a fixture that needs a running step calls `ScriptResponse.begin()`, and no assertion
