@@ -96,9 +96,9 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   the first server's `<server>_*` allow after each.
 - [Read-only agents](../read-only-agents.test.ts) run the
   [scratch scenario](read-only-agents-scenario.ts) with `full_codemode` and, as on macOS, a
-  symlinked `TMPDIR`. In each case an agent calls `Bun.write` on a scratch file, a project file and
-  another temp file, and the scenario checks the disk against what the script reported. Under a
-  native rule that allows everything, Explore, Metis and a renamed Momus run through `task`, and
+  symlinked `TMPDIR`. In each case an agent writes a scratch file, a project file and another temp
+  file with Code Mode's `file(path)`, and the scenario checks the disk against what the script
+  reported. Under a native rule that allows everything, Explore, Metis and a renamed Momus run through `task`, and
   Explore also on its own. Metis runs on its own without a user's rule and Momus under a native
   denial of every edit. Oracle runs through `task` with `edit: deny` in `omo.json`, and one more
   Explore under a parent session that asks about edits. Explore and an unrestricted Sisyphus also
