@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { expect, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import type { SessionInfo, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin";
 import { z } from "zod";
@@ -316,6 +316,71 @@ test.each<[string, object, Rules | undefined]>([
     [host],
   );
   expect(created.map((options) => options.permissions)).toEqual([permissions]);
+});
+
+test("a busy session counts as active from the status poll that ends a sleep", async () => {
+  const second = 1000;
+  const start = 1_000_000_000_000;
+  // Both last updated before the computer slept; only `working` still runs.
+  const working = { ...session, id: "working", time: { created: 1, updated: 2, busy: 3 } };
+  const finished = { ...session, id: "finished", time: { created: 1, updated: 2, idle: 3 } };
+  const sessions = [working, finished];
+  const host = {
+    app: { version: "fixture" },
+    location: session.location,
+    session: {
+      get: async ({ sessionID }: { sessionID: string }) =>
+        sessions.find(({ id }) => id === sessionID),
+      list: async () => ({ data: sessions, cursor: {} }),
+    },
+  };
+  await Reflect.apply(
+    async (context: Plugin.Context) => {
+      const route = sessionRoutes(context, {
+        state: new ClientSessionState(),
+        retries: new SessionRetries(),
+        waits: new BackgroundWaits(),
+        holds: new IdleHolds(),
+        pendingHandOffs: () => [],
+      });
+      const answer = async (path: readonly string[]): Promise<unknown> =>
+        (await route(new Request(`http://omsago.invalid/${path.join("/")}`), path)).json();
+      const poll = (): Promise<unknown> => answer(["session", "status"]);
+      const updated = async (id: string): Promise<number> =>
+        z.object({ time: z.object({ updated: z.number() }) }).parse(await answer(["session", id]))
+          .time.updated;
+      try {
+        // OmO polls every 3 s while a background task runs. A child silent all that time stays so.
+        for (let elapsed = 0; elapsed <= 120 * second; elapsed += 3 * second) {
+          setSystemTime(start + elapsed);
+          await poll();
+        }
+        expect(await updated("working")).toBe(2);
+
+        // The sleep can fall between a poll and the check that follows it, which then reads first.
+        const woke = start + 8 * 60 * 60 * second;
+        setSystemTime(woke);
+        expect(await updated("working")).toBe(woke);
+        await poll();
+        setSystemTime(woke + 3 * second);
+        await poll();
+        expect(await updated("working")).toBe(woke);
+
+        // Mostly the poll comes first, and later ones must not hide the gap from the check.
+        const again = woke + 8 * 60 * 60 * second;
+        setSystemTime(again);
+        await poll();
+        setSystemTime(again + 3 * second);
+        await poll();
+        expect(await updated("working")).toBe(again);
+        expect(await updated("finished")).toBe(2);
+      } finally {
+        setSystemTime();
+      }
+    },
+    undefined,
+    [host],
+  );
 });
 
 test("a running assistant streams into its last empty text, last unfinished reasoning and running tools", () => {
