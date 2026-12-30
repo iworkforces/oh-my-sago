@@ -105,7 +105,10 @@ Server and TUI composition, user discovery, and the shared RPC contracts.
   error response, and OmO's idle dispatcher counts a resolved send as sent, so a continuation for an
   unknown model read as dispatched while no turn ran. Only `prompt` and `promptAsync` of OmO's
   client reject, with the SDK's own error: the refusal's message, and its status and body as
-  `cause`. A 204 and a completed reply resolve as before, and nothing retries or sends twice.
+  `cause`. A 204 and a completed reply resolve as before, and nothing retries or sends twice. The
+  session's methods are bound: OmO's check for stale background tasks calls `session.get` apart from
+  its session, where the SDK's own throws, so `background_task.staleTimeoutMs` never ended a task
+  whose session read busy, such as one waiting on a script that hangs.
 - Once OmO returns hooks, register subagent RPC (`list` and `watch`), then fetch legacy config.
   Merge discovered commands first so config commands win on name collisions; register domains
   before sessions, so a request's native tool definitions reach OmO before its system transform.
