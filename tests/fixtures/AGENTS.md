@@ -75,6 +75,13 @@ Use the [root guide](../../AGENTS.md) for repository-wide checks.
   has Sisyphus follow the reviewer gate it is given, once per model family: the call that gate
   names must start Oracle. [review.ts](provider-plugin/review.ts) finds the gate by its
   heading and reads only the `task` argument that decides the child, not the rest of its wording.
+  The [fallback scenario](omsago-fallback-scenario.ts) serves Anthropic's API itself, since the
+  failure has to come through OpenCode's own provider code: one model breaks its stream after a 200,
+  one answers a 402 that names a hard limit, others answer 500. OmO must run each model of the chain
+  once, never the one that failed, also when the user picked it, when the session has no model of its
+  own, or when a fallback model fails in a later turn. The scenario compares the effort each request
+  asked for, since a session's record doesn't show one a hook set for a single prompt.
+  [fallback-plugin](fallback-plugin/) ends a failing turn without OpenCode's retries.
 - [Runtime skills](../skill-mcp.test.ts) run the [skill MCP scenario](skill-mcp-scenario.ts)
   against a fixture-owned MCP server. The configured skill and a base skill must reach it;
   an unlisted Markdown sibling must not, and a user rule must refuse another skill's server.
