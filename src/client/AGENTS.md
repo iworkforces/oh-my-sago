@@ -146,6 +146,11 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   Don't send it without an error: OmO takes that for a parent's answer to a notice. A 402 whose text
   names a hard limit keeps its error, since OmO falls back for it from the update and declines it as
   a `session.error`.
+- `session.error` also names the model the failed turn ran on (`turnModel`), which OpenCode v1 did
+  not. OmO otherwise takes the one its config names. After a failure on a model the user picked it
+  then runs that same model again, and its `model_fallback` continues on a model nobody configured.
+  One case stays open: with `model_fallback` on, a retry OpenCode announces makes OmO stop the turn
+  and guess the model from the `session.status` event, which has no field for it.
 - A compaction that uses a background summary runs no hook, so [todos.ts](./todos.ts) keeps two
   things: the list at the summary's anchor, from the compaction hook, and the list of each finished
   `todowrite`, from the tool's after hook, which ends before OpenCode records the call. Behind such a
