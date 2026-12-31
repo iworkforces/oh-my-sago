@@ -64,6 +64,28 @@ export function legacyError(error: SessionStructuredError): LegacyError {
   };
 }
 
+/** How OmO words the 402s of a hard limit, which it reads as final. */
+const hardLimit =
+  /(?<!\bnon[-\s]+)\bterminal\s+(?:quota|billing\s+limit)\b|\bhard\s+billing\s+limit\b/i;
+
+/**
+ * The error the update of a failed message carries. OmO's fallbacks act on it as they do on
+ * `session.error`. A failed turn has both, and its prompt would run on two fallback models, one after
+ * the other. A step's error may also be one OpenCode is about to retry. So the update names an abort,
+ * which no fallback acts on, without a text OmO could match, and leaves the failure to
+ * `session.error`. Only a hard limit keeps its error: OmO falls back for it from the update alone.
+ */
+export function mutedError(error: LegacyError): LegacyError {
+  if (error.name === ErrorName.Aborted) return error;
+  if (
+    error.name === ErrorName.Api &&
+    error.data.statusCode === 402 &&
+    hardLimit.test(error.data.message)
+  )
+    return error;
+  return { name: ErrorName.Aborted, data: { message: "" } };
+}
+
 type NativeRecord<Type extends SessionMessageInfo["type"]> = Extract<
   SessionMessageInfo,
   { readonly type: Type }

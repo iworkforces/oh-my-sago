@@ -8,6 +8,7 @@ import {
   ErrorName,
   GoalStatus,
   LegacyEventType,
+  MessageRole,
   PartKind,
   RecordType,
   RpcErrorKind,
@@ -43,7 +44,7 @@ import {
   type Queued,
 } from "./event-queue.js";
 import { legacyError, legacyMessageEntries, streamedParts, type StreamedPart } from "./messages.js";
-import { idleError } from "./message-entries.js";
+import { idleError, mutedError } from "./message-entries.js";
 import { QueuedStarts } from "./queued-starts.js";
 import {
   type BackgroundWaits,
@@ -380,7 +381,15 @@ export function clientEvents(
           const entry = { info: fingerprint(info), parts: new Map<string, Fingerprint>() };
           if (!baseline.has(info.id)) baseline.set(info.id, entry);
           if (news && entry.info !== old?.info)
-            await emit(session.id, { type: LegacyEventType.MessageUpdated, properties: { info } });
+            await emit(session.id, {
+              type: LegacyEventType.MessageUpdated,
+              properties: {
+                info:
+                  info.role === MessageRole.Assistant && info.error !== undefined
+                    ? { ...info, error: mutedError(info.error) }
+                    : info,
+              },
+            });
           for (const part of parts) {
             const value = fingerprint(part);
             if (!entry.parts.has(part.id)) entry.parts.set(part.id, value);
