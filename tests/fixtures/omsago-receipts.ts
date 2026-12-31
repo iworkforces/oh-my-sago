@@ -9,6 +9,15 @@ export const duplicateHostName = "omsago-duplicate";
 // the inferred type; consumers parse the child's stdout with the schema.
 export const queueReceipt = z.strictObject({ queuedStart: passed, locationIsolation: passed });
 export const reloadReceipt = z.strictObject({ locationReload: passed });
+export const fallbackReceipt = z.strictObject({
+  brokenStream: passed,
+  hardLimit: passed,
+  pickedModel: passed,
+  wholeChain: passed,
+  keptEffort: passed,
+  unsetModel: passed,
+  laterFailure: passed,
+});
 export const planningReceipt = z.strictObject({
   children: passed,
   planning: passed,
@@ -37,5 +46,6 @@ export const mainReceipt = z.strictObject({
 
 export type QueueReceipt = z.infer<typeof queueReceipt>;
 export type ReloadReceipt = z.infer<typeof reloadReceipt>;
+export type FallbackReceipt = z.infer<typeof fallbackReceipt>;
 export type PlanningReceipt = z.infer<typeof planningReceipt>;
 export type MainReceipt = z.infer<typeof mainReceipt>;
