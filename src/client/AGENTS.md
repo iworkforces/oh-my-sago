@@ -151,6 +151,13 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   then runs that same model again, and its `model_fallback` continues on a model nobody configured.
   One case stays open: with `model_fallback` on, a retry OpenCode announces makes OmO stop the turn
   and guess the model from the `session.status` event, which has no field for it.
+- `legacyError` marks a failure of the provider, the connection or the answer as retryable and
+  leaves out a status below 400, since a stream that breaks still carries its 200. OmO falls back
+  for an error it reads that way, or whose text it knows, such as an exhausted quota. By the time a
+  turn fails, OpenCode has made its own retries. The type doesn't make a 400 or 422 retryable: OmO's
+  todo continuation would send the refused request again. An error with a retry delay is retryable
+  whatever its type or status. An error of the request, the account or a tool stays as OpenCode
+  reports it.
 - A compaction that uses a background summary runs no hook, so [todos.ts](./todos.ts) keeps two
   things: the list at the summary's anchor, from the compaction hook, and the list of each finished
   `todowrite`, from the tool's after hook, which ends before OpenCode records the call. Behind such a
