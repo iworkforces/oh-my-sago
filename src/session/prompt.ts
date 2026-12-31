@@ -4,7 +4,12 @@ import type { PromptMention } from "@opencode/schema/prompt";
 import type { Hooks } from "@opencode-ai/plugin";
 import type { Part, UserMessage } from "@opencode-ai/sdk";
 import { CompatibilityError, metadata } from "../domains/value.js";
-import { clientMetadata, promptOverrides, storedOverrides } from "../client/state.js";
+import {
+  clientMetadata,
+  type ClientSessionState,
+  promptOverrides,
+  storedOverrides,
+} from "../client/state.js";
 import { BridgeError, assertNever } from "../client/errors.js";
 import { AgentMode, MessageRole, PartKind, RecordType } from "../enums.js";
 import { LegacyHook } from "../hooks.js";
@@ -60,6 +65,7 @@ export async function transformPrompt(
   context: Plugin.Context,
   event: SessionPrompt,
   hooks: Hooks,
+  state: ClientSessionState,
 ): Promise<readonly (FileProvenance | undefined)[]> {
   const chatMessageKey = LegacyHook.ChatMessage;
   if (hooks[chatMessageKey] === undefined)
@@ -86,7 +92,15 @@ export async function transformPrompt(
   const model = { providerID: selected.providerID, modelID: selected.id };
   const identity = { sessionID: event.sessionID, messageID: event.messageID };
   const stored = promptOverrides.parse(event.metadata?.[clientMetadata] ?? {});
-  const variant = stored.variant ?? inherited?.variant;
+  // OmO's fallback compares each prompt with the model it last named, variant included. While the
+  // session runs that model, the hooks see it as OmO named it. The variant the session kept would
+  // pass for the user's choice of another model, and OmO would start its list of fallback models
+  // over, on the one that just failed.
+  const hidden =
+    stored.variant === undefined &&
+    session.model?.variant !== undefined &&
+    state.leftVariant(event.sessionID, session.model);
+  const variant = hidden ? undefined : (stored.variant ?? inherited?.variant);
   const message: UserMessage & { variant?: unknown } = {
     id: event.messageID,
     sessionID: event.sessionID,
@@ -216,8 +230,10 @@ export async function transformPrompt(
   if (annotations !== undefined)
     event.metadata = { ...event.metadata, [promptTextMetadata]: annotations };
   const chosen = typeof updated.variant === "string" ? updated.variant : undefined;
-  // An unchanged inherited variant is not a per-turn override.
-  const override = chosen === variant ? stored.variant : chosen;
+  // An unchanged inherited variant is not a per-turn override. Neither is one a hook filled in for
+  // the kept one it wasn't shown, as OmO's think mode does.
+  const override =
+    chosen === variant || (hidden && switching.model === undefined) ? stored.variant : chosen;
   if (updated.system !== undefined || updated.tools !== undefined || override !== stored.variant) {
     const { variant: _variant, ...overrides } = stored;
     event.metadata = {

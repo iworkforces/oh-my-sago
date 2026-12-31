@@ -135,6 +135,29 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   whose records show no running compaction (`runningCompaction`). Queue it before that read answers:
   a compaction the read misses then starts behind it, and OmO counts that one. Never send
   `session.compacted` for a background summary: OmO's other hooks act on it.
+- `session.error` is the event that reports a failed turn. OmO's `runtime_fallback` acts on it and
+  on a `message.updated` whose message has an error, and tells the two apart only while a retry it
+  sent is in flight. OpenCode v1 delivered both at once. The bridge waits for each handler, so OmO
+  would run the prompt on two fallback models, one after the other. A step's error may also be one
+  OpenCode is about to retry. So `mutedError` names the error in the update of a failed message an
+  abort, with no text, which none of OmO's fallbacks acts on. Don't leave the update out: OmO's todo
+  continuation pauses only once it saw a reply. Don't send it later either: behind the error it
+  clears Atlas's and the babysitter's abort marks, behind the idle it cancels the todo continuation.
+  Don't send it without an error: OmO takes that for a parent's answer to a notice. A 402 whose text
+  names a hard limit keeps its error, since OmO falls back for it from the update and declines it as
+  a `session.error`.
+- `session.error` also names the model the failed turn ran on (`turnModel`), which OpenCode v1 did
+  not. OmO otherwise takes the one its config names. After a failure on a model the user picked it
+  then runs that same model again, and its `model_fallback` continues on a model nobody configured.
+  One case stays open: with `model_fallback` on, a retry OpenCode announces makes OmO stop the turn
+  and guess the model from the `session.status` event, which has no field for it.
+- `legacyError` marks a failure of the provider, the connection or the answer as retryable and
+  leaves out a status below 400, since a stream that breaks still carries its 200. OmO falls back
+  for an error it reads that way, or whose text it knows, such as an exhausted quota. By the time a
+  turn fails, OpenCode has made its own retries. The type doesn't make a 400 or 422 retryable: OmO's
+  todo continuation would send the refused request again. An error with a retry delay is retryable
+  whatever its type or status. An error of the request, the account or a tool stays as OpenCode
+  reports it.
 - A compaction that uses a background summary runs no hook, so [todos.ts](./todos.ts) keeps two
   things: the list at the summary's anchor, from the compaction hook, and the list of each finished
   `todowrite`, from the tool's after hook, which ends before OpenCode records the call. Behind such a

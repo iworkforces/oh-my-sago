@@ -3,6 +3,7 @@ import { noHooksNotice } from "../src/toast.js";
 import { compatNoticesSnapshots } from "./fixtures/compat-notices.js";
 import {
   duplicateHostName,
+  fallbackReceipt,
   mainReceipt,
   planningReceipt,
   queueReceipt,
@@ -88,6 +89,21 @@ test("Sisyphus plans through Metis, a plan file and Momus and starts no child Om
     prometheusPatch: "passed",
     review: "passed",
     tdd: "passed",
+  });
+  expectNoDriftPerHost(result.stderr);
+}, 110_000);
+
+test("OmO's fallback models take over when a failure outlasts OpenCode's retries, each one once and at the session's effort", async () => {
+  const result = await runScenario("./omsago-fallback-scenario.ts");
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(fallbackReceipt.parse(JSON.parse(result.stdout))).toEqual({
+    brokenStream: "passed",
+    hardLimit: "passed",
+    pickedModel: "passed",
+    wholeChain: "passed",
+    keptEffort: "passed",
+    unsetModel: "passed",
+    laterFailure: "passed",
   });
   expectNoDriftPerHost(result.stderr);
 }, 110_000);

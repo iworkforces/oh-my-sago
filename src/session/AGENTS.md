@@ -44,6 +44,19 @@
   that was only its prompt's override. Without a session agent it names that default agent.
   Don't save an unchanged inherited agent, model, or variant as a per-turn override or a session
   switch.
+- OmO's fallback compares each prompt with the model it last named, variant included, and takes a
+  difference for a switch by the user: it forgets which models failed and starts its list over, on
+  the model that just failed. A legacy prompt often names a model and no variant, though the session
+  keeps its own where that model offers it. So `ClientSessionState.named` remembers that model and
+  the variant the session has on it, and `chat.message` shows no variant while the session still
+  runs that pair. This holds for later prompts and for a session created without a model too. Some
+  of OmO's other hooks set a variant when they see none, such as think mode, so the bridge drops one
+  set for such a prompt unless the hook changed the model too. The record lives as long as OmO's own
+  state, in memory. A prompt that names a variant is shown with it. Where that isn't the session's
+  own, or the user changes the variant after a fallback, OmO runs a model that fails in a later turn
+  once more before it goes on. OmO sets its `ultrawork.variant` even over a variant it sees, and
+  this drop would take that too. It costs nothing while OmO calls `client.provider.list` unbound,
+  which keeps that setting from ever applying. Revisit the drop when that call works.
 - `hostModel` in [`prompt.ts`](./prompt.ts) reads the history only when neither the session nor
   its agent names an available model. It takes the latest assistant record in native order,
   whatever its state, as the host does, and never looks further back: when that reply's model is

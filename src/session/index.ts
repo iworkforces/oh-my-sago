@@ -120,7 +120,7 @@ export async function registerSessions(
         return forSession(event.sessionID, async () => {
           const command = slashCommand.exec(event.prompt.text.replace(codeBlock, "").trim())?.[1];
           const since = Date.now();
-          const provenance = await transformPrompt(context, event, hooks).finally(() => {
+          const provenance = await transformPrompt(context, event, hooks, state).finally(() => {
             if (command !== undefined) observer.command(event.sessionID, command, since);
           });
           stripPromptMarkers(event);

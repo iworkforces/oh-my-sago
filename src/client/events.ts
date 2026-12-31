@@ -8,6 +8,7 @@ import {
   ErrorName,
   GoalStatus,
   LegacyEventType,
+  MessageRole,
   PartKind,
   RecordType,
   RpcErrorKind,
@@ -43,7 +44,7 @@ import {
   type Queued,
 } from "./event-queue.js";
 import { legacyError, legacyMessageEntries, streamedParts, type StreamedPart } from "./messages.js";
-import { idleError } from "./message-entries.js";
+import { idleError, mutedError } from "./message-entries.js";
 import { QueuedStarts } from "./queued-starts.js";
 import {
   type BackgroundWaits,
@@ -105,6 +106,25 @@ const defaultBounds: EventBounds = {
   passiveMs: 16,
   watchMs: subagentWatchMs,
 };
+
+/**
+ * The model that ran the turn which ended at `idle`: that of its last reply, or the session's own.
+ * OmO otherwise takes the one its config names, and may run the one that failed again.
+ */
+function turnModel(
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[],
+  idle: number,
+): { readonly providerID: string; readonly modelID: string } | undefined {
+  const end = records.findLastIndex(
+    (record) => record.type === RecordType.Idle && record.time.created === idle,
+  );
+  const last = records
+    .slice(0, end === -1 ? undefined : end)
+    .findLast((record) => record.type === RecordType.Assistant || record.type === RecordType.Idle);
+  const model = last?.type === RecordType.Assistant ? last.model : session.model;
+  return model === undefined ? undefined : { providerID: model.providerID, modelID: model.id };
+}
 
 /**
  * v1 todos carry no `id`; OmO keys them by content and priority. The legacy SDK defines no
@@ -380,7 +400,15 @@ export function clientEvents(
           const entry = { info: fingerprint(info), parts: new Map<string, Fingerprint>() };
           if (!baseline.has(info.id)) baseline.set(info.id, entry);
           if (news && entry.info !== old?.info)
-            await emit(session.id, { type: LegacyEventType.MessageUpdated, properties: { info } });
+            await emit(session.id, {
+              type: LegacyEventType.MessageUpdated,
+              properties: {
+                info:
+                  info.role === MessageRole.Assistant && info.error !== undefined
+                    ? { ...info, error: mutedError(info.error) }
+                    : info,
+              },
+            });
           for (const part of parts) {
             const value = fingerprint(part);
             if (!entry.parts.has(part.id)) entry.parts.set(part.id, value);
@@ -679,7 +707,11 @@ export function clientEvents(
                 waits.delete(sessionID);
                 await settle({
                   type: LegacyEventType.SessionError,
-                  properties: { sessionID, error: legacyError(event.data.error) },
+                  properties: {
+                    sessionID,
+                    error: legacyError(event.data.error),
+                    ...turnModel(session, records, event.created),
+                  },
                 });
                 break;
               case SessionEventType.ExecutionInterrupted:
@@ -870,7 +902,7 @@ export function clientEvents(
         if (error !== undefined) {
           await emit(session.id, {
             type: LegacyEventType.SessionError,
-            properties: { sessionID: session.id, error },
+            properties: { sessionID: session.id, error, ...turnModel(session, records, idle) },
           });
         }
         if (holds.takeAnnounced(session.id)) return;

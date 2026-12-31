@@ -25,7 +25,23 @@ import { restoreMarkers } from "../session/markers.js";
 import { promptTextMetadata, readPromptText } from "../prompt-text.js";
 import { filePartIDs, promptFilesMetadata, readStoredFileProvenance } from "../prompt-files.js";
 
-export function legacyError(error: SessionStructuredError): NonNullable<AssistantMessage["error"]> {
+/**
+ * What OpenCode names a failure of the provider, its connection or its answer. Another model may get
+ * past one. The other types are the request's, the account's or a tool's.
+ */
+const providerFailures: ReadonlySet<string> = new Set([
+  "provider.transport",
+  "provider.timeout",
+  "provider.internal",
+  "provider.rate-limit",
+  "provider.unknown",
+  "provider.invalid-output",
+  "provider.content-filter",
+]);
+
+type LegacyError = NonNullable<AssistantMessage["error"]>;
+
+export function legacyError(error: SessionStructuredError): LegacyError {
   if (
     error.type.toLowerCase().includes("interrupt") ||
     error.type.toLowerCase().includes("abort")
@@ -36,11 +52,38 @@ export function legacyError(error: SessionStructuredError): NonNullable<Assistan
     name: ErrorName.Api,
     data: {
       message: error.message,
-      isRetryable: error.retryAfterMs !== undefined,
-      ...(error.status === undefined ? {} : { statusCode: error.status }),
+      // OmO runs a failed turn on a fallback model for an error it reads as retryable. A refused
+      // request isn't one, whatever its type: OmO's todo continuation would send it again.
+      isRetryable:
+        error.retryAfterMs !== undefined ||
+        (providerFailures.has(error.type) && error.status !== 400 && error.status !== 422),
+      // A stream that broke still carries the 200 it opened with, which hides that from OmO.
+      ...(error.status === undefined || error.status < 400 ? {} : { statusCode: error.status }),
       ...(error.response === undefined ? {} : { responseBody: error.response.body }),
     },
   };
+}
+
+/** How OmO words the 402s of a hard limit, which it reads as final. */
+const hardLimit =
+  /(?<!\bnon[-\s]+)\bterminal\s+(?:quota|billing\s+limit)\b|\bhard\s+billing\s+limit\b/i;
+
+/**
+ * The error the update of a failed message carries. OmO's fallbacks act on it as they do on
+ * `session.error`. A failed turn has both, and its prompt would run on two fallback models, one after
+ * the other. A step's error may also be one OpenCode is about to retry. So the update names an abort,
+ * which no fallback acts on, without a text OmO could match, and leaves the failure to
+ * `session.error`. Only a hard limit keeps its error: OmO falls back for it from the update alone.
+ */
+export function mutedError(error: LegacyError): LegacyError {
+  if (error.name === ErrorName.Aborted) return error;
+  if (
+    error.name === ErrorName.Api &&
+    error.data.statusCode === 402 &&
+    hardLimit.test(error.data.message)
+  )
+    return error;
+  return { name: ErrorName.Aborted, data: { message: "" } };
 }
 
 type NativeRecord<Type extends SessionMessageInfo["type"]> = Extract<
