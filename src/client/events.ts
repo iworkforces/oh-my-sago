@@ -108,6 +108,25 @@ const defaultBounds: EventBounds = {
 };
 
 /**
+ * The model that ran the turn which ended at `idle`: that of its last reply, or the session's own.
+ * OmO otherwise takes the one its config names, and may run the one that failed again.
+ */
+function turnModel(
+  session: SessionInfo,
+  records: readonly SessionMessageInfo[],
+  idle: number,
+): { readonly providerID: string; readonly modelID: string } | undefined {
+  const end = records.findLastIndex(
+    (record) => record.type === RecordType.Idle && record.time.created === idle,
+  );
+  const last = records
+    .slice(0, end === -1 ? undefined : end)
+    .findLast((record) => record.type === RecordType.Assistant || record.type === RecordType.Idle);
+  const model = last?.type === RecordType.Assistant ? last.model : session.model;
+  return model === undefined ? undefined : { providerID: model.providerID, modelID: model.id };
+}
+
+/**
  * v1 todos carry no `id`; OmO keys them by content and priority. The legacy SDK defines no
  * compaction start, end or failure, but OmO's compaction registry reads them, by session only. Nor
  * does it define the part delta OmO reads as streaming activity, which takes the shape of later
@@ -688,7 +707,11 @@ export function clientEvents(
                 waits.delete(sessionID);
                 await settle({
                   type: LegacyEventType.SessionError,
-                  properties: { sessionID, error: legacyError(event.data.error) },
+                  properties: {
+                    sessionID,
+                    error: legacyError(event.data.error),
+                    ...turnModel(session, records, event.created),
+                  },
                 });
                 break;
               case SessionEventType.ExecutionInterrupted:
@@ -879,7 +902,7 @@ export function clientEvents(
         if (error !== undefined) {
           await emit(session.id, {
             type: LegacyEventType.SessionError,
-            properties: { sessionID: session.id, error },
+            properties: { sessionID: session.id, error, ...turnModel(session, records, idle) },
           });
         }
         if (holds.takeAnnounced(session.id)) return;
