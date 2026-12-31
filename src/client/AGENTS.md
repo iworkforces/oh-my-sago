@@ -135,6 +135,17 @@ This directory adapts OmO's legacy SDK calls and events to native OpenCode sessi
   whose records show no running compaction (`runningCompaction`). Queue it before that read answers:
   a compaction the read misses then starts behind it, and OmO counts that one. Never send
   `session.compacted` for a background summary: OmO's other hooks act on it.
+- `session.error` is the event that reports a failed turn. OmO's `runtime_fallback` acts on it and
+  on a `message.updated` whose message has an error, and tells the two apart only while a retry it
+  sent is in flight. OpenCode v1 delivered both at once. The bridge waits for each handler, so OmO
+  would run the prompt on two fallback models, one after the other. A step's error may also be one
+  OpenCode is about to retry. So `mutedError` names the error in the update of a failed message an
+  abort, with no text, which none of OmO's fallbacks acts on. Don't leave the update out: OmO's todo
+  continuation pauses only once it saw a reply. Don't send it later either: behind the error it
+  clears Atlas's and the babysitter's abort marks, behind the idle it cancels the todo continuation.
+  Don't send it without an error: OmO takes that for a parent's answer to a notice. A 402 whose text
+  names a hard limit keeps its error, since OmO falls back for it from the update and declines it as
+  a `session.error`.
 - A compaction that uses a background summary runs no hook, so [todos.ts](./todos.ts) keeps two
   things: the list at the summary's anchor, from the compaction hook, and the list of each finished
   `todowrite`, from the tool's after hook, which ends before OpenCode records the call. Behind such a
