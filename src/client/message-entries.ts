@@ -57,7 +57,8 @@ export function legacyError(error: SessionStructuredError): LegacyError {
       isRetryable:
         error.retryAfterMs !== undefined ||
         (providerFailures.has(error.type) && error.status !== 400 && error.status !== 422),
-      ...(error.status === undefined ? {} : { statusCode: error.status }),
+      // A stream that broke still carries the 200 it opened with, which hides that from OmO.
+      ...(error.status === undefined || error.status < 400 ? {} : { statusCode: error.status }),
       ...(error.response === undefined ? {} : { responseBody: error.response.body }),
     },
   };
