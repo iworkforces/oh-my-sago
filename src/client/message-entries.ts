@@ -25,7 +25,23 @@ import { restoreMarkers } from "../session/markers.js";
 import { promptTextMetadata, readPromptText } from "../prompt-text.js";
 import { filePartIDs, promptFilesMetadata, readStoredFileProvenance } from "../prompt-files.js";
 
-export function legacyError(error: SessionStructuredError): NonNullable<AssistantMessage["error"]> {
+/**
+ * What OpenCode names a failure of the provider, its connection or its answer. Another model may get
+ * past one. The other types are the request's, the account's or a tool's.
+ */
+const providerFailures: ReadonlySet<string> = new Set([
+  "provider.transport",
+  "provider.timeout",
+  "provider.internal",
+  "provider.rate-limit",
+  "provider.unknown",
+  "provider.invalid-output",
+  "provider.content-filter",
+]);
+
+type LegacyError = NonNullable<AssistantMessage["error"]>;
+
+export function legacyError(error: SessionStructuredError): LegacyError {
   if (
     error.type.toLowerCase().includes("interrupt") ||
     error.type.toLowerCase().includes("abort")
@@ -36,7 +52,11 @@ export function legacyError(error: SessionStructuredError): NonNullable<Assistan
     name: ErrorName.Api,
     data: {
       message: error.message,
-      isRetryable: error.retryAfterMs !== undefined,
+      // OmO runs a failed turn on a fallback model for an error it reads as retryable. A refused
+      // request isn't one, whatever its type: OmO's todo continuation would send it again.
+      isRetryable:
+        error.retryAfterMs !== undefined ||
+        (providerFailures.has(error.type) && error.status !== 400 && error.status !== 422),
       ...(error.status === undefined ? {} : { statusCode: error.status }),
       ...(error.response === undefined ? {} : { responseBody: error.response.body }),
     },
