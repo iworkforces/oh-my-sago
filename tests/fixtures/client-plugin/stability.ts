@@ -50,18 +50,25 @@ const emptyHistory = (sessionID: string): RequestHistory => ({
   message: { id: "request", sessionID, role: MessageRole.User, time: { created: 0 } },
 });
 
-/** Gives a session an entry in both per-session stores a deletion must clear. */
+const namedModel = { providerID: "fixture", id: "named" };
+
+/** Gives a session an entry in each per-session store a deletion must clear. */
 async function remember(
   state: ClientSessionState,
   retries: SessionRetries,
   sessionID: string,
 ): Promise<void> {
   await state.variant(sessionID, () => Promise.resolve(emptyHistory(sessionID)));
+  state.named(sessionID, namedModel);
   retries.set(sessionID, pendingRetry);
 }
 
 function forgotten(state: ClientSessionState, retries: SessionRetries, sessionID: string): boolean {
-  return state.take(sessionID) === undefined && !retries.clear(sessionID);
+  return (
+    state.take(sessionID) === undefined &&
+    !state.leftVariant(sessionID, namedModel) &&
+    !retries.clear(sessionID)
+  );
 }
 
 /** A native event stream the fixture can end, fail or hold down, counting what it delivers. */
