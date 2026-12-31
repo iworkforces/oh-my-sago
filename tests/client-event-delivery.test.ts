@@ -779,6 +779,49 @@ test.each(["live", "behind a gap"] as const)(
   },
 );
 
+test.each([
+  // OmO takes a hard limit from the message's update and declines it as a session error.
+  { message: "Reached its hard billing limit", status: 402, type: "provider.quota", told: true },
+  { message: "The terminal quota is exhausted", status: 402, type: "provider.quota", told: true },
+  { message: "A non-terminal quota is low", status: 402, type: "provider.quota", told: false },
+  { message: "Insufficient credits", status: 402, type: "provider.quota", told: false },
+  // OmO sends a refused request again unless its error says that a retry is no use.
+  { message: "Filtered", status: 400, type: "provider.content-filter", told: false },
+  { message: "Unprocessable", status: 422, type: "provider.unknown", told: false },
+])(
+  'a $status that says "$message" stays one for OmO to act on once',
+  async ({ message, status, type, told }) => {
+    const source = new EventSource();
+    const session = eventSession("mine");
+    source.sessions.push(session);
+    source.read = async () => [user("user", 2)];
+    const error = { type, message, status };
+    await source.run(async () => {
+      session.time = { ...session.time, idle: 4 };
+      source.read = async () => [
+        user("user", 2),
+        { ...assistant([], "last"), time: { created: 3, completed: 3 }, finish: "error", error },
+        { id: "terminal", type: "idle", outcome: "failed", time: { created: 4 }, error },
+      ];
+      await source.send({
+        ...finish("mine"),
+        type: SessionEventType.ExecutionFailed,
+        created: 4,
+        data: { sessionID: "mine", error },
+      });
+      await source.log.until(idleOf("mine"), "the failed turn's idle");
+    });
+    const events = source.log.since(0, "mine");
+    const real = { name: "APIError", data: { message, isRetryable: false, statusCode: status } };
+    expect(assistantErrors(events)).toEqual([
+      told ? real : { name: "MessageAbortedError", data: { message: "" } },
+    ]);
+    expect(sessionErrors(events)).toEqual([
+      { sessionID: "mine", error: real, providerID: "p", modelID: "m" },
+    ]);
+  },
+);
+
 test.each(["move", "delete", "disconnect"] as const)(
   "a %s flushes the pending fragment prefix",
   async (barrier) => {
