@@ -23,7 +23,13 @@ import type {
 import { EventQueue, type NativeEvent } from "../src/client/event-queue.js";
 import type { LegacyEvent } from "../src/client/events.js";
 import { todoCheckpointKey, writtenTodosKey } from "../src/client/todos.js";
-import { LegacyEventType, NativeTool, SessionEventType, TodoPriority } from "../src/enums.js";
+import {
+  LegacyEventType,
+  MessageRole,
+  NativeTool,
+  SessionEventType,
+  TodoPriority,
+} from "../src/enums.js";
 import { NativeSessionHook } from "../src/hooks.js";
 import { markerMetadata } from "../src/session/markers.js";
 import { EventSource, eventSession } from "./fixtures/client-plugin/event-source.js";
@@ -691,6 +697,85 @@ test.each(["live", "behind a gap"] as const)(
       await failure;
       expect(await heard).toEqual([]);
     });
+  },
+);
+
+/** The errors OmO was told a session's assistant messages have. */
+const assistantErrors = (events: readonly LegacyEvent[]): unknown[] =>
+  events.flatMap((event) =>
+    event.type === LegacyEventType.MessageUpdated &&
+    event.properties.info.role === MessageRole.Assistant
+      ? [event.properties.info.error]
+      : [],
+  );
+
+const sessionErrors = (events: readonly LegacyEvent[]): unknown[] =>
+  events.flatMap((event) =>
+    event.type === LegacyEventType.SessionError ? [event.properties] : [],
+  );
+
+test.each(["live", "behind a gap"] as const)(
+  "a failed turn %s reaches OmO as one error it may act on, with its model, and a step OpenCode retries as none",
+  async (how) => {
+    const source = new EventSource();
+    const session = eventSession("mine");
+    session.time = { ...session.time, busy: 2 };
+    source.sessions.push(session);
+    source.read = async () => [user("user", 2)];
+    const error = { type: "provider.internal", message: "Overloaded", status: 200 };
+    const step = (id: string, created: number): SessionMessageAssistant => ({
+      ...assistant("half", id),
+      time: { created, completed: created },
+      finish: "error",
+      error,
+    });
+    const failStep = async (id: string): Promise<void> => {
+      const mark = source.log.mark();
+      await source.send({
+        ...base(),
+        type: SessionEventType.StepFailed,
+        durable: durable("mine"),
+        data: { sessionID: "mine", assistantMessageID: id, error },
+      });
+      await source.send(renamed("mine"));
+      await source.log.until(updatedOf("mine"), `the event behind step ${id}`, mark);
+    };
+    await source.run(async () => {
+      source.read = async () => [user("user", 2), step("retried", 3)];
+      await failStep("retried");
+      session.time = { ...session.time, idle: 5 };
+      source.read = async () => [
+        user("user", 2),
+        step("retried", 3),
+        step("last", 4),
+        { id: "terminal", type: "idle", outcome: "failed", time: { created: 5 }, error },
+      ];
+      if (how === "live") {
+        await failStep("last");
+        await source.send({
+          ...finish("mine"),
+          type: SessionEventType.ExecutionFailed,
+          created: 5,
+          data: { sessionID: "mine", error },
+        });
+      } else source.end();
+      await source.log.until(idleOf("mine"), "the failed turn's idle");
+    });
+    const events = source.log.since(0, "mine");
+    // Each failed step is told, but under a name none of OmO's fallbacks acts on.
+    const muted = { name: "MessageAbortedError", data: { message: "" } };
+    expect(assistantErrors(events)).toEqual([muted, muted]);
+    expect(sessionErrors(events)).toEqual([
+      {
+        sessionID: "mine",
+        error: { name: "APIError", data: { message: "Overloaded", isRetryable: true } },
+        providerID: "p",
+        modelID: "m",
+      },
+    ]);
+    expect(events.at(-1)?.type).toBe(LegacyEventType.SessionIdle);
+    // The text the failed steps wrote is still told.
+    expect(events.filter(partOf("last:0"))).toHaveLength(1);
   },
 );
 
