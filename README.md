@@ -82,6 +82,15 @@ for its own subagents or for your answer to a permission request. Time your comp
 doesn't count. By default OmO removes the agent's session 10 minutes later or more, which stops what
 it left running. If your tasks need longer, raise `background_task.staleTimeoutMs`, in milliseconds.
 
+If you turn on OmO's `runtime_fallback`, a turn whose provider fails moves to the next model in the
+`fallback_models` of its agent or category. It keeps the session's effort if that model offers it,
+unless the agent or category sets one, which OmO can then ask for instead. OmO 5.1.206 ignores an
+effort set on the entry itself. OpenCode first retries the request itself, so the move can take a
+minute and a half, or up to an hour while the provider's host can't be reached. OmO doesn't wait for
+that when the provider says it is overloaded or limits your rate. A refused request or sign-in, such
+as a 400 or a 401, stays on its model unless its message is one OmO knows, such as `model not
+supported`.
+
 ## Compatibility
 
 **Compaction.** On OpenCode 2.6.4, omsago routes `experimental.session.compacting` so OmO can
