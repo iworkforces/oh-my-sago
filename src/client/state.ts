@@ -3,8 +3,8 @@ import type { z } from "zod";
 import { ignoredMetadata } from "../drift.js";
 import { type NativePermission, nativeAction } from "../domains/permissions.js";
 import { legacyName } from "../domains/value.js";
-import { ContentKind, MessageRole, RecordType } from "../enums.js";
-import type { RequestHistory, RequestInput } from "../session/model.js";
+import { ContentKind, DefaultModelVariant, MessageRole, RecordType } from "../enums.js";
+import type { RequestHistory, RequestInput, ResolvedSwitch } from "../session/model.js";
 import { type permission, promptBody } from "./requests.js";
 
 export const clientMetadata = "omsago.client";
@@ -65,6 +65,8 @@ export type Turn = {
   readonly message: RequestHistory["message"];
 };
 
+type SessionModel = NonNullable<ResolvedSwitch["model"]>;
+
 type Admission = { readonly id: string; readonly at: number };
 
 export interface HandedAdmission extends Admission {
@@ -78,12 +80,14 @@ export interface HandedAdmission extends Admission {
  * `context` hook takes them, so no turn outlives the request that read it. Parent session hooks
  * apply them after their own legacy transformations. That hook hands the request's legacy input on
  * to its `model.request` the same way. Also keeps the prompt each of OmO's notices to a session
- * came in, which OmO may send again, for `noticeMs`.
+ * came in, which OmO may send again, for `noticeMs`, and the model OmO last named for a session
+ * without a variant.
  */
 export class ClientSessionState {
   readonly #resolved = new Map<string, Turn>();
   readonly #inputs = new Map<string, RequestInput>();
   readonly #notices = new Map<string, Map<string, Admission>>();
+  readonly #named = new Map<string, SessionModel>();
   readonly #noticeMs: number;
 
   /**
@@ -98,6 +102,7 @@ export class ClientSessionState {
     this.#resolved.delete(sessionID);
     this.#inputs.delete(sessionID);
     this.#notices.delete(sessionID);
+    this.#named.delete(sessionID);
   }
 
   /**
@@ -108,6 +113,23 @@ export class ClientSessionState {
     this.#resolved.clear();
     this.#inputs.clear();
     this.#notices.clear();
+    this.#named.clear();
+  }
+
+  /** Records a model OmO named without a variant, with the variant the session has on it. */
+  named(sessionID: string, model: SessionModel): void {
+    this.#named.set(sessionID, model);
+  }
+
+  /** Whether `model`, the session's own, is still the one `named` recorded, at that variant. */
+  leftVariant(sessionID: string, model: SessionModel): boolean {
+    const named = this.#named.get(sessionID);
+    return (
+      named?.providerID === model.providerID &&
+      named.id === model.id &&
+      // OpenCode reports a model that was selected without a variant as on its default one.
+      (named.variant ?? DefaultModelVariant) === (model.variant ?? DefaultModelVariant)
+    );
   }
 
   handOff(): HandedAdmission[] {

@@ -264,6 +264,8 @@ export function promptRoutes(
       },
       options,
     );
+    if (switching.model !== undefined && overrides.variant === undefined)
+      state.named(sessionID, switching.model);
     await applySwitch(context, sessionID, switching, options);
     options.signal.throwIfAborted();
     const tools = new Map(
